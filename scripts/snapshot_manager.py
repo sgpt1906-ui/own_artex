@@ -1,0 +1,393 @@
+#!/usr/bin/env python3
+"""Encrypted Google Drive snapshot & fail-safe restore manager for own_artex.
+
+Stores ONLY encrypted, checksum-verified state snapshots in a private Google Drive
+folder via rclone + age. Never prints secrets or stores decryption keys alongside
+backups.
+"""
+from __future__ import annotations
+
+import argparse
+from datetime import datetime, timezone
+import fcntl
+import hashlib
+import json
+import os
+from pathlib import Path
+import shutil
+import subprocess
+import sys
+import tarfile
+import tempfile
+
+
+ROOT = Path(__file__).resolve().parents[1]
+LOCK_FILE = Path("/tmp/own_artex_snapshot.lock")
+
+
+def sha256_file(path: Path) -> str:
+    h = hashlib.sha256()
+    with path.open("rb") as f:
+        while chunk := f.read(1024 * 1024):
+            h.update(chunk)
+    return h.hexdigest()
+
+
+def run(cmd: list[str], *, cwd: Path | None = None, check: bool = True, capture: bool = False) -> subprocess.CompletedProcess:
+    return subprocess.run(
+        cmd,
+        cwd=str(cwd) if cwd else None,
+        check=check,
+        text=True,
+        capture_output=capture,
+    )
+
+
+def maybe_sudo() -> list[str]:
+    if os.geteuid() == 0:
+        return []
+    if shutil.which("sudo"):
+        res = subprocess.run(["sudo", "-n", "true"], capture_output=True)
+        if res.returncode == 0:
+            return ["sudo", "-n"]
+    return []
+
+
+def verify_safe_tar(archive: Path) -> None:
+    with tarfile.open(archive, "r:*") as tf:
+        for member in tf.getmembers():
+            name = member.name
+            if name.startswith("/") or ".." in Path(name).parts:
+                raise RuntimeError(f"Unsafe tar member path rejected: {name!r}")
+            if member.issym() or member.islnk():
+                link = member.linkname
+                if link.startswith("/") or ".." in Path(link).parts:
+                    raise RuntimeError(f"Unsafe tar symlink target rejected: {name!r} -> {link!r}")
+
+
+def rclone_base(rclone_cfg: Path) -> list[str]:
+    return ["rclone", "--config", str(rclone_cfg)]
+
+
+def remote_path(remote_dir: str, rel: str = "") -> str:
+    base = remote_dir.rstrip("/")
+    return f"{base}/{rel.lstrip('/')}" if rel else base
+
+
+def rclone_exists(rclone_cfg: Path, target: str) -> bool:
+    res = subprocess.run(
+        [*rclone_base(rclone_cfg), "lsjson", target],
+        capture_output=True,
+        text=True,
+    )
+    if res.returncode != 0:
+        return False
+    try:
+        items = json.loads(res.stdout or "[]")
+        return len(items) > 0
+    except json.JSONDecodeError:
+        return False
+
+
+def rclone_stat(rclone_cfg: Path, target: str) -> dict | None:
+    res = subprocess.run(
+        [*rclone_base(rclone_cfg), "lsjson", target],
+        capture_output=True,
+        text=True,
+    )
+    if res.returncode != 0:
+        return None
+    try:
+        items = json.loads(res.stdout or "[]")
+        return items[0] if items else None
+    except json.JSONDecodeError:
+        return None
+
+
+def dump_postgres(compose_file: str, pg_user: str, pg_db: str, out_dump: Path) -> str:
+    ver_res = run(
+        ["docker", "compose", "-f", compose_file, "exec", "-T", "postgres", "psql", "-U", pg_user, "-d", pg_db, "-tAc", "SHOW server_version;"],
+        cwd=ROOT,
+        capture=True,
+    )
+    pg_version = (ver_res.stdout or "").strip()
+    with out_dump.open("wb") as f:
+        proc = subprocess.run(
+            ["docker", "compose", "-f", compose_file, "exec", "-T", "postgres", "pg_dump", "-U", pg_user, "-Fc", "--no-owner", "--no-privileges", pg_db],
+            cwd=str(ROOT),
+            stdout=f,
+            stderr=subprocess.PIPE,
+        )
+        if proc.returncode != 0:
+            err = (proc.stderr or b"").decode("utf-8", errors="replace")
+            raise RuntimeError(f"pg_dump failed (code={proc.returncode}): {err}")
+    if out_dump.stat().st_size == 0:
+        raise RuntimeError("pg_dump produced an empty file")
+    return pg_version
+
+
+def archive_state_dirs(out_tar: Path, *, allow_live_changes: bool) -> None:
+    dirs = []
+    for name in ("data", "keys", "skills"):
+        p = ROOT / name
+        p.mkdir(parents=True, exist_ok=True)
+        dirs.append(name)
+
+    cmd = [*maybe_sudo(), "tar", "-czf", str(out_tar)]
+    if allow_live_changes:
+        cmd.append("--warning=no-file-changed")
+    cmd.extend(dirs)
+    res = subprocess.run(cmd, cwd=str(ROOT), capture_output=True, text=True)
+    # tar returns 1 when files changed while reading during live periodic checkpoint.
+    if res.returncode == 0 or (allow_live_changes and res.returncode == 1):
+        if maybe_sudo():
+            run([*maybe_sudo(), "chown", f"{os.getuid()}:{os.getgid()}", str(out_tar)])
+        return
+    raise RuntimeError(f"tar state archive failed (code={res.returncode}): {res.stderr.strip()}")
+
+
+def save_snapshot(args: argparse.Namespace) -> int:
+    rclone_cfg = Path(args.rclone_config)
+    remote_dir = args.remote_dir
+    compose_file = args.compose_file
+    recipient = args.age_recipient.strip()
+    if not recipient:
+        raise RuntimeError("AGE recipient is required")
+
+    LOCK_FILE.parent.mkdir(parents=True, exist_ok=True)
+    with LOCK_FILE.open("w") as lock_fh:
+        fcntl.flock(lock_fh.fileno(), fcntl.LOCK_EX)
+
+        with tempfile.TemporaryDirectory(prefix="artex-snap-") as tmp:
+            os.chmod(tmp, 0o700)
+            tmp_dir = Path(tmp)
+            snap_id = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
+            if args.run_id:
+                snap_id = f"{snap_id}-{args.run_id}"
+
+            db_dump = tmp_dir / "db.dump"
+            files_tar = tmp_dir / "files.tar.gz"
+            manifest_path = tmp_dir / "manifest.json"
+            bundle_tar = tmp_dir / "bundle.tar"
+            encrypted_path = tmp_dir / f"artex-state-{snap_id}.tar.age"
+            sha_path = tmp_dir / f"artex-state-{snap_id}.tar.age.sha256"
+            latest_path = tmp_dir / "latest.json"
+
+            pg_version = dump_postgres(compose_file, args.pg_user, args.pg_db, db_dump)
+            archive_state_dirs(files_tar, allow_live_changes=(args.kind == "periodic"))
+
+            manifest = {
+                "format_version": 1,
+                "snapshot_id": snap_id,
+                "kind": args.kind,
+                "created_at": datetime.now(timezone.utc).isoformat(),
+                "pg_version": pg_version,
+                "image_ref": os.environ.get("ARTEX_IMAGE_REF", ""),
+                "repo_sha": os.environ.get("GITHUB_SHA", ""),
+                "files": {
+                    "db.dump": {"sha256": sha256_file(db_dump), "size": db_dump.stat().st_size},
+                    "files.tar.gz": {"sha256": sha256_file(files_tar), "size": files_tar.stat().st_size},
+                },
+            }
+            manifest_path.write_text(json.dumps(manifest, indent=2) + "\n")
+
+            with tarfile.open(bundle_tar, "w") as tf:
+                tf.add(manifest_path, arcname="manifest.json")
+                tf.add(db_dump, arcname="db.dump")
+                tf.add(files_tar, arcname="files.tar.gz")
+
+            run(["age", "-r", recipient, "-o", str(encrypted_path), str(bundle_tar)])
+            enc_sha = sha256_file(encrypted_path)
+            enc_size = encrypted_path.stat().st_size
+            sha_path.write_text(f"{enc_sha}  {encrypted_path.name}\n")
+
+            snaps_remote = remote_path(remote_dir, "snapshots")
+            run([*rclone_base(rclone_cfg), "mkdir", snaps_remote])
+            run([*rclone_base(rclone_cfg), "copyto", str(encrypted_path), f"{snaps_remote}/{encrypted_path.name}"])
+            run([*rclone_base(rclone_cfg), "copyto", str(sha_path), f"{snaps_remote}/{sha_path.name}"])
+
+            stat = rclone_stat(rclone_cfg, f"{snaps_remote}/{encrypted_path.name}")
+            if not stat or int(stat.get("Size", -1)) != enc_size:
+                raise RuntimeError("Uploaded snapshot verification failed on remote Drive")
+
+            latest_doc = {
+                "format_version": 1,
+                "snapshot_id": snap_id,
+                "filename": encrypted_path.name,
+                "sha256": enc_sha,
+                "size": enc_size,
+                "kind": args.kind,
+                "created_at": manifest["created_at"],
+            }
+            latest_path.write_text(json.dumps(latest_doc, indent=2) + "\n")
+            run([*rclone_base(rclone_cfg), "copyto", str(latest_path), remote_path(remote_dir, "latest.json")])
+
+            prune_snapshots(rclone_cfg, snaps_remote, keep=args.keep, active_filename=encrypted_path.name)
+            print(f"SAVED {snap_id} ({args.kind}, {enc_size} bytes)")
+    return 0
+
+
+def prune_snapshots(rclone_cfg: Path, snaps_remote: str, *, keep: int, active_filename: str) -> None:
+    if keep <= 0:
+        return
+    res = run([*rclone_base(rclone_cfg), "lsjson", snaps_remote], capture=True)
+    items = json.loads(res.stdout or "[]")
+    archives = sorted(
+        [i for i in items if not i.get("IsDir") and i["Name"].startswith("artex-state-") and i["Name"].endswith(".tar.age")],
+        key=lambda i: i["Name"],
+        reverse=True,
+    )
+    for old in archives[keep:]:
+        name = old["Name"]
+        if name == active_filename:
+            continue
+        subprocess.run([*rclone_base(rclone_cfg), "deletefile", f"{snaps_remote}/{name}"], check=False)
+        subprocess.run([*rclone_base(rclone_cfg), "deletefile", f"{snaps_remote}/{name}.sha256"], check=False)
+
+
+def restore_snapshot(args: argparse.Namespace) -> int:
+    rclone_cfg = Path(args.rclone_config)
+    remote_dir = args.remote_dir
+    compose_file = args.compose_file
+    identity_file = Path(args.age_identity)
+    latest_remote = remote_path(remote_dir, "latest.json")
+
+    if not rclone_exists(rclone_cfg, latest_remote):
+        if args.confirm_fresh_install:
+            print("FRESH_INSTALL (no latest.json in Drive and confirm_fresh_install=true)")
+            return 0
+        raise RuntimeError(
+            f"No snapshot pointer at {latest_remote} and confirm_fresh_install is false; "
+            "refusing to silently initialize an empty instance"
+        )
+
+    with tempfile.TemporaryDirectory(prefix="artex-restore-") as tmp:
+        os.chmod(tmp, 0o700)
+        tmp_dir = Path(tmp)
+        latest_local = tmp_dir / "latest.json"
+        run([*rclone_base(rclone_cfg), "copyto", latest_remote, str(latest_local)])
+        latest = json.loads(latest_local.read_text())
+        filename = latest["filename"]
+        expected_sha = latest["sha256"]
+        if "/" in filename or ".." in filename:
+            raise RuntimeError(f"Unsafe snapshot filename in latest.json: {filename!r}")
+
+        enc_local = tmp_dir / filename
+        bundle_tar = tmp_dir / "bundle.tar"
+        run([*rclone_base(rclone_cfg), "copyto", remote_path(remote_dir, f"snapshots/{filename}"), str(enc_local)])
+
+        actual_sha = sha256_file(enc_local)
+        if actual_sha != expected_sha:
+            raise RuntimeError(f"Encrypted snapshot SHA-256 mismatch: expected {expected_sha}, got {actual_sha}")
+
+        run(["age", "-d", "-i", str(identity_file), "-o", str(bundle_tar), str(enc_local)])
+        verify_safe_tar(bundle_tar)
+        extract_dir = tmp_dir / "extracted"
+        extract_dir.mkdir(mode=0o700)
+        with tarfile.open(bundle_tar, "r:*") as tf:
+            tf.extractall(extract_dir)
+
+        manifest = json.loads((extract_dir / "manifest.json").read_text())
+        for fname, meta in manifest["files"].items():
+            fpath = extract_dir / fname
+            if not fpath.is_file():
+                raise RuntimeError(f"Missing {fname} in decrypted snapshot")
+            got = sha256_file(fpath)
+            if got != meta["sha256"]:
+                raise RuntimeError(f"Inner file {fname} SHA-256 mismatch")
+
+        files_tar = extract_dir / "files.tar.gz"
+        verify_safe_tar(files_tar)
+
+        # Ensure postgres is up and clean, while artex is NOT running yet.
+        with (extract_dir / "db.dump").open("rb") as f:
+            proc = subprocess.run(
+                [
+                    "docker", "compose", "-f", compose_file, "exec", "-T", "postgres",
+                    "pg_restore", "-U", args.pg_user, "-d", args.pg_db,
+                    "--clean", "--if-exists", "--no-owner", "--no-privileges",
+                ],
+                cwd=str(ROOT),
+                stdin=f,
+                stderr=subprocess.PIPE,
+            )
+            if proc.returncode != 0:
+                err = (proc.stderr or b"").decode("utf-8", errors="replace")
+                raise RuntimeError(f"pg_restore failed (code={proc.returncode}): {err}")
+
+        run([*maybe_sudo(), "rm", "-rf", str(ROOT / "data"), str(ROOT / "keys"), str(ROOT / "skills")])
+        run([*maybe_sudo(), "tar", "-xzf", str(files_tar), "-C", str(ROOT)])
+        if (ROOT / "keys").exists():
+            run([*maybe_sudo(), "chmod", "700", str(ROOT / "keys")])
+            for k in (ROOT / "keys").glob("*.key"):
+                run([*maybe_sudo(), "chmod", "600", str(k)])
+
+        print(f"RESTORED {latest['snapshot_id']}")
+    return 0
+
+
+def control_cmd(args: argparse.Namespace) -> int:
+    rclone_cfg = Path(args.rclone_config)
+    marker = remote_path(args.remote_dir, "control/stop-requested.json")
+    if args.action == "request-stop":
+        with tempfile.TemporaryDirectory() as tmp:
+            p = Path(tmp) / "stop-requested.json"
+            p.write_text(json.dumps({"requested_at": datetime.now(timezone.utc).isoformat()}) + "\n")
+            run([*rclone_base(rclone_cfg), "mkdir", remote_path(args.remote_dir, "control")])
+            run([*rclone_base(rclone_cfg), "copyto", str(p), marker])
+        print("STOP_REQUESTED")
+        return 0
+    if args.action == "check-stop":
+        return 0 if rclone_exists(rclone_cfg, marker) else 1
+    if args.action == "clear-stop":
+        subprocess.run([*rclone_base(rclone_cfg), "deletefile", marker], check=False)
+        print("STOP_CLEARED")
+        return 0
+    raise RuntimeError(f"Unknown control action: {args.action}")
+
+
+def build_parser() -> argparse.ArgumentParser:
+    p = argparse.ArgumentParser(description="ARTEX encrypted Google Drive state manager")
+    sub = p.add_subparsers(dest="cmd", required=True)
+
+    common = argparse.ArgumentParser(add_help=False)
+    common.add_argument("--rclone-config", required=True)
+    common.add_argument("--remote-dir", required=True)
+    common.add_argument("--compose-file", default="docker-compose.deploy.yml")
+    common.add_argument("--pg-user", default=os.environ.get("POSTGRES_USER", "artex"))
+    common.add_argument("--pg-db", default=os.environ.get("POSTGRES_DB", "artex"))
+
+    sp_save = sub.add_parser("save", parents=[common])
+    sp_save.add_argument("--kind", choices=["periodic", "final"], required=True)
+    sp_save.add_argument("--age-recipient", required=True)
+    sp_save.add_argument("--keep", type=int, default=12)
+    sp_save.add_argument("--run-id", default=os.environ.get("GITHUB_RUN_ID", ""))
+
+    sp_restore = sub.add_parser("restore", parents=[common])
+    sp_restore.add_argument("--age-identity", required=True)
+    sp_restore.add_argument("--confirm-fresh-install", action="store_true")
+
+    sp_ctrl = sub.add_parser("control", parents=[common])
+    sp_ctrl.add_argument("action", choices=["request-stop", "check-stop", "clear-stop"])
+
+    return p
+
+
+def main() -> int:
+    parser = build_parser()
+    args = parser.parse_args()
+    if args.cmd == "save":
+        return save_snapshot(args)
+    if args.cmd == "restore":
+        return restore_snapshot(args)
+    if args.cmd == "control":
+        return control_cmd(args)
+    return 2
+
+
+if __name__ == "__main__":
+    try:
+        raise SystemExit(main())
+    except Exception as exc:
+        print(f"ERROR: {exc}", file=sys.stderr)
+        raise SystemExit(1)

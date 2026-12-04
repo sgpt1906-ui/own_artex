@@ -1,0 +1,169 @@
+#!/usr/bin/env python3
+"""Headless bootstrap & verification for ARTEX on private loopback before exposing Tailscale.
+
+Actions:
+1. Wait for GET /api/health and GET /api/ready.
+2. Check GET /api/auth/status:
+   - If uninitialized: read setup token from `docker compose ... logs artex` (never printed)
+     and call POST /api/auth/init with ARTEX_ADMIN_PASSWORD.
+   - If already initialized (restored snapshot): verify login with ARTEX_ADMIN_PASSWORD
+     via POST /api/auth/login.
+3. Verify authenticated access (GET /api/llm/profiles, GET /api/settings) works and
+   confirm unauthenticated profile access returns HTTP 401.
+4. Optionally (when APPLY_NUMES_CONFIG=true or when no profile exists yet and NUMES_API_KEY
+   is provided), upsert the tuned Numes profile + settings and activate it.
+   Also supports EXTRA_API_KEYS_JSON (optional JSON array of {name, api_key, model?, base_url?, priority?})
+   to seed multiple failover keys cleanly without touching Git.
+
+Never prints passwords, setup tokens, JWTs, or API keys.
+"""
+import json
+import os
+from pathlib import Path
+import re
+import subprocess
+import sys
+import time
+import urllib.error
+import urllib.request
+
+ROOT = Path(__file__).resolve().parents[1]
+BASE = os.environ.get("ARTEX_LOCAL_URL", "http://127.0.0.1:8787").rstrip("/")
+COMPOSE_FILE = os.environ.get("ARTEX_COMPOSE_FILE", "docker-compose.deploy.yml")
+
+
+def request(method: str, path: str, body=None, token: str | None = None, timeout: int = 30):
+    headers = {"Content-Type": "application/json"}
+    if token:
+        headers["Authorization"] = f"Bearer {token}"
+    data = json.dumps(body).encode() if body is not None else None
+    req = urllib.request.Request(BASE + path, data=data, headers=headers, method=method)
+    try:
+        with urllib.request.urlopen(req, timeout=timeout) as resp:
+            raw = resp.read().decode("utf-8", errors="replace")
+            return resp.status, json.loads(raw) if raw else {}
+    except urllib.error.HTTPError as exc:
+        raise RuntimeError(f"{method} {path}: HTTP {exc.code}") from None
+
+
+def wait_for_ready(deadline_sec: int = 180) -> None:
+    deadline = time.monotonic() + deadline_sec
+    while time.monotonic() < deadline:
+        try:
+            code, body = request("GET", "/api/ready", timeout=5)
+            if code == 200 and body.get("ready") is True:
+                return
+        except Exception:
+            pass
+        time.sleep(2)
+    raise RuntimeError(f"ARTEX did not become ready at {BASE}/api/ready within {deadline_sec}s")
+
+
+def read_setup_token() -> str:
+    cmd = ["docker", "compose", "-f", COMPOSE_FILE, "logs", "--no-color", "artex"]
+    logs = subprocess.check_output(cmd, cwd=ROOT, text=True, stderr=subprocess.STDOUT)
+    matches = re.findall(r"Setup token for the /setup page:\s*(\S+)", logs)
+    if not matches:
+        raise RuntimeError("No setup token found in artex logs; cannot initialize fresh instance")
+    return matches[-1]
+
+
+def verify_unauthenticated_blocked() -> None:
+    try:
+        request("GET", "/api/llm/profiles")
+    except RuntimeError as exc:
+        if "HTTP 401" not in str(exc):
+            raise
+    else:
+        raise RuntimeError("Security check failed: /api/llm/profiles allowed unauthenticated access")
+
+
+def ensure_auth(password: str) -> tuple[str, bool]:
+    if len(password) < 12 or len(password.encode("utf-8")) > 72:
+        raise RuntimeError("ARTEX_ADMIN_PASSWORD must be 12..72 bytes (required by ARTEX server/auth.go)")
+
+    _, status = request("GET", "/api/auth/status")
+    initialized = bool(status.get("initialized"))
+    if not initialized:
+        setup_token = read_setup_token()
+        _, auth = request("POST", "/api/auth/init", {
+            "setup_token": setup_token,
+            "password": password,
+        })
+        return auth["token"], True
+
+    _, auth = request("POST", "/api/auth/login", {
+        "username": "ARTEX",
+        "password": password,
+    })
+    return auth["token"], False
+
+
+def upsert_profile(token: str, profile_data: dict, api_key: str, activate: bool) -> str:
+    _, existing = request("GET", "/api/llm/profiles", token=token)
+    profiles = existing.get("profiles") or []
+    match = next((p for p in profiles if p.get("name") == profile_data["name"]), None)
+    payload = dict(profile_data)
+    if match:
+        payload["id"] = int(match["id"])
+    if api_key:
+        payload["api_key"] = api_key
+    _, saved = request("POST", "/api/llm/profiles", payload, token=token)
+    pid = str(saved["id"])
+    if activate:
+        request("POST", "/api/llm/profiles/active", {"id": int(pid)}, token=token)
+    return pid
+
+
+def main() -> int:
+    password = os.environ.get("ARTEX_ADMIN_PASSWORD", "")
+    if not password:
+        raise RuntimeError("ARTEX_ADMIN_PASSWORD is required")
+
+    wait_for_ready()
+    verify_unauthenticated_blocked()
+    token, fresh_init = ensure_auth(password)
+
+    _, existing = request("GET", "/api/llm/profiles", token=token)
+    profiles = existing.get("profiles") or []
+    numes_key = os.environ.get("NUMES_API_KEY", "").strip()
+    apply_cfg = os.environ.get("APPLY_NUMES_CONFIG", "false").lower() == "true"
+
+    if (fresh_init or apply_cfg or len(profiles) == 0) and numes_key:
+        profile_tpl = json.loads((ROOT / "config/numes-optimized-profile.json").read_text())
+        settings_tpl = json.loads((ROOT / "config/numes-settings.json").read_text())
+        pid = upsert_profile(token, profile_tpl, numes_key, activate=True)
+        request("PUT", "/api/settings", settings_tpl, token=token)
+        print(f"Applied tuned Numes profile (id={pid}) and settings")
+
+    extra_raw = os.environ.get("EXTRA_API_KEYS_JSON", "").strip()
+    if extra_raw:
+        extra_items = json.loads(extra_raw)
+        base_tpl = json.loads((ROOT / "config/numes-optimized-profile.json").read_text())
+        for idx, item in enumerate(extra_items, start=1):
+            key_val = (item.get("api_key") or "").strip()
+            if not key_val:
+                continue
+            prof = dict(base_tpl)
+            prof["name"] = item.get("name") or f"Backup Key #{idx}"
+            prof["base_url"] = item.get("base_url") or base_tpl["base_url"]
+            prof["model"] = item.get("model") or base_tpl["model"]
+            prof["format"] = item.get("format") or base_tpl["format"]
+            prof["priority"] = int(item.get("priority", max(10, 100 - idx * 10)))
+            if "reasoning_effort" in item:
+                prof["reasoning_effort"] = item["reasoning_effort"]
+            upsert_profile(token, prof, key_val, activate=False)
+        print(f"Seeded {len(extra_items)} additional profile entry/entries")
+
+    _, check_profiles = request("GET", "/api/llm/profiles", token=token)
+    count = len(check_profiles.get("profiles") or [])
+    print(f"ARTEX bootstrap & auth verification OK (fresh_init={fresh_init}, stored_profiles={count})")
+    return 0
+
+
+if __name__ == "__main__":
+    try:
+        raise SystemExit(main())
+    except Exception as exc:
+        print(f"ERROR: {exc}", file=sys.stderr)
+        raise SystemExit(1)

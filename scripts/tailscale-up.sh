@@ -1,0 +1,121 @@
+#!/usr/bin/env bash
+# Bring up the Tailscale sidecar cleanly after ARTEX auth is initialized, and
+# expose ONLY http://artex:8787 via Funnel (public HTTPS) or Serve (private tailnet).
+#
+# Supports:
+#   - TS_AUTHKEY (reusable auth key, simplest)
+#   - Optional TS_OAUTH_CLIENT_ID + TS_OAUTH_CLIENT_SECRET (recommended: deletes
+#     stale offline nodes matching TS_HOSTNAME so the hostname never drifts to -1,
+#     and mints a fresh single-use ephemeral key).
+set -euo pipefail
+cd "$(dirname "$0")/.."
+
+COMPOSE_FILE="${ARTEX_COMPOSE_FILE:-docker-compose.deploy.yml}"
+MODE="${TS_EXPOSE_MODE:-funnel}" # funnel | serve
+HOST_BASE="${TS_HOSTNAME:-artex}"
+
+if [ -n "${TS_OAUTH_CLIENT_ID:-}" ] && [ -n "${TS_OAUTH_CLIENT_SECRET:-}" ]; then
+  export TS_HOST_BASE="$HOST_BASE"
+  export TS_TAG="${TS_OAUTH_TAG:-tag:artex}"
+  TS_AUTHKEY="$(python3 - <<'PY'
+import json, os, re, urllib.parse, urllib.request
+
+cid = os.environ["TS_OAUTH_CLIENT_ID"]
+csec = os.environ["TS_OAUTH_CLIENT_SECRET"]
+host_base = os.environ["TS_HOST_BASE"]
+tag = os.environ["TS_TAG"]
+
+tok_req = urllib.request.Request(
+    "https://api.tailscale.com/api/v2/oauth/token",
+    data=urllib.parse.urlencode({"client_id": cid, "client_secret": csec}).encode(),
+    method="POST",
+)
+with urllib.request.urlopen(tok_req, timeout=20) as r:
+    access_token = json.load(r)["access_token"]
+
+def ts_api(method, path, body=None):
+    headers = {"Authorization": f"Bearer {access_token}"}
+    data = None
+    if body is not None:
+        headers["Content-Type"] = "application/json"
+        data = json.dumps(body).encode()
+    req = urllib.request.Request(f"https://api.tailscale.com/api/v2{path}", data=data, headers=headers, method=method)
+    with urllib.request.urlopen(req, timeout=20) as resp:
+        raw = resp.read().decode()
+        return json.loads(raw) if raw else {}
+
+devices = ts_api("GET", "/tailnet/-/devices").get("devices", [])
+pat = re.compile(rf"^{re.escape(host_base)}(-[0-9]+)?(\.|$)")
+for d in devices:
+    name = d.get("hostname") or d.get("name") or ""
+    if pat.match(name) and not d.get("connectedToControl", False):
+        try:
+            ts_api("DELETE", f"/device/{d['id']}")
+        except Exception:
+            pass
+
+key_resp = ts_api("POST", "/tailnet/-/keys", {
+    "capabilities": {
+        "devices": {
+            "create": {
+                "reusable": False,
+                "ephemeral": True,
+                "preauthorized": True,
+                "tags": [tag],
+            }
+        }
+    },
+    "expirySeconds": 3600,
+})
+print(key_resp["key"])
+PY
+)"
+  export TS_AUTHKEY
+fi
+
+if [ -z "${TS_AUTHKEY:-}" ]; then
+  echo "ERROR: TS_AUTHKEY (or TS_OAUTH_CLIENT_ID + TS_OAUTH_CLIENT_SECRET) is required" >&2
+  exit 1
+fi
+
+docker compose -f "$COMPOSE_FILE" --profile tailscale up -d tailscale
+
+deadline=$(( $(date +%s) + 120 ))
+dns_name=""
+while [ "$(date +%s)" -lt "$deadline" ]; do
+  state_json="$(docker compose -f "$COMPOSE_FILE" exec -T tailscale tailscale status --json 2>/dev/null || true)"
+  if [ -n "$state_json" ]; then
+    parsed="$(python3 -c 'import json,sys
+d=json.loads(sys.stdin.read())
+bs=d.get("BackendState","")
+dns=(d.get("Self",{}).get("DNSName","") or "").rstrip(".")
+if bs=="Running" and dns:
+    print(dns)
+' <<<"$state_json" 2>/dev/null || true)"
+    if [ -n "$parsed" ]; then
+      dns_name="$parsed"
+      break
+    fi
+  fi
+  sleep 2
+done
+
+if [ -z "$dns_name" ]; then
+  echo "ERROR: Tailscale node did not reach Running state within 120s" >&2
+  exit 1
+fi
+
+case "$MODE" in
+  funnel)
+    docker compose -f "$COMPOSE_FILE" exec -T tailscale tailscale funnel --bg http://artex:8787
+    ;;
+  serve)
+    docker compose -f "$COMPOSE_FILE" exec -T tailscale tailscale serve --bg http://artex:8787
+    ;;
+  *)
+    echo "ERROR: unknown TS_EXPOSE_MODE=$MODE (expected funnel or serve)" >&2
+    exit 1
+    ;;
+esac
+
+echo "https://${dns_name}"

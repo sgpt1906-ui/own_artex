@@ -1,0 +1,120 @@
+# own_artex Setup & Operations Guide
+
+Follow these one-time steps to configure encrypted Google Drive backups, Tailscale Funnel exposure, and GitHub Actions Secrets/Variables for `sgpt1906-ui/own_artex`.
+
+> **Public vs. Private Repository Note**
+> Check **Settings → General → Danger Zone** if you intend for `sgpt1906-ui/own_artex` to be public or private.
+> On a **public** repository, leave `show_url_in_summary` as `false` when launching `Run ARTEX Session (6h)`—your active Tailscale URL is written privately to Google Drive (`own_artex_state/current-url.txt`) instead of appearing in public GitHub Actions logs, and ARTEX login password authentication is always enforced before Tailscale starts.
+
+---
+
+## Step 1: Generate an `age` Encryption Keypair (Local Machine)
+
+Install `age` on your local machine and generate a dedicated snapshot keypair:
+
+```bash
+age-keygen -o artex-snapshot.key
+```
+
+The output file contains:
+- **Public recipient** (`# public key: age1...`) → save as secret `ARTEX_SNAPSHOT_AGE_RECIPIENT`
+- **Private identity** (`AGE-SECRET-KEY-1...`, or the full file contents) → save as secret `ARTEX_SNAPSHOT_AGE_IDENTITY`
+
+Keep a backup copy of `artex-snapshot.key` in your password manager. Without it, encrypted Drive snapshots cannot be decrypted.
+
+---
+
+## Step 2: Configure `rclone` for Google Drive (Local Machine)
+
+1. Install `rclone` locally and run:
+   ```bash
+   rclone config
+   ```
+2. Create a new remote named **`gdrive`** with storage type **`drive`** (Google Drive), complete the OAuth browser login, and verify access:
+   ```bash
+   rclone lsd gdrive:
+   rclone mkdir gdrive:own_artex_state
+   ```
+3. Locate your config file (`rclone config file`) and copy its full contents—this goes into secret `ARTEX_DRIVE_RCLONE_CONFIG`.
+
+---
+
+## Step 3: Configure Tailscale Funnel & Auth Credentials
+
+1. In the [Tailscale Admin Console](https://login.tailscale.com/admin/dns):
+   - Enable **MagicDNS**.
+   - Enable **HTTPS Certificates**.
+2. Under **Access Controls (ACL)**, ensure `tag:artex` exists and has the `funnel` node attribute:
+   ```json
+   {
+     "tagOwners": {
+       "tag:artex": ["autogroup:admin"]
+     },
+     "nodeAttrs": [
+       {
+         "target": ["tag:artex"],
+         "attr": ["funnel"]
+       }
+     ]
+   }
+   ```
+3. Choose **one** authentication method:
+   - **Recommended (`TS_OAUTH_CLIENT_ID` + `TS_OAUTH_CLIENT_SECRET`):** Create an OAuth Client in Tailscale Admin → **Settings → OAuth clients** with scope **`auth_keys`** (write) and **`devices:core`** (write) tagged `tag:artex`. This automatically cleans up stale offline `artex` nodes and mints a fresh ephemeral key each run.
+   - **Simpler alternative (`TS_AUTHKEY`):** Generate a reusable, ephemeral auth key under **Settings → Keys** tagged `tag:artex`.
+
+---
+
+## Step 4: Add GitHub Actions Secrets & Variables
+
+Open your repository on GitHub: **Settings → Secrets and variables → Actions**.
+
+### Required Repository Secrets (**Secrets** tab)
+
+| Secret Name | Value | Notes |
+| :--- | :--- | :--- |
+| `ARTEX_ADMIN_PASSWORD` | Your ARTEX login password | **Must be 12–72 bytes** (enforced by ARTEX `server/auth.go`). Username in the UI is `ARTEX`. |
+| `ARTEX_DRIVE_RCLONE_CONFIG` | Full text of `rclone.conf` | Must define the `gdrive` remote. |
+| `ARTEX_SNAPSHOT_AGE_IDENTITY` | `AGE-SECRET-KEY-1...` | Private key from `artex-snapshot.key`. |
+| `ARTEX_SNAPSHOT_AGE_RECIPIENT` | `age1...` | Public key from `artex-snapshot.key`. |
+| `TS_OAUTH_CLIENT_ID` | Tailscale OAuth client ID | Recommended (pair with `TS_OAUTH_CLIENT_SECRET`). |
+| `TS_OAUTH_CLIENT_SECRET` | Tailscale OAuth client secret | Recommended (pair with `TS_OAUTH_CLIENT_ID`). |
+| `TS_AUTHKEY` | `tskey-auth-...` | Required only if not using OAuth client credentials. |
+
+### Recommended LLM Secrets (**Secrets** tab)
+
+| Secret Name | Value | Notes |
+| :--- | :--- | :--- |
+| `NUMES_API_KEY` | Primary `https://api.numes.ai/api/v1` API key | Used when `apply_numes_config` is `true` (default). |
+| `EXTRA_API_KEYS_JSON` | JSON array of additional failover keys/profiles | Optional. Supports strings (`["sk-key2", "sk-key3"]`) or objects (`[{"name":"numes-key-2","api_key":"sk-..."}]`). Added to ARTEX's `llmpool` with `llm_pool_enabled: true`. |
+
+### Optional Repository Variables (**Variables** tab)
+
+| Variable Name | Default | Description |
+| :--- | :--- | :--- |
+| `ARTEX_DRIVE_REMOTE` | `gdrive:own_artex_state` | Drive remote & folder path for snapshots, stop signal, and `current-url.txt`. |
+| `ARTEX_DRIVE_RETENTION` | `24` | Number of historical snapshots retained in Drive. |
+| `TS_HOSTNAME` | `artex` | Tailscale node hostname (`https://<TS_HOSTNAME>.<tailnet>.ts.net`). |
+| `TS_OAUTH_TAG` | `tag:artex` | Tailscale ACL tag assigned to ephemeral OAuth keys. |
+
+---
+
+## Step 5: Build Images & Start Your First Session
+
+1. **Build & Push GHCR Images:**
+   - Merge or push to `main`, or go to **Actions → Build & Push Images → Run workflow**.
+   - Confirm all 4 images (`own_artex`, `own_artex-runner`, `own_artex-worker`, `own_artex-egress-proxy`) succeed.
+   - *(If the repository is public and you want public GHCR pulls, make sure the packages inherit repo visibility in GitHub Packages; inside `run-artex.yml`, `GITHUB_TOKEN` authenticates automatically regardless.)*
+
+2. **First Boot (`confirm_fresh_install: true`):**
+   - Go to **Actions → Run ARTEX Session (6h) → Run workflow**.
+   - On the **very first run** (when `gdrive:own_artex_state` has no snapshots yet), set **`confirm_fresh_install`** to **`true`**.
+   - On **all subsequent runs**, leave **`confirm_fresh_install`** as **`false`** so the workflow refuses to start empty if Drive is unreachable or a snapshot is corrupted.
+
+3. **Connect to ARTEX:**
+   - Read your live URL privately from Google Drive (`own_artex_state/current-url.txt` or `rclone cat gdrive:own_artex_state/current-url.txt`).
+   - Log in with username **`ARTEX`** and your `ARTEX_ADMIN_PASSWORD`.
+
+4. **Checkpoints & Clean Shutdown:**
+   - Every **10 minutes**, an encrypted checkpoint (`pg_dump` + `data/` + `keys/` + `skills/`) is pushed to Google Drive while scans continue running.
+   - At **345 minutes** (5h 45m), the workflow automatically closes Tailscale, stops `artex`, saves a final quiesced snapshot, and cleans up.
+   - To stop earlier and save immediately, trigger **Actions → Stop & Save ARTEX Session → Run workflow**—the running session will detect the signal within ~15 seconds, save cleanly, and exit.
