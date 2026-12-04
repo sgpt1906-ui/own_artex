@@ -1,6 +1,6 @@
+import { EXPLICIT_EFFORT_LEVELS, fromStore, toStore, UNSET } from "./llm-profile-select.ts";
 import assert from "node:assert/strict";
 import test from "node:test";
-import { EXPLICIT_EFFORT_LEVELS, fromStore, toStore, UNSET } from "./llm-profile-select.ts";
 
 test("omitted stored value round-trips via UNSET sentinel without colliding with explicit 'none'", () => {
   const uiVal = fromStore("");

@@ -132,15 +132,14 @@ jobs:
 
           mkdir -p data/tasks data/egress-audit keys skills
           chmod 700 keys
-          cat > .env <<EOF
-POSTGRES_USER=artex
-POSTGRES_PASSWORD=${pg_pw}
-POSTGRES_DB=artex
-ARTEX_RUNNER_TOKEN=${runner_tok}
-ARTEX_HOST_WORKSPACE_ROOT=${PWD}/data/tasks
-ARTEX_HOST_AUDIT_ROOT=${PWD}/data/egress-audit
-TS_HOSTNAME=${TS_HOSTNAME}
-EOF
+          printf '%s\n' \
+            "POSTGRES_USER=artex" \
+            "POSTGRES_PASSWORD=${pg_pw}" \
+            "POSTGRES_DB=artex" \
+            "ARTEX_RUNNER_TOKEN=${runner_tok}" \
+            "ARTEX_HOST_WORKSPACE_ROOT=${PWD}/data/tasks" \
+            "ARTEX_HOST_AUDIT_ROOT=${PWD}/data/egress-audit" \
+            "TS_HOSTNAME=${TS_HOSTNAME}" > .env
           chmod 600 .env
 
           umask 077
