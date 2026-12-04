@@ -1,0 +1,317 @@
+name: Run ARTEX Session (6h)
+
+on:
+  workflow_dispatch:
+    inputs:
+      session_minutes:
+        description: "Max runtime in minutes before auto-save & shutdown (max 345 to finish safely before GitHub's 360m cutoff)"
+        required: false
+        default: "345"
+      checkpoint_interval_minutes:
+        description: "Periodic encrypted Google Drive checkpoint interval in minutes"
+        required: false
+        default: "10"
+      tailscale_mode:
+        description: "Tailscale exposure mode: funnel (public HTTPS URL) or serve (private tailnet only)"
+        required: false
+        default: "funnel"
+        type: choice
+        options:
+          - funnel
+          - serve
+      confirm_fresh_install:
+        description: "Allow starting an empty database ONLY if Google Drive has no existing snapshot yet"
+        required: false
+        default: false
+        type: boolean
+      apply_numes_config:
+        description: "Upsert tuned Numes profile, EXTRA_API_KEYS_JSON failover pool, and concurrency settings on startup"
+        required: false
+        default: true
+        type: boolean
+      image_tag:
+        description: "GHCR image tag to run"
+        required: false
+        default: "latest"
+      show_url_in_summary:
+        description: "Print Tailscale URL in GitHub Actions summary (leave false on public repos; URL is always saved to Google Drive)"
+        required: false
+        default: false
+        type: boolean
+
+permissions:
+  contents: read
+  packages: read
+
+# Single-writer global lock: never run two live sessions against the same Drive state.
+concurrency:
+  group: own-artex-live-session
+  cancel-in-progress: false
+
+jobs:
+  run-artex:
+    name: ARTEX Live Session
+    runs-on: ubuntu-24.04
+    timeout-minutes: 360
+    env:
+      ARTEX_COMPOSE_FILE: docker-compose.deploy.yml
+      ARTEX_DRIVE_REMOTE: ${{ vars.ARTEX_DRIVE_REMOTE || 'gdrive:own_artex_state' }}
+      ARTEX_DRIVE_RETENTION: ${{ vars.ARTEX_DRIVE_RETENTION || '24' }}
+      TS_HOSTNAME: ${{ vars.TS_HOSTNAME || 'artex' }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+
+      - name: Validate required secrets & inputs
+        env:
+          ARTEX_ADMIN_PASSWORD: ${{ secrets.ARTEX_ADMIN_PASSWORD }}
+          ARTEX_DRIVE_RCLONE_CONFIG: ${{ secrets.ARTEX_DRIVE_RCLONE_CONFIG }}
+          ARTEX_SNAPSHOT_AGE_IDENTITY: ${{ secrets.ARTEX_SNAPSHOT_AGE_IDENTITY }}
+          ARTEX_SNAPSHOT_AGE_RECIPIENT: ${{ secrets.ARTEX_SNAPSHOT_AGE_RECIPIENT }}
+          TS_AUTHKEY: ${{ secrets.TS_AUTHKEY }}
+          TS_OAUTH_CLIENT_ID: ${{ secrets.TS_OAUTH_CLIENT_ID }}
+          TS_OAUTH_CLIENT_SECRET: ${{ secrets.TS_OAUTH_CLIENT_SECRET }}
+        run: |
+          set -euo pipefail
+          for req in ARTEX_ADMIN_PASSWORD ARTEX_DRIVE_RCLONE_CONFIG ARTEX_SNAPSHOT_AGE_IDENTITY ARTEX_SNAPSHOT_AGE_RECIPIENT; do
+            if [ -z "${!req:-}" ]; then
+              echo "ERROR: Required GitHub Secret '$req' is not configured." >&2
+              exit 1
+            fi
+          done
+          pw_bytes=$(printf '%s' "$ARTEX_ADMIN_PASSWORD" | wc -c)
+          if [ "$pw_bytes" -lt 12 ] || [ "$pw_bytes" -gt 72 ]; then
+            echo "ERROR: ARTEX_ADMIN_PASSWORD must be 12..72 bytes (got $pw_bytes)." >&2
+            exit 1
+          fi
+          if [ -z "${TS_AUTHKEY:-}" ] && { [ -z "${TS_OAUTH_CLIENT_ID:-}" ] || [ -z "${TS_OAUTH_CLIENT_SECRET:-}" ]; }; then
+            echo "ERROR: Configure either TS_AUTHKEY or (TS_OAUTH_CLIENT_ID + TS_OAUTH_CLIENT_SECRET)." >&2
+            exit 1
+          fi
+          session_mins="${{ inputs.session_minutes }}"
+          if ! [[ "$session_mins" =~ ^[0-9]+$ ]] || [ "$session_mins" -lt 1 ] || [ "$session_mins" -gt 345 ]; then
+            echo "ERROR: session_minutes must be an integer between 1 and 345 (got '$session_mins')." >&2
+            exit 1
+          fi
+          ckpt_mins="${{ inputs.checkpoint_interval_minutes }}"
+          if ! [[ "$ckpt_mins" =~ ^[0-9]+$ ]] || [ "$ckpt_mins" -lt 1 ] || [ "$ckpt_mins" -gt 120 ]; then
+            echo "ERROR: checkpoint_interval_minutes must be an integer between 1 and 120 (got '$ckpt_mins')." >&2
+            exit 1
+          fi
+
+      - name: Install age and rclone
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends age rclone
+
+      - name: Log into GHCR and pull prebuilt images
+        uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Pull images and generate local ephemeral runtime config
+        env:
+          ARTEX_DRIVE_RCLONE_CONFIG: ${{ secrets.ARTEX_DRIVE_RCLONE_CONFIG }}
+          ARTEX_SNAPSHOT_AGE_IDENTITY: ${{ secrets.ARTEX_SNAPSHOT_AGE_IDENTITY }}
+        run: |
+          set -euo pipefail
+          owner="${GITHUB_REPOSITORY_OWNER,,}"
+          tag="${{ inputs.image_tag }}"
+          {
+            echo "ARTEX_IMAGE=ghcr.io/${owner}/own_artex:${tag}"
+            echo "ARTEX_RUNNER_IMAGE=ghcr.io/${owner}/own_artex-runner:${tag}"
+            echo "ARTEX_WORKER_IMAGE=ghcr.io/${owner}/own_artex-worker:${tag}"
+            echo "ARTEX_EGRESS_PROXY_IMAGE=ghcr.io/${owner}/own_artex-egress-proxy:${tag}"
+          } >> "$GITHUB_ENV"
+
+          pg_pw="$(openssl rand -hex 24)"
+          runner_tok="$(openssl rand -hex 24)"
+          echo "::add-mask::$pg_pw"
+          echo "::add-mask::$runner_tok"
+
+          mkdir -p data/tasks data/egress-audit keys skills
+          chmod 700 keys
+          cat > .env <<EOF
+POSTGRES_USER=artex
+POSTGRES_PASSWORD=${pg_pw}
+POSTGRES_DB=artex
+ARTEX_RUNNER_TOKEN=${runner_tok}
+ARTEX_HOST_WORKSPACE_ROOT=${PWD}/data/tasks
+ARTEX_HOST_AUDIT_ROOT=${PWD}/data/egress-audit
+TS_HOSTNAME=${TS_HOSTNAME}
+EOF
+          chmod 600 .env
+
+          umask 077
+          printf '%s\n' "$ARTEX_DRIVE_RCLONE_CONFIG" > /tmp/artex-rclone.conf
+          printf '%s\n' "$ARTEX_SNAPSHOT_AGE_IDENTITY" > /tmp/artex-age.key
+          {
+            echo "ARTEX_RCLONE_CONFIG=/tmp/artex-rclone.conf"
+            echo "ARTEX_SNAPSHOT_AGE_IDENTITY_FILE=/tmp/artex-age.key"
+          } >> "$GITHUB_ENV"
+
+      - name: Pull container images
+        run: |
+          docker compose -f "$ARTEX_COMPOSE_FILE" --profile build-only --profile tailscale pull
+
+      - name: Restore encrypted state from Google Drive (before starting ARTEX)
+        env:
+          ARTEX_SNAPSHOT_AGE_RECIPIENT: ${{ secrets.ARTEX_SNAPSHOT_AGE_RECIPIENT }}
+        run: |
+          set -euo pipefail
+          python3 scripts/snapshot_manager.py control clear-stop \
+            --remote "$ARTEX_DRIVE_REMOTE" \
+            --rclone-config "$ARTEX_RCLONE_CONFIG"
+
+          docker compose -f "$ARTEX_COMPOSE_FILE" up -d postgres
+          for i in $(seq 1 30); do
+            if docker compose -f "$ARTEX_COMPOSE_FILE" exec -T postgres pg_isready -U artex -d artex >/dev/null 2>&1; then
+              break
+            fi
+            sleep 2
+          done
+
+          restore_flags=()
+          if [ "${{ inputs.confirm_fresh_install }}" = "true" ]; then
+            restore_flags+=(--confirm-fresh-install)
+          fi
+
+          python3 scripts/snapshot_manager.py restore \
+            --remote "$ARTEX_DRIVE_REMOTE" \
+            --rclone-config "$ARTEX_RCLONE_CONFIG" \
+            --age-identity-file "$ARTEX_SNAPSHOT_AGE_IDENTITY_FILE" \
+            --compose-file "$ARTEX_COMPOSE_FILE" \
+            --work-dir "$PWD" \
+            "${restore_flags[@]}"
+
+          # Only permit final Drive save during teardown once restore is verified.
+          touch /tmp/artex-restore-ok
+
+      - name: Start ARTEX privately and bootstrap auth + LLM pool
+        env:
+          ARTEX_ADMIN_PASSWORD: ${{ secrets.ARTEX_ADMIN_PASSWORD }}
+          NUMES_API_KEY: ${{ secrets.NUMES_API_KEY }}
+          EXTRA_API_KEYS_JSON: ${{ secrets.EXTRA_API_KEYS_JSON }}
+          APPLY_NUMES_CONFIG: ${{ inputs.apply_numes_config }}
+        run: |
+          set -euo pipefail
+          docker compose -f "$ARTEX_COMPOSE_FILE" up -d artex-runner artex
+
+          boot_flags=()
+          if [ "$APPLY_NUMES_CONFIG" = "true" ]; then
+            boot_flags+=(--apply-numes)
+          fi
+          python3 scripts/bootstrap-artex.py \
+            --base-url "http://127.0.0.1:8787" \
+            --container-name "$(docker compose -f "$ARTEX_COMPOSE_FILE" ps -q artex)" \
+            "${boot_flags[@]}"
+
+      - name: Start Tailscale sidecar and expose ARTEX UI
+        env:
+          TS_AUTHKEY: ${{ secrets.TS_AUTHKEY }}
+          TS_OAUTH_CLIENT_ID: ${{ secrets.TS_OAUTH_CLIENT_ID }}
+          TS_OAUTH_CLIENT_SECRET: ${{ secrets.TS_OAUTH_CLIENT_SECRET }}
+          TS_OAUTH_TAG: ${{ vars.TS_OAUTH_TAG || 'tag:artex' }}
+          TS_EXPOSE_MODE: ${{ inputs.tailscale_mode }}
+        run: |
+          set -euo pipefail
+          ts_url="$(bash scripts/tailscale-up.sh)"
+          if [ "${{ inputs.show_url_in_summary }}" != "true" ]; then
+            echo "::add-mask::$ts_url"
+          fi
+
+          printf '%s\n' "$ts_url" > /tmp/artex-current-url.txt
+          rclone --config "$ARTEX_RCLONE_CONFIG" copyto /tmp/artex-current-url.txt "${ARTEX_DRIVE_REMOTE}/current-url.txt"
+
+          {
+            echo "### ARTEX Live Session Started"
+            echo "- Mode: \`${{ inputs.tailscale_mode }}\`"
+            echo "- Max session duration: \`${{ inputs.session_minutes }}m\`"
+            echo "- Checkpoint interval: \`${{ inputs.checkpoint_interval_minutes }}m\`"
+            echo "- Private URL pointer saved in Drive: \`${ARTEX_DRIVE_REMOTE}/current-url.txt\`"
+            if [ "${{ inputs.show_url_in_summary }}" = "true" ]; then
+              echo "- Public URL: ${ts_url}"
+            fi
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Run session watch loop (10m checkpoints + Stop & Save signal polling)
+        env:
+          ARTEX_SNAPSHOT_AGE_RECIPIENT: ${{ secrets.ARTEX_SNAPSHOT_AGE_RECIPIENT }}
+        run: |
+          set -euo pipefail
+          session_secs=$(( ${{ inputs.session_minutes }} * 60 ))
+          ckpt_secs=$(( ${{ inputs.checkpoint_interval_minutes }} * 60 ))
+          start_ts=$(date +%s)
+          end_ts=$(( start_ts + session_secs ))
+          last_ckpt=$start_ts
+
+          echo "Session active until $(date -u -d "@$end_ts" +%Y-%m-%dT%H:%M:%SZ) (or manual stop signal)."
+          while true; do
+            now=$(date +%s)
+            if [ "$now" -ge "$end_ts" ]; then
+              echo "Reached configured session limit (${{ inputs.session_minutes }}m). Proceeding to clean final save."
+              break
+            fi
+
+            if python3 scripts/snapshot_manager.py control check-stop \
+              --remote "$ARTEX_DRIVE_REMOTE" \
+              --rclone-config "$ARTEX_RCLONE_CONFIG"; then
+              echo "Manual Stop & Save signal detected in Drive. Proceeding to clean final save."
+              break
+            fi
+
+            if [ $(( now - last_ckpt )) -ge "$ckpt_secs" ]; then
+              echo "[$(date -u +%H:%M:%SZ)] Saving periodic encrypted checkpoint..."
+              python3 scripts/snapshot_manager.py save \
+                --kind periodic \
+                --remote "$ARTEX_DRIVE_REMOTE" \
+                --rclone-config "$ARTEX_RCLONE_CONFIG" \
+                --age-recipient "$ARTEX_SNAPSHOT_AGE_RECIPIENT" \
+                --compose-file "$ARTEX_COMPOSE_FILE" \
+                --work-dir "$PWD" \
+                --retention "$ARTEX_DRIVE_RETENTION"
+              last_ckpt=$(date +%s)
+            fi
+
+            sleep 15
+          done
+
+      - name: Quiesced final snapshot & teardown
+        if: always()
+        env:
+          ARTEX_SNAPSHOT_AGE_RECIPIENT: ${{ secrets.ARTEX_SNAPSHOT_AGE_RECIPIENT }}
+        run: |
+          set +e
+          if docker compose -f "$ARTEX_COMPOSE_FILE" ps -q tailscale >/dev/null 2>&1; then
+            docker compose -f "$ARTEX_COMPOSE_FILE" exec -T tailscale tailscale funnel reset || true
+            docker compose -f "$ARTEX_COMPOSE_FILE" exec -T tailscale tailscale serve reset || true
+            docker compose -f "$ARTEX_COMPOSE_FILE" exec -T tailscale tailscale logout || true
+          fi
+
+          if [ -f /tmp/artex-restore-ok ]; then
+            echo "Stopping artex cleanly before final encrypted snapshot..."
+            docker compose -f "$ARTEX_COMPOSE_FILE" stop -t 30 artex || true
+            docker compose -f "$ARTEX_COMPOSE_FILE" stop -t 15 artex-runner || true
+
+            python3 scripts/snapshot_manager.py save \
+              --kind final \
+              --remote "$ARTEX_DRIVE_REMOTE" \
+              --rclone-config "$ARTEX_RCLONE_CONFIG" \
+              --age-recipient "$ARTEX_SNAPSHOT_AGE_RECIPIENT" \
+              --compose-file "$ARTEX_COMPOSE_FILE" \
+              --work-dir "$PWD" \
+              --retention "$ARTEX_DRIVE_RETENTION"
+            save_rc=$?
+
+            python3 scripts/snapshot_manager.py control clear-stop \
+              --remote "$ARTEX_DRIVE_REMOTE" \
+              --rclone-config "$ARTEX_RCLONE_CONFIG" || true
+          else
+            save_rc=0
+            echo "Skipping final Drive save because restore did not complete cleanly."
+          fi
+
+          docker compose -f "$ARTEX_COMPOSE_FILE" --profile tailscale down --volumes --remove-orphans || true
+          rm -rf /tmp/artex-rclone.conf /tmp/artex-age.key /tmp/artex-current-url.txt /tmp/artex-restore-ok .env data keys
+          exit "$save_rc"

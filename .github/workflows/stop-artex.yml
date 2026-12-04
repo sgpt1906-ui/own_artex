@@ -1,0 +1,51 @@
+name: Stop & Save ARTEX Session
+
+on:
+  workflow_dispatch:
+    inputs:
+      reason:
+        description: "Optional note stored in the Drive stop marker"
+        required: false
+        default: "manual-stop"
+
+permissions:
+  contents: read
+
+jobs:
+  request-stop:
+    name: Signal live session to save & shut down
+    runs-on: ubuntu-24.04
+    env:
+      ARTEX_DRIVE_REMOTE: ${{ vars.ARTEX_DRIVE_REMOTE || 'gdrive:own_artex_state' }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+
+      - name: Validate Drive secret
+        env:
+          ARTEX_DRIVE_RCLONE_CONFIG: ${{ secrets.ARTEX_DRIVE_RCLONE_CONFIG }}
+        run: |
+          if [ -z "${ARTEX_DRIVE_RCLONE_CONFIG:-}" ]; then
+            echo "ERROR: Secret ARTEX_DRIVE_RCLONE_CONFIG is not configured." >&2
+            exit 1
+          fi
+
+      - name: Install rclone
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends rclone
+
+      - name: Write stop signal to Google Drive
+        env:
+          ARTEX_DRIVE_RCLONE_CONFIG: ${{ secrets.ARTEX_DRIVE_RCLONE_CONFIG }}
+          STOP_REASON: ${{ github.event.inputs.reason }}
+        run: |
+          set -euo pipefail
+          umask 077
+          printf '%s\n' "$ARTEX_DRIVE_RCLONE_CONFIG" > /tmp/artex-rclone.conf
+          trap 'rm -f /tmp/artex-rclone.conf' EXIT
+          python3 scripts/snapshot_manager.py control request-stop \
+            --remote "$ARTEX_DRIVE_REMOTE" \
+            --rclone-config /tmp/artex-rclone.conf \
+            --reason "$STOP_REASON"
+          echo "Stop signal written to ${ARTEX_DRIVE_REMOTE}/control/stop-requested.json."
+          echo "The active 'Run ARTEX Session (6h)' job will detect it within ~15s, save a quiesced final snapshot, and exit."
