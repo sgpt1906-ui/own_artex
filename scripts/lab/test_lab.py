@@ -26,6 +26,10 @@ class FakeGitHub:
     def __init__(self, error=None):
         self.calls = []
         self.error = error
+    def find_run(self, profile, session_id):
+        return None
+    def cancel(self, run_id):
+        raise AssertionError("uncorrelated cancellation")
     def dispatch(self, profile, session_id):
         self.calls.append((profile, session_id))
         if self.error:
@@ -75,7 +79,7 @@ class BrokerTests(unittest.TestCase):
         self.submit()
         self.assertEqual(len(self.github.calls), 1)
     def test_restart_marks_inflight_uncertain(self):
-        self.broker.db.execute('INSERT INTO sessions VALUES (?,?,?,?)', (self.sid, 'android-preflight', 'dispatching', 0))
+        self.broker.db.execute('INSERT INTO sessions(id,profile,state,created) VALUES (?,?,?,?)', (self.sid, 'android-preflight', 'dispatching', 0))
         self.broker.db.commit()
         self.broker.db.close()
         self.broker = broker.Broker(self.path, self.github)
@@ -139,6 +143,11 @@ class HTTPTests(unittest.TestCase):
         code, data = self.request('/v1/sessions', json.dumps({'session_id':sid, 'profile':'windows-preflight'}).encode())
         self.assertEqual(code, 202)
         self.assertEqual(self.request('/v1/sessions/'+sid)[1], data)
+    def test_refresh_and_uncorrelated_cancel(self):
+        sid=str(uuid.uuid4())
+        self.request('/v1/sessions',json.dumps({'session_id':sid,'profile':'android-preflight'}).encode())
+        self.assertEqual(self.request('/v1/sessions/'+sid+'/refresh',b'{}')[0],202)
+        self.assertEqual(self.request('/v1/sessions/'+sid+'/cancel',b'{}')[0],400)
     def test_invalid_and_oversized_body(self):
         self.assertEqual(self.request('/v1/sessions', b'not json')[0], 400)
         self.assertEqual(self.request('/v1/sessions', b'x'*5000)[0], 400)
@@ -160,6 +169,67 @@ class PreflightTests(unittest.TestCase):
     def test_capacity_failure(self):
         data = self.good(); data.update(cpu_count=2, disk_free_bytes=1, memory_total_bytes=1)
         self.assertEqual(preflight.requirements('android-preflight', data), ['cpu','memory','disk'])
+
+
+class RemoteControlTests(unittest.TestCase):
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory()
+        self.github = FakeGitHub()
+        self.github.remote = None
+        self.github.cancelled = []
+        self.github.find_run = lambda profile, sid: self.github.remote
+        self.github.cancel = lambda run_id: self.github.cancelled.append(run_id)
+        self.broker = broker.Broker(Path(self.temp.name)/'state.db',self.github)
+        self.sid = str(uuid.uuid4())
+        self.broker.submit({'session_id':self.sid,'profile':'android-preflight'})
+    def tearDown(self):
+        self.broker.db.close();self.temp.cleanup()
+    def test_cannot_cancel_uncorrelated_session(self):
+        with self.assertRaises(broker.Rejected): self.broker.cancel(self.sid)
+        self.assertEqual(self.github.cancelled,[])
+    def test_correlate_and_cancel_only_owned_run(self):
+        self.github.remote = {'run_id':123,'remote_status':'in_progress','conclusion':None}
+        self.assertEqual(self.broker.refresh(self.sid)['run_id'],123)
+        self.assertEqual(self.broker.cancel(self.sid)['state'],'cancellation_requested')
+        self.assertEqual(self.github.cancelled,[123])
+    def test_unknown_session_cannot_cancel(self):
+        with self.assertRaises(broker.Rejected): self.broker.cancel(str(uuid.uuid4()))
+        self.assertEqual(self.github.cancelled,[])
+    def test_completed_not_cancelled(self):
+        self.github.remote = {'run_id':123,'remote_status':'completed','conclusion':'success'}
+        self.assertEqual(self.broker.cancel(self.sid)['conclusion'],'success')
+        self.assertEqual(self.github.cancelled,[])
+    def test_remote_identity_cannot_change(self):
+        self.github.remote = {'run_id':123,'remote_status':'in_progress','conclusion':None}
+        self.broker.refresh(self.sid)
+        self.github.remote = {'run_id':456,'remote_status':'in_progress','conclusion':None}
+        with self.assertRaises(broker.Rejected): self.broker.cancel(self.sid)
+        self.assertEqual(self.github.cancelled,[])
+
+class GitHubPolicyTests(unittest.TestCase):
+    def test_dispatch_endpoint_payload_and_scope(self):
+        github = broker.GitHub('owner/labs','main','DUMMY')
+        seen=[]
+        def request(method,path,payload=None):
+            seen.append((method,path,payload));return 204,None
+        github._request=request
+        sid=str(uuid.uuid4())
+        github.dispatch('windows-preflight',sid)
+        self.assertEqual(seen,[('POST','/actions/workflows/lab-preflight.yml/dispatches',
+                               {'ref':'main','inputs':{'session_id':sid,'profile':'windows-preflight'}})])
+    def test_find_filters_title_event_and_branch(self):
+        github=broker.GitHub('owner/labs','main','DUMMY')
+        sid=str(uuid.uuid4())
+        record={'id':5,'display_title':'Lab preflight '+sid,'event':'workflow_dispatch','head_branch':'main','status':'completed','conclusion':'success'}
+        for bad in ({'head_branch':'untrusted'}, {'event':'push'}, {'display_title':'other'}):
+            github._request=lambda *args, bad=bad: (200,{'workflow_runs':[{**record,**bad}]})
+            self.assertIsNone(github.find_run('android-preflight',sid))
+        github._request=lambda *args: (200,{'workflow_runs':[record]})
+        self.assertEqual(github.find_run('android-preflight',sid)['run_id'],5)
+        github._request=lambda *args: (200,{'workflow_runs':[record,record]})
+        with self.assertRaises(broker.Rejected): github.find_run('android-preflight',sid)
+    def test_no_redirect(self):
+        self.assertIsNone(broker.NoRedirect().redirect_request(None,None,302,'',{},'https://example.invalid'))
 
 if __name__ == '__main__':
     unittest.main()

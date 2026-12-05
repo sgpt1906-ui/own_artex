@@ -1,4 +1,5 @@
 name: Lab capability preflight (no sample execution)
+run-name: Lab preflight ${{ inputs.session_id }}
 
 on:
   workflow_dispatch:

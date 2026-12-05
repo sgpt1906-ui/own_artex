@@ -80,3 +80,68 @@ actual hosted Windows/Android preflight still require remote validation.
    integrate the analysis agent. No unknown-file/native-runner fallback.
 
 Existing live ARTEX sessions, Funnel settings and Drive snapshots are untouched.
+
+## Second increment — live fixture and deployment foundation
+
+Implemented (not enabled in the main deployment):
+
+- `worker.py` / `rpc.py` / `transport.py`: private authenticated, session-bound
+  fixture RPC, operation expiry and idempotency, atomic macro operations, event
+  cursors, hash-verified resumable chunks, private spools and bounded HTTP workers.
+  No shell/debugger/arbitrary sample execution adapter exists yet.
+- Broker remote correlation/refresh and cancellation of owned preflight runs only.
+  The public workflow run name contains only an opaque UUID4. The latest 100 runs
+  are searched; old/ambiguous cases require reconciliation rather than redispatch.
+- Agent-facing `client.py` + stdio `mcp_server.py`: capabilities/start/status/cancel
+  for harmless preflights, no PAT in the client. Main image includes these scripts
+  after its next successful build; no MCP registration is silently performed.
+- Optional `docker-compose.lab.yml`, private runtime secret preparation and control
+  image publication definition. The standard workflow does not load the overlay.
+- `LAB_SETUP.md` documents exact ownership, scope and remaining owner actions.
+
+### Actual hosted results
+
+- Android machine preflight: run 47550467143, successful.
+- Windows machine preflight: run 47550468908, successful.
+- Foundation run 47551109387: all three jobs successful:
+  - Actual Docker broker/worker/agent-like containers: authenticated fixture RPC,
+    chunked file roundtrip and private credential mount separation.
+  - Actual Android emulator: built harmless offline APK, installed/launched it,
+    clicked its UI, checked the resulting UI/log state, captured a real PNG and
+    verified same-emulator snapshot reset removed the installed fixture.
+  - Native Windows: compiled/ran the harmless C# EXE and verified file and HKCU
+    registry observations, then removed the test registry key.
+- First foundation run 47550955779 intentionally remains visible as a failed
+  historical run: container-client test incorrectly matched PATH as a PAT variable.
+  Corrected assertion and rerun passed; no credential was exposed.
+
+Further strengthening on the latest commit (pending its own hosted rerun): actual
+container restart/crash-state recovery, optional Compose validation, Android adb
+root capability and verified ADB file roundtrip. Do not inherit an older commit's
+pass for changed code.
+
+### Local validation and remaining gates
+
+59 local lab tests pass, including stdio MCP → authenticated broker integration,
+remote correlation/cancel policy, transfer integrity/replay checks and secret-file
+bootstrap tests. Four public-workflow security checks and Numes config checks pass.
+
+A deliberate 30-minute fake-GitHub dispatch-ledger endurance test runs separately;
+final counts/results are recorded when complete. It started against the earlier
+ledger implementation and does not prove all later MCP/remote-status changes have
+undergone a 30-minute soak. Fast regression tests cover the current changes.
+
+A broader detect-secrets 1.5.0 scan with network verification DISABLED screened
+1,570 tracked files and reported 281 candidates, largely fixtures, placeholders,
+localization strings and dynamic secret-variable names. Initial production-code
+structure review found expected examples/dynamic references. This is NOT a claim
+that all 281 candidates, full Git history, public logs or image layers are cleared.
+The raw baseline stays in ignored local state, not public Git/artifacts.
+
+GitHub denied integration access (403) to create the separate lab repository,
+list Actions Secrets, and inspect/configure requested security settings. No new
+repository, PAT or tailnet authorization was created. Owner setup remains required.
+Windows guest licensing, unknown-file containment, private cross-runner transport,
+continuous encrypted Drive evidence persistence, GUI streaming and full autonomous
+analysis-agent activation remain incomplete. Ordinary known fixture execution is
+not a substitute for those gates.

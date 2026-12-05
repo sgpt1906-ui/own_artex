@@ -1,0 +1,4 @@
+{
+  "broker_url": "http://lab-broker:8791",
+  "caller_token_file": "/run/lab/caller-token"
+}
