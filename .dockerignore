@@ -32,3 +32,6 @@ private-analysis-evidence
 *.pcap
 *.pcapng
 secret.key
+
+.lab-state
+.lab-secrets
