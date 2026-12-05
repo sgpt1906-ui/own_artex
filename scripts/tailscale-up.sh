@@ -17,7 +17,8 @@ HOST_BASE="${TS_HOSTNAME:-artex}"
 if [ -n "${TS_OAUTH_CLIENT_ID:-}" ] && [ -n "${TS_OAUTH_CLIENT_SECRET:-}" ]; then
   export TS_HOST_BASE="$HOST_BASE"
   export TS_TAG="${TS_OAUTH_TAG:-tag:artex}"
-  TS_AUTHKEY="$(python3 - <<'PY'
+  oauth_key=""
+  if oauth_key="$(python3 - <<'PY'
 import json, os, re, urllib.parse, urllib.request
 
 cid = os.environ["TS_OAUTH_CLIENT_ID"]
@@ -69,8 +70,15 @@ key_resp = ts_api("POST", "/tailnet/-/keys", {
 })
 print(key_resp["key"])
 PY
-)"
-  export TS_AUTHKEY
+)"; then
+    TS_AUTHKEY="$oauth_key"
+    export TS_AUTHKEY
+  elif [ -n "${TS_AUTHKEY:-}" ]; then
+    echo "WARN: Tailscale OAuth key mint failed; falling back to TS_AUTHKEY" >&2
+  else
+    echo "ERROR: Tailscale OAuth key mint failed and TS_AUTHKEY is empty" >&2
+    exit 1
+  fi
 fi
 
 if [ -z "${TS_AUTHKEY:-}" ]; then

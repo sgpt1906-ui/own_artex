@@ -17,6 +17,7 @@ Actions:
 
 Never prints passwords, setup tokens, JWTs, or API keys.
 """
+import argparse
 import json
 import os
 from pathlib import Path
@@ -59,8 +60,11 @@ def wait_for_ready(deadline_sec: int = 180) -> None:
     raise RuntimeError(f"ARTEX did not become ready at {BASE}/api/ready within {deadline_sec}s")
 
 
-def read_setup_token() -> str:
-    cmd = ["docker", "compose", "-f", COMPOSE_FILE, "logs", "--no-color", "artex"]
+def read_setup_token(container_name: str = "") -> str:
+    if container_name:
+        cmd = ["docker", "logs", container_name]
+    else:
+        cmd = ["docker", "compose", "-f", COMPOSE_FILE, "logs", "--no-color", "artex"]
     logs = subprocess.check_output(cmd, cwd=ROOT, text=True, stderr=subprocess.STDOUT)
     matches = re.findall(r"Setup token for the /setup page:\s*(\S+)", logs)
     if not matches:
@@ -78,14 +82,14 @@ def verify_unauthenticated_blocked() -> None:
         raise RuntimeError("Security check failed: /api/llm/profiles allowed unauthenticated access")
 
 
-def ensure_auth(password: str) -> tuple[str, bool]:
+def ensure_auth(password: str, container_name: str = "") -> tuple[str, bool]:
     if len(password) < 12 or len(password.encode("utf-8")) > 72:
         raise RuntimeError("ARTEX_ADMIN_PASSWORD must be 12..72 bytes (required by ARTEX server/auth.go)")
 
     _, status = request("GET", "/api/auth/status")
     initialized = bool(status.get("initialized"))
     if not initialized:
-        setup_token = read_setup_token()
+        setup_token = read_setup_token(container_name)
         _, auth = request("POST", "/api/auth/init", {
             "setup_token": setup_token,
             "password": password,
@@ -116,18 +120,26 @@ def upsert_profile(token: str, profile_data: dict, api_key: str, activate: bool)
 
 
 def main() -> int:
+    global BASE
+    ap = argparse.ArgumentParser(description="Bootstrap ARTEX auth and LLM profiles")
+    ap.add_argument("--base-url", default=BASE)
+    ap.add_argument("--container-name", default="")
+    ap.add_argument("--apply-numes", action="store_true")
+    args = ap.parse_args()
+    BASE = args.base_url.rstrip("/")
+
     password = os.environ.get("ARTEX_ADMIN_PASSWORD", "")
     if not password:
         raise RuntimeError("ARTEX_ADMIN_PASSWORD is required")
 
     wait_for_ready()
     verify_unauthenticated_blocked()
-    token, fresh_init = ensure_auth(password)
+    token, fresh_init = ensure_auth(password, container_name=args.container_name)
 
     _, existing = request("GET", "/api/llm/profiles", token=token)
     profiles = existing.get("profiles") or []
     numes_key = os.environ.get("NUMES_API_KEY", "").strip()
-    apply_cfg = os.environ.get("APPLY_NUMES_CONFIG", "false").lower() == "true"
+    apply_cfg = args.apply_numes or os.environ.get("APPLY_NUMES_CONFIG", "false").lower() == "true"
 
     if (fresh_init or apply_cfg or len(profiles) == 0) and numes_key:
         profile_tpl = json.loads((ROOT / "config/numes-optimized-profile.json").read_text())
@@ -141,6 +153,8 @@ def main() -> int:
         extra_items = json.loads(extra_raw)
         base_tpl = json.loads((ROOT / "config/numes-optimized-profile.json").read_text())
         for idx, item in enumerate(extra_items, start=1):
+            if isinstance(item, str):
+                item = {"api_key": item}
             key_val = (item.get("api_key") or "").strip()
             if not key_val:
                 continue

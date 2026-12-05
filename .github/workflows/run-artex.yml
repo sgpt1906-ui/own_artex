@@ -282,7 +282,7 @@ jobs:
           ARTEX_SNAPSHOT_AGE_RECIPIENT: ${{ secrets.ARTEX_SNAPSHOT_AGE_RECIPIENT }}
         run: |
           set +e
-          if docker compose -f "$ARTEX_COMPOSE_FILE" ps -q tailscale >/dev/null 2>&1; then
+          if [ -n "$(docker compose -f "$ARTEX_COMPOSE_FILE" ps -q tailscale 2>/dev/null)" ]; then
             docker compose -f "$ARTEX_COMPOSE_FILE" exec -T tailscale tailscale funnel reset || true
             docker compose -f "$ARTEX_COMPOSE_FILE" exec -T tailscale tailscale serve reset || true
             docker compose -f "$ARTEX_COMPOSE_FILE" exec -T tailscale tailscale logout || true

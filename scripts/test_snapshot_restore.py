@@ -246,6 +246,26 @@ def main() -> int:
         )
         assert chk2.returncode != 0
 
+        # 7. Workflow CLI flag aliases (--remote, --age-identity-file, --retention, --work-dir, --reason)
+        #    plus automatic fallback from default gdrive: to sole [drive] remote in rclone.conf
+        subprocess.run(
+            [sys.executable, str(script), "control", "request-stop", "--rclone-config", str(rclone_cfg), "--remote", "gdrive:own_artex_state", "--reason", "manual-stop"],
+            env=env, check=True, capture_output=True,
+        )
+        subprocess.run(
+            [sys.executable, str(script), "control", "clear-stop", "--rclone-config", str(rclone_cfg), "--remote", "gdrive:own_artex_state"],
+            env=env, check=True, capture_output=True,
+        )
+        subprocess.run(
+            [sys.executable, str(script), "save", "--kind", "final", "--rclone-config", str(rclone_cfg), "--remote", "gdrive:own_artex_state", "--age-recipient", "age1mock", "--retention", "2", "--work-dir", str(work)],
+            env=env, check=True, capture_output=True,
+        )
+        res_alias = subprocess.run(
+            [sys.executable, str(script), "restore", "--rclone-config", str(rclone_cfg), "--remote", "gdrive:own_artex_state", "--age-identity-file", str(age_id), "--work-dir", str(work)],
+            env=env, check=True, capture_output=True, text=True,
+        )
+        assert "RESTORED" in res_alias.stdout
+
     print("PASS: snapshot_manager.py passed all clean-restore, corruption, fresh-guard, retention, and stop-signal tests")
     return 0
 
