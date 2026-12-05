@@ -1,0 +1,89 @@
+name: Runner capability probe
+on:
+  workflow_dispatch:
+  push:
+    branches: [arena/e83b5908-own-artex]
+    paths: [.github/workflows/runner-probe.yml]
+permissions:
+  contents: read
+jobs:
+  probe:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    outputs:
+      measured: ${{ steps.metrics.outputs.measured }}
+    steps:
+      - name: Measure resources without secrets or checkout
+        shell: bash
+        run: |
+          set -euo pipefail
+          echo '=== CPU / architecture ==='
+          uname -m
+          nproc
+          lscpu | grep -E 'CPU\(s\)|Model name|Virtualization|Hypervisor' || true
+          echo '=== Memory ==='
+          free -h
+          echo '=== Filesystems and actual available storage ==='
+          df -hT / /mnt /tmp "$RUNNER_TEMP" "$GITHUB_WORKSPACE"
+          lsblk -o NAME,SIZE,TYPE,MOUNTPOINTS
+          echo '=== Docker ==='
+          docker version --format '{{.Server.Version}}'
+          docker info --format 'CPUs={{.NCPU}} MemoryBytes={{.MemTotal}} Root={{.DockerRootDir}}'
+          echo '=== KVM / Binder availability ==='
+          ls -l /dev/kvm /dev/binder /dev/hwbinder /dev/vndbinder 2>/dev/null || true
+          python3 - <<'PY'
+          import os, fcntl
+          try:
+              fd = os.open('/dev/kvm', os.O_RDWR)
+              try:
+                  print('KVM API version:', fcntl.ioctl(fd, 0xAE00, 0))
+                  vm = fcntl.ioctl(fd, 0xAE01, 0)
+                  os.close(vm)
+                  print('KVM_CREATE_VM: passed')
+              finally:
+                  os.close(fd)
+          except OSError as exc:
+              print('KVM unavailable or permission denied:', exc)
+          PY
+          echo '=== KVM access with runner administrator permissions ==='
+          sudo python3 - <<'PY'
+          import os, fcntl
+          try:
+              fd = os.open('/dev/kvm', os.O_RDWR)
+              vm = fcntl.ioctl(fd, 0xAE01, 0)
+              os.close(vm)
+              os.close(fd)
+              print('KVM_CREATE_VM with sudo: passed')
+          except OSError as exc:
+              print('KVM unavailable with sudo:', exc)
+          PY
+          echo '=== Optional kernel module presence (no modules loaded) ==='
+          modinfo binder_linux 2>/dev/null | head -8 || true
+          echo '=== Repository visibility ==='
+          echo 'Compare private/public runs; this workflow never changes visibility.'
+      - name: Expose non-sensitive metrics in result job name
+        id: metrics
+        shell: bash
+        run: |
+          cpu=$(nproc)
+          ram=$(awk '/MemTotal/ {printf "%.1f", $2/1024/1024}' /proc/meminfo)
+          disk=$(df -BG --output=size,avail / | tail -1 | xargs)
+          kvm=$(sudo python3 - <<'PYCODE'
+          import os, fcntl
+          try:
+              fd=os.open('/dev/kvm',os.O_RDWR)
+              vm=fcntl.ioctl(fd,0xAE01,0)
+              os.close(vm); os.close(fd)
+              print('VM-create-PASS')
+          except OSError:
+              print('unavailable')
+          PYCODE
+          )
+          echo "measured=CPU=$cpu RAM=${ram}GiB disk-total-free=$disk KVM=$kvm" >> "$GITHUB_OUTPUT"
+  result:
+    needs: probe
+    name: ${{ needs.probe.outputs.measured }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 1
+    steps:
+      - run: echo 'Measured metrics appear in this job name; no secrets accessed.'

@@ -72,3 +72,11 @@ posture-runs/
 
 # benchmark runner output (one dir per run)
 benchmark-results/
+
+# Private analysis inputs and evidence must not enter the public repository.
+/samples/
+/analysis-results/
+/private-analysis-evidence/
+*.dmp
+*.pcap
+*.pcapng

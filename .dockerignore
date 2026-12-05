@@ -24,3 +24,11 @@ bench/.env
 bench/scheduler.py
 bench/entrypoint_v2.sh
 bench/seed_v2.sh
+# Private analysis inputs and evidence
+samples
+analysis-results
+private-analysis-evidence
+*.dmp
+*.pcap
+*.pcapng
+secret.key

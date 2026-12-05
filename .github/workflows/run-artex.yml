@@ -14,7 +14,7 @@ on:
       tailscale_mode:
         description: "Tailscale exposure mode: funnel (public HTTPS URL) or serve (private tailnet only)"
         required: false
-        default: "funnel"
+        default: "serve"
         type: choice
         options:
           - funnel
@@ -50,6 +50,7 @@ concurrency:
 
 jobs:
   run-artex:
+    if: github.repository == 'sgpt1906-ui/own_artex' && github.actor == github.repository_owner && github.ref == 'refs/heads/main'
     name: ARTEX Live Session
     runs-on: ubuntu-24.04
     timeout-minutes: 360
@@ -60,6 +61,8 @@ jobs:
       TS_HOSTNAME: ${{ vars.TS_HOSTNAME || 'artex' }}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
 
       - name: Validate required secrets & inputs
         env:
@@ -142,10 +145,12 @@ jobs:
         env:
           ARTEX_DRIVE_RCLONE_CONFIG: ${{ secrets.ARTEX_DRIVE_RCLONE_CONFIG }}
           ARTEX_SNAPSHOT_AGE_IDENTITY: ${{ secrets.ARTEX_SNAPSHOT_AGE_IDENTITY }}
+          IMAGE_TAG: ${{ inputs.image_tag }}
         run: |
           set -euo pipefail
           owner="${GITHUB_REPOSITORY_OWNER,,}"
-          tag="${{ inputs.image_tag }}"
+          tag="$IMAGE_TAG"
+          [[ "$tag" =~ ^[a-zA-Z0-9_][a-zA-Z0-9_.-]{0,127}$ ]] || { echo "Invalid image tag" >&2; exit 1; }
           {
             echo "ARTEX_IMAGE=ghcr.io/${owner}/own_artex:${tag}"
             echo "ARTEX_RUNNER_IMAGE=ghcr.io/${owner}/own_artex-runner:${tag}"
@@ -315,7 +320,7 @@ jobs:
             echo "- Mode: \`${{ inputs.tailscale_mode }}\`"
             echo "- Max session duration: \`${{ inputs.session_minutes }}m\`"
             echo "- Checkpoint interval: \`${{ inputs.checkpoint_interval_minutes }}m\`"
-            echo "- Private URL pointer saved in Drive: \`${ARTEX_DRIVE_REMOTE}/current-url.txt\`"
+            echo "- Private URL pointer saved in configured private storage."
             if [ "${{ inputs.show_url_in_summary }}" = "true" ]; then
               echo "- Public URL: ${ts_url}"
             fi

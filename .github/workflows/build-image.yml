@@ -25,10 +25,13 @@ concurrency:
 
 jobs:
   verify-clean-context:
+    if: github.repository == 'sgpt1906-ui/own_artex' && github.actor == github.repository_owner && github.ref == 'refs/heads/main'
     name: Verify no secrets in build context
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
       - name: Check .dockerignore and forbidden tracked files
         run: |
           for pat in '.env' 'rclone.conf' 'keys' 'data' '*.age'; do
@@ -68,6 +71,8 @@ jobs:
             context: .
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
 
       - name: Free runner disk space for multi-stage Docker build
         if: matrix.component == 'app'
