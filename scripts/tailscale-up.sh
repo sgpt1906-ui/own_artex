@@ -82,17 +82,27 @@ PY
 fi
 
 if [ -z "${TS_AUTHKEY:-}" ]; then
-  echo "ERROR: TS_AUTHKEY (or TS_OAUTH_CLIENT_ID + TS_OAUTH_CLIENT_SECRET) is required" >&2
+  echo "::error title=tailscale-up::TS_AUTHKEY (or TS_OAUTH_CLIENT_ID + TS_OAUTH_CLIENT_SECRET) is required" >&2
+  exit 1
+fi
+TS_AUTHKEY="${TS_AUTHKEY//[[:space:]]/}"
+export TS_AUTHKEY
+
+if ! docker compose -f "$COMPOSE_FILE" --profile tailscale up -d tailscale; then
+  echo "::error title=tailscale-up::Failed to start tailscale container" >&2
   exit 1
 fi
 
-docker compose -f "$COMPOSE_FILE" --profile tailscale up -d tailscale
-
 deadline=$(( $(date +%s) + 120 ))
 dns_name=""
+last_state=""
 while [ "$(date +%s)" -lt "$deadline" ]; do
   state_json="$(docker compose -f "$COMPOSE_FILE" exec -T tailscale tailscale status --json 2>/dev/null || true)"
   if [ -n "$state_json" ]; then
+    last_state="$(python3 -c 'import json,sys
+d=json.loads(sys.stdin.read())
+print(d.get("BackendState",""))
+' <<<"$state_json" 2>/dev/null || true)"
     parsed="$(python3 -c 'import json,sys
 d=json.loads(sys.stdin.read())
 bs=d.get("BackendState","")
@@ -109,19 +119,28 @@ if bs=="Running" and dns:
 done
 
 if [ -z "$dns_name" ]; then
-  echo "ERROR: Tailscale node did not reach Running state within 120s" >&2
+  ts_logs="$(docker compose -f "$COMPOSE_FILE" logs --no-color --tail=15 tailscale 2>&1 | tr '\n' ' ' | sed 's/tskey-[A-Za-z0-9_-]*/[REDACTED]/g' || true)"
+  echo "::error title=tailscale-up::Tailscale node did not reach Running state within 120s (BackendState=${last_state:-unknown}): ${ts_logs}" >&2
   exit 1
 fi
 
 case "$MODE" in
   funnel)
-    docker compose -f "$COMPOSE_FILE" exec -T tailscale tailscale funnel --bg http://artex:8787
+    if ! out="$(docker compose -f "$COMPOSE_FILE" exec -T tailscale tailscale funnel --bg http://artex:8787 2>&1)"; then
+      out_clean="$(printf '%s' "$out" | tr '\n' ' ')"
+      echo "::error title=tailscale-up::tailscale funnel failed (ensure MagicDNS, HTTPS Certs, and ACL nodeAttrs funnel are enabled in Tailscale Admin): ${out_clean}" >&2
+      exit 1
+    fi
     ;;
   serve)
-    docker compose -f "$COMPOSE_FILE" exec -T tailscale tailscale serve --bg http://artex:8787
+    if ! out="$(docker compose -f "$COMPOSE_FILE" exec -T tailscale tailscale serve --bg http://artex:8787 2>&1)"; then
+      out_clean="$(printf '%s' "$out" | tr '\n' ' ')"
+      echo "::error title=tailscale-up::tailscale serve failed: ${out_clean}" >&2
+      exit 1
+    fi
     ;;
   *)
-    echo "ERROR: unknown TS_EXPOSE_MODE=$MODE (expected funnel or serve)" >&2
+    echo "::error title=tailscale-up::unknown TS_EXPOSE_MODE=$MODE (expected funnel or serve)" >&2
     exit 1
     ;;
 esac

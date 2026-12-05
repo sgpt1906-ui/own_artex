@@ -15,6 +15,7 @@ import hashlib
 import json
 import os
 from pathlib import Path
+import re
 import shutil
 import subprocess
 import sys
@@ -79,11 +80,12 @@ def resolve_remote_dir(rclone_cfg: Path, remote_dir: str) -> str:
     if ":" not in remote_dir or not rclone_cfg.exists():
         return remote_dir
     remote_name, suffix = remote_dir.split(":", 1)
+    raw = rclone_cfg.read_text(encoding="utf-8-sig", errors="replace")
     cp = configparser.ConfigParser(interpolation=None)
     try:
-        cp.read(rclone_cfg, encoding="utf-8")
-    except Exception:
-        return remote_dir
+        cp.read_string(raw)
+    except Exception as exc:
+        raise RuntimeError(f"ARTEX_DRIVE_RCLONE_CONFIG is not valid INI format: {exc}") from None
     sections = cp.sections()
     if remote_name in sections:
         return remote_dir
@@ -97,7 +99,14 @@ def resolve_remote_dir(rclone_cfg: Path, remote_dir: str) -> str:
             f"Remote 'gdrive' not found in rclone.conf (found: {sections or ['none']}). "
             "Set GitHub Variable ARTEX_DRIVE_REMOTE=<your_remote_name>:own_artex_state or rename the remote to [gdrive]."
         )
-    return remote_dir
+    raise RuntimeError(f"Remote {remote_name!r} not found in rclone.conf (found: {sections or ['none']}).")
+
+
+def normalize_age_recipient(raw: str) -> str:
+    m = re.search(r"\b(age1[0-9a-z]{20,})\b", raw.strip())
+    if not m:
+        raise RuntimeError("ARTEX_SNAPSHOT_AGE_RECIPIENT must contain a valid age1... public key")
+    return m.group(1)
 
 
 def rclone_exists(rclone_cfg: Path, target: str) -> bool:
@@ -176,9 +185,7 @@ def save_snapshot(args: argparse.Namespace) -> int:
     rclone_cfg = Path(args.rclone_config)
     remote_dir = args.remote_dir
     compose_file = args.compose_file
-    recipient = args.age_recipient.strip()
-    if not recipient:
-        raise RuntimeError("AGE recipient is required")
+    recipient = normalize_age_recipient(args.age_recipient)
 
     LOCK_FILE.parent.mkdir(parents=True, exist_ok=True)
     with LOCK_FILE.open("w") as lock_fh:
@@ -368,6 +375,26 @@ def control_cmd(args: argparse.Namespace) -> int:
         return 0
     if args.action == "check-stop":
         return 0 if rclone_exists(rclone_cfg, marker) else 1
+    if args.action == "check-remote":
+        remote_root = args.remote_dir.split(":", 1)[0] + ":"
+        res = subprocess.run(
+            [*rclone_base(rclone_cfg), "lsd", remote_root],
+            capture_output=True,
+            text=True,
+        )
+        if res.returncode != 0:
+            err = (res.stderr or res.stdout or "").strip().splitlines()
+            tail = " | ".join(err[-3:]) if err else f"exit {res.returncode}"
+            raise RuntimeError(f"rclone failed to access {remote_root}: {tail}")
+        print(f"REMOTE_OK ({remote_root})")
+        return 0
+    if args.action == "save-url":
+        if not args.file:
+            raise RuntimeError("--file is required for control save-url")
+        run([*rclone_base(rclone_cfg), "mkdir", args.remote_dir])
+        run([*rclone_base(rclone_cfg), "copyto", args.file, remote_path(args.remote_dir, "current-url.txt")])
+        print("URL_SAVED")
+        return 0
     if args.action == "clear-stop":
         subprocess.run([*rclone_base(rclone_cfg), "deletefile", marker], check=False)
         print("STOP_CLEARED")
@@ -398,8 +425,9 @@ def build_parser() -> argparse.ArgumentParser:
     sp_restore.add_argument("--confirm-fresh-install", action="store_true")
 
     sp_ctrl = sub.add_parser("control", parents=[common])
-    sp_ctrl.add_argument("action", choices=["request-stop", "check-stop", "clear-stop"])
+    sp_ctrl.add_argument("action", choices=["request-stop", "check-stop", "clear-stop", "check-remote", "save-url"])
     sp_ctrl.add_argument("--reason", default="")
+    sp_ctrl.add_argument("--file", default="")
 
     return p
 
@@ -425,5 +453,8 @@ if __name__ == "__main__":
     try:
         raise SystemExit(main())
     except Exception as exc:
-        print(f"ERROR: {exc}", file=sys.stderr)
+        msg = str(exc).replace("\n", " | ").strip()
+        if os.environ.get("GITHUB_ACTIONS") == "true":
+            print(f"::error title=snapshot_manager::{msg}", file=sys.stderr)
+        print(f"ERROR: {msg}", file=sys.stderr)
         raise SystemExit(1)

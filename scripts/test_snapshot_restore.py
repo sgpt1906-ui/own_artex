@@ -75,6 +75,9 @@ elif cmd == "lsjson":
         for c in sorted(t.iterdir()):
             items.append({{"Name": c.name, "Size": c.stat().st_size if c.is_file() else 0, "IsDir": c.is_dir()}})
         print(json.dumps(items))
+elif cmd == "lsd":
+    t = map_remote(args[1])
+    t.mkdir(parents=True, exist_ok=True)
 elif cmd == "deletefile":
     t = map_remote(args[1])
     if t.exists():
@@ -191,11 +194,11 @@ def main() -> int:
 
         # 3. Save two snapshots with keep=1 -> prunes first, preserves latest
         subprocess.run(
-            [sys.executable, str(script), "save", "--kind", "periodic", "--rclone-config", str(rclone_cfg), "--remote-dir", "drive:own_artex_state", "--age-recipient", "age1mock", "--run-id", "r1", "--keep", "1"],
+            [sys.executable, str(script), "save", "--kind", "periodic", "--rclone-config", str(rclone_cfg), "--remote-dir", "drive:own_artex_state", "--age-recipient", "age1mock000000000000000000000", "--run-id", "r1", "--keep", "1"],
             env=env, check=True, capture_output=True, text=True,
         )
         subprocess.run(
-            [sys.executable, str(script), "save", "--kind", "final", "--rclone-config", str(rclone_cfg), "--remote-dir", "drive:own_artex_state", "--age-recipient", "age1mock", "--run-id", "r2", "--keep", "1"],
+            [sys.executable, str(script), "save", "--kind", "final", "--rclone-config", str(rclone_cfg), "--remote-dir", "drive:own_artex_state", "--age-recipient", "# public key: age1mock000000000000000000000", "--run-id", "r2", "--keep", "1"],
             env=env, check=True, capture_output=True, text=True,
         )
         snaps = list((remote_store / "own_artex_state/snapshots").glob("*.tar.age"))
@@ -249,6 +252,17 @@ def main() -> int:
         # 7. Workflow CLI flag aliases (--remote, --age-identity-file, --retention, --work-dir, --reason)
         #    plus automatic fallback from default gdrive: to sole [drive] remote in rclone.conf
         subprocess.run(
+            [sys.executable, str(script), "control", "check-remote", "--rclone-config", str(rclone_cfg), "--remote", "gdrive:own_artex_state"],
+            env=env, check=True, capture_output=True,
+        )
+        url_file = tmp_path / "url.txt"
+        url_file.write_text("https://artex.example.ts.net\n")
+        subprocess.run(
+            [sys.executable, str(script), "control", "save-url", "--rclone-config", str(rclone_cfg), "--remote", "gdrive:own_artex_state", "--file", str(url_file)],
+            env=env, check=True, capture_output=True,
+        )
+        assert (remote_store / "own_artex_state/current-url.txt").read_text().strip() == "https://artex.example.ts.net"
+        subprocess.run(
             [sys.executable, str(script), "control", "request-stop", "--rclone-config", str(rclone_cfg), "--remote", "gdrive:own_artex_state", "--reason", "manual-stop"],
             env=env, check=True, capture_output=True,
         )
@@ -257,7 +271,7 @@ def main() -> int:
             env=env, check=True, capture_output=True,
         )
         subprocess.run(
-            [sys.executable, str(script), "save", "--kind", "final", "--rclone-config", str(rclone_cfg), "--remote", "gdrive:own_artex_state", "--age-recipient", "age1mock", "--retention", "2", "--work-dir", str(work)],
+            [sys.executable, str(script), "save", "--kind", "final", "--rclone-config", str(rclone_cfg), "--remote", "gdrive:own_artex_state", "--age-recipient", "age1mock000000000000000000000", "--retention", "2", "--work-dir", str(work)],
             env=env, check=True, capture_output=True,
         )
         res_alias = subprocess.run(
