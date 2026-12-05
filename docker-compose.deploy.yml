@@ -41,9 +41,10 @@ services:
       artex-runner:
         condition: service_healthy
     networks:
-      - artex_backend
-      - runner-net
-      - artex_front
+      artex_backend:
+      runner-net:
+      artex_front:
+        ipv4_address: 172.28.0.20
     environment:
       ARTEX_PG_HOST: postgres
       ARTEX_PG_PORT: "5432"
@@ -109,7 +110,9 @@ services:
   tailscale:
     image: ghcr.io/tailscale/tailscale:stable
     profiles: ["tailscale"]
-    hostname: ${TS_HOSTNAME:-artex}
+    # Do NOT set container hostname to TS_HOSTNAME ("artex"), or /etc/hosts
+    # inside this container maps "artex" to 127.0.0.1 instead of the app container.
+    hostname: tailscale-sidecar
     networks:
       artex_front:
         ipv4_address: 172.28.0.10

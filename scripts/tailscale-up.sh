@@ -88,7 +88,7 @@ fi
 TS_AUTHKEY="${TS_AUTHKEY//[[:space:]]/}"
 export TS_AUTHKEY
 
-if ! docker compose -f "$COMPOSE_FILE" --profile tailscale up -d tailscale; then
+if ! docker compose -f "$COMPOSE_FILE" --profile tailscale up -d tailscale >&2; then
   echo "::error title=tailscale-up::Failed to start tailscale container" >&2
   exit 1
 fi
@@ -124,16 +124,23 @@ if [ -z "$dns_name" ]; then
   exit 1
 fi
 
+TARGET_URL="${ARTEX_UPSTREAM_URL:-http://172.28.0.20:8787}"
+
+if ! docker compose -f "$COMPOSE_FILE" exec -T tailscale wget -qO- "${TARGET_URL}/api/ready" >/dev/null 2>&1; then
+  echo "::error title=tailscale-up::tailscale sidecar cannot reach ${TARGET_URL}/api/ready over artex_front" >&2
+  exit 1
+fi
+
 case "$MODE" in
   funnel)
-    if ! out="$(docker compose -f "$COMPOSE_FILE" exec -T tailscale tailscale funnel --bg http://artex:8787 2>&1)"; then
+    if ! out="$(docker compose -f "$COMPOSE_FILE" exec -T tailscale tailscale funnel --bg "$TARGET_URL" 2>&1)"; then
       out_clean="$(printf '%s' "$out" | tr '\n' ' ')"
       echo "::error title=tailscale-up::tailscale funnel failed (ensure MagicDNS, HTTPS Certs, and ACL nodeAttrs funnel are enabled in Tailscale Admin): ${out_clean}" >&2
       exit 1
     fi
     ;;
   serve)
-    if ! out="$(docker compose -f "$COMPOSE_FILE" exec -T tailscale tailscale serve --bg http://artex:8787 2>&1)"; then
+    if ! out="$(docker compose -f "$COMPOSE_FILE" exec -T tailscale tailscale serve --bg "$TARGET_URL" 2>&1)"; then
       out_clean="$(printf '%s' "$out" | tr '\n' ' ')"
       echo "::error title=tailscale-up::tailscale serve failed: ${out_clean}" >&2
       exit 1
@@ -144,5 +151,24 @@ case "$MODE" in
     exit 1
     ;;
 esac
+
+if [ "$MODE" = "funnel" ]; then
+  pub_deadline=$(( $(date +%s) + 90 ))
+  pub_ok=0
+  last_code=""
+  while [ "$(date +%s)" -lt "$pub_deadline" ]; do
+    last_code="$(curl -s -o /dev/null -w '%{http_code}' --max-time 10 "https://${dns_name}/api/ready" || true)"
+    if [ "$last_code" = "200" ]; then
+      pub_ok=1
+      break
+    fi
+    sleep 3
+  done
+  if [ "$pub_ok" -ne 1 ]; then
+    f_status="$(docker compose -f "$COMPOSE_FILE" exec -T tailscale tailscale funnel status 2>&1 | tr '\n' ' ' || true)"
+    echo "::error title=tailscale-up::Funnel URL https://${dns_name}/api/ready did not return HTTP 200 within 90s (last status=${last_code:-err}; funnel status=${f_status})" >&2
+    exit 1
+  fi
+fi
 
 echo "https://${dns_name}"
