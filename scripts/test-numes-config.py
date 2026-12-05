@@ -30,6 +30,16 @@ def main() -> int:
     assert 1 <= settings["task_concurrency_limit"] <= 2
     assert settings["llm_pool_enabled"] is True
     assert settings["llm_pool_bind_fallback"] is True
+    assert settings["web_search_enabled"] is True
+    assert settings["web_search_backend"] == "ddgs"
+    assert settings["traffic_capture"] is True
+    assert settings["agent_traffic_binding"] is True
+    assert settings["llm_record"] is True
+    assert settings["noa_compaction"] is True
+    assert settings["noise_profile"] == "balanced"
+    assert settings["constraints_inject_planner"] is True
+    assert settings["constraints_inject_worker"] is True
+    assert 0 <= settings["triage_min_confidence"] <= 1
 
     print("PASS: numes-optimized-profile.json and numes-settings.json match measured constraints")
     return 0

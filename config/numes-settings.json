@@ -3,5 +3,15 @@
   "task_concurrency_enabled": true,
   "task_concurrency_limit": 2,
   "llm_pool_enabled": true,
-  "llm_pool_bind_fallback": true
+  "llm_pool_bind_fallback": true,
+  "web_search_enabled": true,
+  "web_search_backend": "ddgs",
+  "traffic_capture": true,
+  "agent_traffic_binding": true,
+  "llm_record": true,
+  "noa_compaction": true,
+  "noise_profile": "balanced",
+  "constraints_inject_planner": true,
+  "constraints_inject_worker": true,
+  "triage_min_confidence": 0.5
 }
