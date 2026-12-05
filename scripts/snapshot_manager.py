@@ -8,6 +8,7 @@ backups.
 from __future__ import annotations
 
 import argparse
+import configparser
 from datetime import datetime, timezone
 import fcntl
 import hashlib
@@ -72,6 +73,31 @@ def rclone_base(rclone_cfg: Path) -> list[str]:
 def remote_path(remote_dir: str, rel: str = "") -> str:
     base = remote_dir.rstrip("/")
     return f"{base}/{rel.lstrip('/')}" if rel else base
+
+
+def resolve_remote_dir(rclone_cfg: Path, remote_dir: str) -> str:
+    if ":" not in remote_dir or not rclone_cfg.exists():
+        return remote_dir
+    remote_name, suffix = remote_dir.split(":", 1)
+    cp = configparser.ConfigParser(interpolation=None)
+    try:
+        cp.read(rclone_cfg, encoding="utf-8")
+    except Exception:
+        return remote_dir
+    sections = cp.sections()
+    if remote_name in sections:
+        return remote_dir
+    if remote_name == "gdrive":
+        drive_remotes = [s for s in sections if cp.get(s, "type", fallback="").strip() == "drive"]
+        if len(drive_remotes) == 1:
+            resolved = f"{drive_remotes[0]}:{suffix}"
+            print(f"Notice: remote 'gdrive' not in rclone.conf; using '{drive_remotes[0]}'")
+            return resolved
+        raise RuntimeError(
+            f"Remote 'gdrive' not found in rclone.conf (found: {sections or ['none']}). "
+            "Set GitHub Variable ARTEX_DRIVE_REMOTE=<your_remote_name>:own_artex_state or rename the remote to [gdrive]."
+        )
+    return remote_dir
 
 
 def rclone_exists(rclone_cfg: Path, target: str) -> bool:
@@ -332,7 +358,10 @@ def control_cmd(args: argparse.Namespace) -> int:
     if args.action == "request-stop":
         with tempfile.TemporaryDirectory() as tmp:
             p = Path(tmp) / "stop-requested.json"
-            p.write_text(json.dumps({"requested_at": datetime.now(timezone.utc).isoformat()}) + "\n")
+            payload = {"requested_at": datetime.now(timezone.utc).isoformat()}
+            if getattr(args, "reason", ""):
+                payload["reason"] = args.reason
+            p.write_text(json.dumps(payload) + "\n")
             run([*rclone_base(rclone_cfg), "mkdir", remote_path(args.remote_dir, "control")])
             run([*rclone_base(rclone_cfg), "copyto", str(p), marker])
         print("STOP_REQUESTED")
@@ -352,30 +381,37 @@ def build_parser() -> argparse.ArgumentParser:
 
     common = argparse.ArgumentParser(add_help=False)
     common.add_argument("--rclone-config", required=True)
-    common.add_argument("--remote-dir", required=True)
+    common.add_argument("--remote-dir", "--remote", dest="remote_dir", required=True)
     common.add_argument("--compose-file", default="docker-compose.deploy.yml")
+    common.add_argument("--work-dir", default=None)
     common.add_argument("--pg-user", default=os.environ.get("POSTGRES_USER", "artex"))
     common.add_argument("--pg-db", default=os.environ.get("POSTGRES_DB", "artex"))
 
     sp_save = sub.add_parser("save", parents=[common])
     sp_save.add_argument("--kind", choices=["periodic", "final"], required=True)
     sp_save.add_argument("--age-recipient", required=True)
-    sp_save.add_argument("--keep", type=int, default=12)
+    sp_save.add_argument("--keep", "--retention", dest="keep", type=int, default=12)
     sp_save.add_argument("--run-id", default=os.environ.get("GITHUB_RUN_ID", ""))
 
     sp_restore = sub.add_parser("restore", parents=[common])
-    sp_restore.add_argument("--age-identity", required=True)
+    sp_restore.add_argument("--age-identity", "--age-identity-file", dest="age_identity", required=True)
     sp_restore.add_argument("--confirm-fresh-install", action="store_true")
 
     sp_ctrl = sub.add_parser("control", parents=[common])
     sp_ctrl.add_argument("action", choices=["request-stop", "check-stop", "clear-stop"])
+    sp_ctrl.add_argument("--reason", default="")
 
     return p
 
 
 def main() -> int:
+    global ROOT, LOCK_FILE
     parser = build_parser()
     args = parser.parse_args()
+    if args.work_dir:
+        ROOT = Path(args.work_dir).resolve()
+        LOCK_FILE = Path(os.environ.get("ARTEX_SNAPSHOT_LOCK", str(ROOT / ".snapshot.lock")))
+    args.remote_dir = resolve_remote_dir(Path(args.rclone_config), args.remote_dir)
     if args.cmd == "save":
         return save_snapshot(args)
     if args.cmd == "restore":
