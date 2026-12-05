@@ -159,9 +159,65 @@ def main() -> int:
         request("PUT", "/api/settings", settings_tpl, token=token)
 
         ws_enabled = bool(settings_tpl.get("web_search_enabled", False))
-        ws_agents = ["auto", "pentest", "planner", "worker", "mainagent"]
-        for agent_key in ws_agents:
+        for agent_key in ["auto", "mainagent"]:
             request("PUT", f"/api/agents/{agent_key}/config", {"web_search": ws_enabled}, token=token)
+        exec_agents = ["pentest", "planner", "worker"]
+        for agent_key in exec_agents:
+            request(
+                "PUT",
+                f"/api/agents/{agent_key}/config",
+                {"web_search": ws_enabled, "interactive_shell": True},
+                token=token,
+            )
+
+        # Enable the built-in Playwright browser MCP (disabled by default in db/db.go)
+        # after PUT /api/settings so syncBrowserMCPProxy() has already injected proxy args if needed.
+        _, mcp_resp = request("GET", "/api/mcp", token=token)
+        mcp_servers = mcp_resp.get("servers") or []
+        browser_srv = next((s for s in mcp_servers if s.get("name") == "browser"), None)
+        browser_id: int | None = None
+        if browser_srv and browser_srv.get("id"):
+            browser_id = int(browser_srv["id"])
+            if not browser_srv.get("enabled"):
+                payload = {
+                    "id": browser_id,
+                    "name": browser_srv.get("name", "browser"),
+                    "transport": browser_srv.get("transport", "stdio"),
+                    "command": browser_srv.get("command") or "",
+                    "args": browser_srv.get("args") or [],
+                    "env": browser_srv.get("env") or {},
+                    "url": browser_srv.get("url") or "",
+                    "enabled": True,
+                    "insecure": bool(browser_srv.get("insecure", False)),
+                    "timeout_seconds": int(browser_srv.get("timeout_seconds") or 120),
+                }
+                request("POST", "/api/mcp", payload, token=token)
+            try:
+                request("POST", f"/api/mcp/{browser_id}/refresh", {}, token=token, timeout=60)
+            except Exception as exc:
+                print(f"WARN: browser MCP refresh skipped: {exc}", file=sys.stderr)
+
+        # Bind browser MCP + all self-contained skills to execution agents (Auto is orchestrator-only).
+        _, skills_resp = request("GET", "/api/skills", token=token)
+        skill_nodes = skills_resp if isinstance(skills_resp, list) else (skills_resp.get("skills") or [])
+        sidecar_only_skills = {"scopesentry", "ghidra", "rea"}
+        ready_skills = sorted({
+            str(n.get("name", "")).strip()
+            for n in skill_nodes
+            if str(n.get("name", "")).strip() and str(n.get("name", "")).strip() not in sidecar_only_skills
+        })
+        for agent_key in exec_agents:
+            _, vis = request("GET", f"/api/agents/{agent_key}/visibility", token=token)
+            cur_mcp = [int(x) for x in (vis.get("mcp") or [])]
+            if browser_id is not None and browser_id not in cur_mcp:
+                cur_mcp.append(browser_id)
+            cur_skills = list(dict.fromkeys(list(vis.get("skill") or []) + ready_skills))
+            request(
+                "PUT",
+                f"/api/agents/{agent_key}/visibility",
+                {"mcp": cur_mcp, "skill": cur_skills},
+                token=token,
+            )
 
         _, verified = request("GET", "/api/settings", token=token)
         print(
@@ -172,7 +228,9 @@ def main() -> int:
             f"noa_compaction={verified.get('noa_compaction')}, "
             f"noise_profile={verified.get('noise_profile')}, "
             f"triage_profile_id={verified.get('triage_profile_id')}, "
-            f"agents_web_search={ws_enabled}"
+            f"agents_web_search={ws_enabled}, "
+            f"browser_mcp_id={browser_id}, "
+            f"skills={len(ready_skills)}"
         )
 
     extra_raw = os.environ.get("EXTRA_API_KEYS_JSON", "").strip()

@@ -59,7 +59,11 @@ services:
       # Trust ONLY the Tailscale proxy sidecar IP on artex_front.
       ARTEX_TRUSTED_PROXIES: 172.28.0.10/32
       ARTEX_UPDATE_CHECK: "0"
-      ARTEX_SANDBOX: ${ARTEX_SANDBOX:-required}
+      # Run tools locally as unprivileged uid 10001 (artex-exec) inside the ephemeral
+      # GitHub Actions container so full scanner toolset (nuclei, bbot, sqlmap, ffuf,
+      # katana, subfinder, dalfox, playwright-mcp, interactive_shell) is unlocked and
+      # Auto-spawned tasks run autonomously without manual Test Scope egress unlocks.
+      ARTEX_SANDBOX: ${ARTEX_SANDBOX:-off}
       ARTEX_RUNNER_URL: http://artex-runner:8789
       ARTEX_RUNNER_TOKEN: ${ARTEX_RUNNER_TOKEN:?Please set ARTEX_RUNNER_TOKEN in .env}
     ports:
