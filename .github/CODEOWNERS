@@ -1,0 +1,6 @@
+# Review routing; enforcement additionally requires a GitHub ruleset.
+/.github/ @sgpt1906-ui
+/Dockerfile* @sgpt1906-ui
+/docker-compose*.yml @sgpt1906-ui
+/scripts/ @sgpt1906-ui
+/config/ @sgpt1906-ui
