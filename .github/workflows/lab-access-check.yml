@@ -1,0 +1,22 @@
+name: Verify saved lab credential (read-only)
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  verify:
+    if: github.repository == 'sgpt1906-ui/own_artex' && github.actor == github.repository_owner && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 3
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      - name: Verify fixed lab repository and Actions read access without revealing PAT
+        env:
+          ARTEX_LAB_PAT: ${{ secrets.ARTEX_LAB_PAT }}
+        run: python3 scripts/lab/check_access.py
+      # No secret outputs, artifacts, token files, guest/agent processes or dispatch.
