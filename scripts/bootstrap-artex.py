@@ -141,12 +141,39 @@ def main() -> int:
     numes_key = os.environ.get("NUMES_API_KEY", "").strip()
     apply_cfg = args.apply_numes or os.environ.get("APPLY_NUMES_CONFIG", "false").lower() == "true"
 
+    triage_pid: int | None = None
     if (fresh_init or apply_cfg or len(profiles) == 0) and numes_key:
         profile_tpl = json.loads((ROOT / "config/numes-optimized-profile.json").read_text())
-        settings_tpl = json.loads((ROOT / "config/numes-settings.json").read_text())
         pid = upsert_profile(token, profile_tpl, numes_key, activate=True)
+        triage_pid = int(pid)
+        print(f"Applied tuned Numes profile (id={pid})")
+    elif profiles:
+        active = next((p for p in profiles if p.get("is_default") or p.get("active")), profiles[0])
+        if active and active.get("id") is not None:
+            triage_pid = int(active["id"])
+
+    if fresh_init or apply_cfg:
+        settings_tpl = json.loads((ROOT / "config/numes-settings.json").read_text())
+        if triage_pid is not None and "triage_profile_id" not in settings_tpl:
+            settings_tpl["triage_profile_id"] = triage_pid
         request("PUT", "/api/settings", settings_tpl, token=token)
-        print(f"Applied tuned Numes profile (id={pid}) and settings")
+
+        ws_enabled = bool(settings_tpl.get("web_search_enabled", False))
+        ws_agents = ["auto", "pentest", "planner", "worker", "mainagent"]
+        for agent_key in ws_agents:
+            request("PUT", f"/api/agents/{agent_key}/config", {"web_search": ws_enabled}, token=token)
+
+        _, verified = request("GET", "/api/settings", token=token)
+        print(
+            "Applied ARTEX settings: "
+            f"web_search={verified.get('web_search_enabled')}/{verified.get('web_search_backend')}, "
+            f"traffic_capture={verified.get('traffic_capture')}, "
+            f"llm_record={verified.get('llm_record')}, "
+            f"noa_compaction={verified.get('noa_compaction')}, "
+            f"noise_profile={verified.get('noise_profile')}, "
+            f"triage_profile_id={verified.get('triage_profile_id')}, "
+            f"agents_web_search={ws_enabled}"
+        )
 
     extra_raw = os.environ.get("EXTRA_API_KEYS_JSON", "").strip()
     if extra_raw:
