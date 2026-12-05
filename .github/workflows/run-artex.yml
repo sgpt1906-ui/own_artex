@@ -99,23 +99,36 @@ jobs:
               fail("secrets", f"ARTEX_SNAPSHOT_AGE_RECIPIENT does not contain a valid age1... public key (length={len(rec)}).")
 
           ident = os.environ["ARTEX_SNAPSHOT_AGE_IDENTITY"].strip()
-          has_key = bool(re.search(r"AGE-SECRET-KEY-1[0-9A-Z]{20,}", ident, re.IGNORECASE))
-          if not has_key:
-              # Check if base64-encoded age key file was stored
+          def extract_age_identity(text: str) -> str | None:
+              # Normalize common Unicode dashes from mobile clipboards
+              norm = text.replace("\u2010", "-").replace("\u2011", "-").replace("\u2013", "-").replace("\u2014", "-")
+              m = re.search(r"AGE-SECRET-KEY-1[0-9A-Z]{58}", norm, re.IGNORECASE)
+              if m:
+                  return m.group(0).upper()
+              # Try stripping whitespace/quotes in case terminal wrapped or user quoted the key
+              compact = re.sub(r"[\s\"'`]+", "", norm)
+              m2 = re.search(r"AGE-SECRET-KEY-1[0-9A-Z]{58}", compact, re.IGNORECASE)
+              if m2:
+                  return m2.group(0).upper()
+              return None
+
+          extracted_id = extract_age_identity(ident)
+          if not extracted_id:
               try:
                   decoded = base64.b64decode(ident, validate=True).decode("utf-8", errors="ignore")
-                  if re.search(r"AGE-SECRET-KEY-1[0-9A-Z]{20,}", decoded, re.IGNORECASE):
-                      has_key = True
+                  extracted_id = extract_age_identity(decoded)
               except Exception:
                   pass
-          if not has_key:
+          if not extracted_id:
               lines = ident.splitlines()
               if re.search(r"age1[0-9a-z]{20,}", ident):
                   hint = "it contains a PUBLIC key (age1...) instead of the PRIVATE key (AGE-SECRET-KEY-1...)"
               elif "-----BEGIN" in ident:
                   hint = "it starts with -----BEGIN ... (an SSH/PEM/armored block, not an unencrypted age identity)"
               elif re.search(r"AGE-SECRET-KEY", ident, re.IGNORECASE):
-                  hint = "it has AGE-SECRET-KEY prefix but looks truncated"
+                  import unicodedata
+                  bad = [(i, unicodedata.name(c, f"U+{ord(c):04X}")) for i, c in enumerate(ident) if not (c.isalnum() and c.isascii()) and c != "-"]
+                  hint = f"it has AGE-SECRET-KEY prefix but failed 74-char format (non-ASCII/non-alnum positions={bad[:8]})"
               else:
                   hint = "it does not contain AGE-SECRET-KEY-1... (neither plaintext nor base64)"
               fail("secrets", f"ARTEX_SNAPSHOT_AGE_IDENTITY invalid (len={len(ident)}, lines={len(lines)}): {hint}.")
@@ -183,17 +196,35 @@ jobs:
           python3 - <<'PY'
           import base64, os, re
           from pathlib import Path
+
+          def extract(text: str) -> str | None:
+              norm = text.replace("\u2010", "-").replace("\u2011", "-").replace("\u2013", "-").replace("\u2014", "-")
+              m = re.search(r"AGE-SECRET-KEY-1[0-9A-Z]{58}", norm, re.IGNORECASE)
+              if m:
+                  return m.group(0).upper()
+              compact = re.sub(r"[\s\"'`]+", "", norm)
+              m2 = re.search(r"AGE-SECRET-KEY-1[0-9A-Z]{58}", compact, re.IGNORECASE)
+              return m2.group(0).upper() if m2 else None
+
           ident = os.environ["ARTEX_SNAPSHOT_AGE_IDENTITY"].strip()
-          if not re.search(r"AGE-SECRET-KEY-1[0-9A-Z]{20,}", ident, re.IGNORECASE):
-              ident = base64.b64decode(ident).decode("utf-8")
-          m = re.search(r"(AGE-SECRET-KEY-1[0-9A-Z]{20,})", ident, re.IGNORECASE)
-          Path("/tmp/artex-age.key").write_text(m.group(1).upper() + "\n", encoding="utf-8")
+          key = extract(ident) or extract(base64.b64decode(ident).decode("utf-8"))
+          Path("/tmp/artex-age.key").write_text(key + "\n", encoding="utf-8")
           PY
           chmod 600 /tmp/artex-age.key
           {
             echo "ARTEX_RCLONE_CONFIG=/tmp/artex-rclone.conf"
             echo "ARTEX_SNAPSHOT_AGE_IDENTITY_FILE=/tmp/artex-age.key"
           } >> "$GITHUB_ENV"
+
+          derived_pub="$(age-keygen -y /tmp/artex-age.key 2>/dev/null || true)"
+          if [ -z "$derived_pub" ]; then
+            echo "::error title=secrets::age-keygen rejected ARTEX_SNAPSHOT_AGE_IDENTITY as invalid." >&2
+            exit 1
+          fi
+          if ! printf '%s' "${{ secrets.ARTEX_SNAPSHOT_AGE_RECIPIENT }}" | grep -qF "$derived_pub"; then
+            echo "::error title=secrets::ARTEX_SNAPSHOT_AGE_IDENTITY and ARTEX_SNAPSHOT_AGE_RECIPIENT do not match the same keypair." >&2
+            exit 1
+          fi
 
       - name: Pull container images
         run: |
