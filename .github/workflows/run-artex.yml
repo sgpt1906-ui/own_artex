@@ -120,10 +120,16 @@ jobs:
           print("Secrets & inputs validated OK")
           PY
 
-      - name: Install age and rclone
+      - name: Install age (v1.4.0 with PQ support) and rclone
         run: |
           sudo apt-get update -qq
-          sudo apt-get install -y --no-install-recommends age rclone
+          sudo apt-get install -y --no-install-recommends rclone
+          curl -fsSL -o /tmp/age.tar.gz "https://github.com/FiloSottile/age/releases/download/v1.4.0/age-v1.4.0-linux-amd64.tar.gz"
+          echo "63d2f666efd5456eff86c956449ecb322f2b6eb6c5a5af4714ebb318650867cd  /tmp/age.tar.gz" | sha256sum -c -
+          tar -xzf /tmp/age.tar.gz -C /tmp
+          sudo install -m 0755 /tmp/age/age /tmp/age/age-keygen /usr/local/bin/
+          rm -rf /tmp/age /tmp/age.tar.gz
+          age --version
 
       - name: Log into GHCR and pull prebuilt images
         uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
