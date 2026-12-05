@@ -87,6 +87,18 @@ jobs:
             echo "ERROR: Configure either TS_AUTHKEY or (TS_OAUTH_CLIENT_ID + TS_OAUTH_CLIENT_SECRET)." >&2
             exit 1
           fi
+          if ! printf '%s' "$ARTEX_SNAPSHOT_AGE_RECIPIENT" | grep -qE 'age1[0-9a-z]{20,}'; then
+            echo "::error title=secrets::ARTEX_SNAPSHOT_AGE_RECIPIENT does not contain a valid age1... public key." >&2
+            exit 1
+          fi
+          if ! printf '%s' "$ARTEX_SNAPSHOT_AGE_IDENTITY" | grep -q 'AGE-SECRET-KEY-1'; then
+            echo "::error title=secrets::ARTEX_SNAPSHOT_AGE_IDENTITY does not contain an AGE-SECRET-KEY-1... private key." >&2
+            exit 1
+          fi
+          if ! printf '%s' "$ARTEX_DRIVE_RCLONE_CONFIG" | grep -qE '^\s*\[[^]]+\]'; then
+            echo "::error title=secrets::ARTEX_DRIVE_RCLONE_CONFIG does not look like a valid rclone INI config ([remote] section missing)." >&2
+            exit 1
+          fi
           session_mins="${{ inputs.session_minutes }}"
           if ! [[ "$session_mins" =~ ^[0-9]+$ ]] || [ "$session_mins" -lt 1 ] || [ "$session_mins" -gt 345 ]; then
             echo "ERROR: session_minutes must be an integer between 1 and 345 (got '$session_mins')." >&2
@@ -159,6 +171,10 @@ jobs:
           ARTEX_SNAPSHOT_AGE_RECIPIENT: ${{ secrets.ARTEX_SNAPSHOT_AGE_RECIPIENT }}
         run: |
           set -euo pipefail
+          python3 scripts/snapshot_manager.py control check-remote \
+            --remote "$ARTEX_DRIVE_REMOTE" \
+            --rclone-config "$ARTEX_RCLONE_CONFIG"
+
           python3 scripts/snapshot_manager.py control clear-stop \
             --remote "$ARTEX_DRIVE_REMOTE" \
             --rclone-config "$ARTEX_RCLONE_CONFIG"
@@ -221,7 +237,10 @@ jobs:
           fi
 
           printf '%s\n' "$ts_url" > /tmp/artex-current-url.txt
-          rclone --config "$ARTEX_RCLONE_CONFIG" copyto /tmp/artex-current-url.txt "${ARTEX_DRIVE_REMOTE}/current-url.txt"
+          python3 scripts/snapshot_manager.py control save-url \
+            --remote "$ARTEX_DRIVE_REMOTE" \
+            --rclone-config "$ARTEX_RCLONE_CONFIG" \
+            --file /tmp/artex-current-url.txt
 
           {
             echo "### ARTEX Live Session Started"
