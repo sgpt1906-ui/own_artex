@@ -1,0 +1,61 @@
+name: Lab foundation validation (harmless fixtures)
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [arena/e83b5908-own-artex]
+    paths:
+      - '.github/workflows/lab-foundation.yml'
+      - 'Dockerfile.lab-control'
+      - 'scripts/lab/**'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: lab-foundation-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  container-isolation:
+    if: github.repository == 'sgpt1906-ui/own_artex' && github.actor == github.repository_owner
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      - name: Build dependency-free lab control image
+        run: docker build -f Dockerfile.lab-control -t artex-lab-control:test .
+      - name: Test fixture RPC and cross-container credential isolation
+        run: python3 scripts/lab/container_test.py
+  android-fixture:
+    if: github.repository == 'sgpt1906-ui/own_artex' && github.actor == github.repository_owner
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      - name: Enable and validate KVM on this machine
+        shell: bash
+        run: |
+          set -euo pipefail
+          test -c /dev/kvm
+          sudo chown root:"$(id -gn)" /dev/kvm
+          sudo chmod 0660 /dev/kvm
+          python3 scripts/lab/preflight.py --profile android-preflight
+      - name: Boot clean Android and exercise only the harmless offline fixture
+        uses: ReactiveCircus/android-emulator-runner@4c44018e59b437e86cdfc41da381398f93ed8808 # v2
+        with:
+          api-level: 35
+          target: default
+          arch: x86_64
+          cores: 2
+          ram-size: 4096M
+          disk-size: 4G
+          disable-linux-hw-accel: false
+          emulator-boot-timeout: 600
+          emulator-options: -no-window -gpu swiftshader_indirect -no-snapshot-load -no-snapshot-save -noaudio -no-boot-anim -camera-back none
+          script: python3 scripts/lab/android_fixture_test.py
+      # No Drive/tailnet credentials, real samples, public evidence artifacts or caches.

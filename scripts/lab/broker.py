@@ -16,7 +16,8 @@ import time
 import urllib.error
 import urllib.request
 import uuid
-from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from http.server import BaseHTTPRequestHandler
+from transport import BoundedServer
 from pathlib import Path
 
 MAX_BODY = 4096
@@ -232,7 +233,7 @@ def main():
     if database.is_symlink():
         raise Rejected("state database must not be a symlink")
     broker = Broker(database, GitHub(policy["repository"], policy["ref"], pat), policy["max_dispatches_per_hour"])
-    server = ThreadingHTTPServer((args.bind, args.port), handler(broker, token))
+    server = BoundedServer((args.bind, args.port), handler(broker, token))
     server.daemon_threads = True
     server.timeout = 10
     server.serve_forever()
