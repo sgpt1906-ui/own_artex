@@ -59,3 +59,16 @@ jobs:
           emulator-options: -no-window -gpu swiftshader_indirect -no-snapshot-load -no-snapshot-save -noaudio -no-boot-anim -camera-back none
           script: python3 scripts/lab/android_fixture_test.py
       # No Drive/tailnet credentials, real samples, public evidence artifacts or caches.
+  windows-fixture:
+    if: github.repository == 'sgpt1906-ui/own_artex' && github.actor == github.repository_owner
+    runs-on: windows-2025
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      - name: Check this Windows machine
+        run: python scripts/lab/preflight.py --profile windows-preflight
+      - name: Compile and exercise only the harmless native EXE fixture
+        shell: pwsh
+        run: ./scripts/lab/windows_fixture_test.ps1

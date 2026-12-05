@@ -5,6 +5,7 @@ import os
 from pathlib import Path
 import secrets
 import subprocess
+import sys
 import tempfile
 import uuid
 
@@ -79,5 +80,10 @@ def main():
 if __name__ == '__main__':
     try:
         main()
-    except Exception:
+    except subprocess.CalledProcessError as exc:
+        # All credentials in this test are dummy. Only expose failure category, not raw output.
+        print('::error title=Container fixture::Subprocess failed with exit code '+str(exc.returncode), file=sys.stderr)
+        raise SystemExit('Container isolation fixture failed; raw diagnostics withheld') from None
+    except Exception as exc:
+        print('::error title=Container fixture::Failure category '+type(exc).__name__, file=sys.stderr)
         raise SystemExit('Container isolation fixture failed; raw diagnostics withheld') from None

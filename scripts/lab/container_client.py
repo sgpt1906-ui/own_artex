@@ -43,7 +43,7 @@ def main():
     assert not Path('/var/run/docker.sock').exists()
     assert not Path('/run/secrets/pat').exists()
     assert not Path('/run/pat').exists()
-    assert not any('PAT' in key or 'GITHUB_TOKEN' in key for key in os.environ)
+    assert not ({'ARTEX_LAB_PAT', 'GITHUB_TOKEN', 'GH_TOKEN', 'PAT'} & set(os.environ))
     assert os.getuid() == 10002
     try:
         Path('/opt/lab/unauthorized-write').write_text('test')
