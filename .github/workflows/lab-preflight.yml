@@ -1,0 +1,60 @@
+name: Lab capability preflight (no sample execution)
+
+on:
+  workflow_dispatch:
+    inputs:
+      session_id:
+        description: "Opaque UUID4 only; no sample names, hashes, URLs or credentials"
+        required: true
+        type: string
+      profile:
+        description: "Harmless machine probe only"
+        required: true
+        type: choice
+        options:
+          - android-preflight
+          - windows-preflight
+
+permissions:
+  contents: read
+
+jobs:
+  preflight:
+    # PAT dispatch runs as its owner. No PR, issue, schedule or public-input triggers.
+    if: github.actor == github.repository_owner && github.ref == 'refs/heads/main'
+    runs-on: ${{ inputs.profile == 'windows-preflight' && 'windows-2025' || 'ubuntu-24.04' }}
+    timeout-minutes: 5
+    steps:
+      - name: Validate opaque dispatch envelope
+        shell: python
+        env:
+          LAB_SESSION_ID: ${{ inputs.session_id }}
+          LAB_PROFILE: ${{ inputs.profile }}
+        run: |
+          import os, uuid
+          try:
+              value = os.environ['LAB_SESSION_ID']
+              parsed = uuid.UUID(value)
+              assert parsed.version == 4 and str(parsed) == value
+              assert os.environ['LAB_PROFILE'] in ('android-preflight', 'windows-preflight')
+          except (ValueError, AssertionError):
+              raise SystemExit('Invalid preflight envelope') from None
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      - name: Enable Android KVM access
+        if: inputs.profile == 'android-preflight'
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [ -c /dev/kvm ]; then
+            sudo chown root:"$(id -gn)" /dev/kvm
+            sudo chmod 0660 /dev/kvm
+          fi
+      - name: Measure this job's actual machine
+        shell: bash
+        env:
+          LAB_PROFILE: ${{ inputs.profile }}
+        run: python scripts/lab/preflight.py --profile "$LAB_PROFILE"
+      # No artifacts, evidence caches, samples, control tokens or Drive access.
+      # This is a separate harmless probe, NOT a substitute for future lab-job checks.

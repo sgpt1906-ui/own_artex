@@ -80,3 +80,7 @@ benchmark-results/
 *.dmp
 *.pcap
 *.pcapng
+
+# Local credential-isolated lab broker state (never publish).
+/.lab-state/
+/.lab-secrets/

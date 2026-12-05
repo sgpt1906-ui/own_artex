@@ -1,0 +1,242 @@
+#!/usr/bin/env python3
+"""Narrow internal workflow dispatcher. No sample execution or generic GitHub proxy.
+
+Secrets come from broker-only files, never from API inputs. This service must not
+be exposed through Funnel. Its caller token is distinct from the GitHub PAT.
+"""
+import argparse
+import hmac
+import json
+import os
+import re
+import sqlite3
+import stat
+import threading
+import time
+import urllib.error
+import urllib.request
+import uuid
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+
+MAX_BODY = 4096
+PROFILES = {"windows-preflight": "lab-preflight.yml", "android-preflight": "lab-preflight.yml"}
+
+
+class Rejected(ValueError):
+    pass
+
+
+class DispatchUncertain(Exception):
+    """A request may have reached GitHub. Never automatically redispatch it."""
+
+
+def canonical_id(value):
+    if not isinstance(value, str):
+        raise Rejected("invalid session ID")
+    try:
+        parsed = uuid.UUID(value)
+    except ValueError:
+        raise Rejected("invalid session ID") from None
+    if parsed.version != 4 or str(parsed) != value:
+        raise Rejected("session ID must be a canonical random UUID4")
+    return value
+
+
+def read_secret(path):
+    path = Path(path)
+    info = path.lstat()
+    if not stat.S_ISREG(info.st_mode) or info.st_mode & 0o077:
+        raise Rejected("secret must be a regular owner-only file")
+    value = path.read_text().strip()
+    if not value or len(value) > 4096 or any(c.isspace() for c in value):
+        raise Rejected("invalid secret file")
+    return value
+
+
+def load_policy(path):
+    policy = json.loads(Path(path).read_text())
+    if set(policy) != {"repository", "ref", "max_dispatches_per_hour"}:
+        raise Rejected("invalid broker policy")
+    if not re.fullmatch(r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+", policy["repository"]):
+        raise Rejected("invalid repository")
+    # Fixed branch selected by operator. Caller cannot change it.
+    if policy["ref"] != "main":
+        raise Rejected("initial preflight requires main")
+    limit = policy["max_dispatches_per_hour"]
+    if type(limit) is not int or not 1 <= limit <= 100:
+        raise Rejected("invalid dispatch safety rate")
+    return policy
+
+
+class NoRedirect(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        return None
+
+
+class GitHub:
+    def __init__(self, repository, ref, pat):
+        self.repository, self.ref, self._pat = repository, ref, pat
+        # Never inherit ambient proxies; never forward auth through redirects.
+        self._http = urllib.request.build_opener(urllib.request.ProxyHandler({}), NoRedirect())
+
+    def dispatch(self, profile, session_id):
+        url = f"https://api.github.com/repos/{self.repository}/actions/workflows/{PROFILES[profile]}/dispatches"
+        body = json.dumps({"ref": self.ref, "inputs": {"session_id": session_id, "profile": profile}}).encode()
+        request = urllib.request.Request(url, body, method="POST", headers={
+            "Authorization": "Bearer " + self._pat,
+            "Accept": "application/vnd.github+json",
+            "Content-Type": "application/json",
+            "X-GitHub-Api-Version": "2022-11-28",
+            "User-Agent": "artex-lab-broker",
+        })
+        try:
+            with self._http.open(request, timeout=20) as response:
+                if response.status != 204:
+                    raise DispatchUncertain()
+        except urllib.error.HTTPError as exc:
+            # Do not propagate response bodies, headers, URLs or token values.
+            if exc.code in (401, 403, 404, 422, 429):
+                raise Rejected("GitHub rejected dispatch; operator action required") from None
+            raise DispatchUncertain() from None
+        except (OSError, urllib.error.URLError):
+            raise DispatchUncertain() from None
+
+
+class Broker:
+    def __init__(self, database, github, dispatch_limit=20):
+        self.github, self.limit = github, dispatch_limit
+        self.lock = threading.Lock()
+        self.db = sqlite3.connect(database, check_same_thread=False)
+        self.db.execute("CREATE TABLE IF NOT EXISTS sessions (id TEXT PRIMARY KEY, profile TEXT NOT NULL, state TEXT NOT NULL, created REAL NOT NULL)")
+        # A crash during dispatch is ambiguous. Preserve rather than retry it.
+        self.db.execute("UPDATE sessions SET state='uncertain' WHERE state='dispatching'")
+        self.db.commit()
+
+    def get(self, session_id):
+        canonical_id(session_id)
+        with self.lock:
+            row = self.db.execute("SELECT profile,state FROM sessions WHERE id=?", (session_id,)).fetchone()
+        if not row:
+            return None
+        return {"session_id": session_id, "profile": row[0], "state": row[1]}
+
+    def submit(self, data):
+        if not isinstance(data, dict) or set(data) != {"session_id", "profile"}:
+            raise Rejected("only session_id and profile are accepted")
+        sid = canonical_id(data["session_id"])
+        profile = data["profile"]
+        if not isinstance(profile, str) or profile not in PROFILES:
+            raise Rejected("profile unavailable")
+        with self.lock:
+            row = self.db.execute("SELECT profile,state FROM sessions WHERE id=?", (sid,)).fetchone()
+            if row:
+                if row[0] != profile:
+                    raise Rejected("session ID already belongs to another profile")
+                return {"session_id": sid, "profile": row[0], "state": row[1]}
+            count = self.db.execute("SELECT count(*) FROM sessions WHERE created>?", (time.time()-3600,)).fetchone()[0]
+            if count >= self.limit:
+                raise Rejected("dispatch safety rate reached")
+            self.db.execute("INSERT INTO sessions VALUES (?,?,?,?)", (sid, profile, "dispatching", time.time()))
+            self.db.commit()
+        try:
+            self.github.dispatch(profile, sid)
+            state = "dispatched"
+        except Rejected:
+            state = "rejected"
+        except Exception:
+            # Includes timeouts and unexpected client errors: no blind retries.
+            state = "uncertain"
+        with self.lock:
+            self.db.execute("UPDATE sessions SET state=? WHERE id=?", (state, sid))
+            self.db.commit()
+        return self.get(sid)
+
+
+def handler(broker, caller_token):
+    class Handler(BaseHTTPRequestHandler):
+        def setup(self):
+            super().setup()
+            self.connection.settimeout(10)
+
+        def log_message(self, *args):
+            pass  # Never log paths, identifiers, headers or client input.
+
+        def reply(self, status, body):
+            raw = json.dumps(body).encode()
+            self.send_response(status)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Cache-Control", "no-store")
+            self.send_header("Content-Length", str(len(raw)))
+            self.end_headers()
+            self.wfile.write(raw)
+
+        def authorized(self):
+            supplied = self.headers.get("Authorization", "")
+            # Compare bytes so arbitrary Unicode headers cannot cause an exception.
+            return hmac.compare_digest(supplied.encode(), ("Bearer " + caller_token).encode())
+
+        def do_GET(self):
+            if not self.authorized():
+                return self.reply(401, {"error": "unauthorized"})
+            if self.path == "/v1/capabilities":
+                return self.reply(200, {"profiles": list(PROFILES), "sample_execution": False, "live_transport": False})
+            if not self.path.startswith("/v1/sessions/"):
+                return self.reply(404, {"error": "not found"})
+            try:
+                result = broker.get(self.path.removeprefix("/v1/sessions/"))
+            except Rejected:
+                return self.reply(400, {"error": "invalid session ID"})
+            self.reply(200 if result else 404, result or {"error": "not found"})
+
+        def do_POST(self):
+            if not self.authorized():
+                return self.reply(401, {"error": "unauthorized"})
+            if self.path != "/v1/sessions":
+                return self.reply(404, {"error": "not found"})
+            try:
+                if self.headers.get("Transfer-Encoding"):
+                    raise Rejected("chunked requests not supported")
+                if self.headers.get_content_type() != "application/json":
+                    raise Rejected("JSON required")
+                size = int(self.headers.get("Content-Length", "0"))
+                if not 0 < size <= MAX_BODY:
+                    raise Rejected("invalid body length")
+                data = json.loads(self.rfile.read(size))
+                result = broker.submit(data)
+            except (ValueError, UnicodeError):
+                return self.reply(400, {"error": "invalid or disallowed request"})
+            self.reply(202, result)
+    return Handler
+
+
+def main():
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--policy", required=True)
+    parser.add_argument("--pat-file", required=True)
+    parser.add_argument("--caller-token-file", required=True)
+    parser.add_argument("--state-dir", required=True)
+    parser.add_argument("--bind", default="127.0.0.1")
+    parser.add_argument("--port", type=int, default=8791)
+    args = parser.parse_args()
+    os.umask(0o077)
+    policy = load_policy(args.policy)
+    pat, token = read_secret(args.pat_file), read_secret(args.caller_token_file)
+    if len(token) < 32 or hmac.compare_digest(pat, token):
+        raise Rejected("caller token must be independent and at least 32 characters")
+    state = Path(args.state_dir)
+    state.mkdir(mode=0o700, parents=True, exist_ok=True)
+    if state.is_symlink() or state.stat().st_mode & 0o077:
+        raise Rejected("state directory must be private")
+    database = state / "broker.db"
+    if database.is_symlink():
+        raise Rejected("state database must not be a symlink")
+    broker = Broker(database, GitHub(policy["repository"], policy["ref"], pat), policy["max_dispatches_per_hour"])
+    server = ThreadingHTTPServer((args.bind, args.port), handler(broker, token))
+    server.daemon_threads = True
+    server.timeout = 10
+    server.serve_forever()
+
+
+if __name__ == "__main__":
+    main()
