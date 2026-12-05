@@ -152,6 +152,31 @@ class HTTPTests(unittest.TestCase):
         self.assertEqual(self.request('/v1/sessions', b'not json')[0], 400)
         self.assertEqual(self.request('/v1/sessions', b'x'*5000)[0], 400)
         self.assertEqual(self.request('/v1/sessions', b'{"token":"SECRET"}')[0], 400)
+    def test_duplicate_and_nonfinite_json_rejected(self):
+        sid = str(uuid.uuid4())
+        bodies = [
+            ('{"session_id":"'+sid+'","profile":"windows-preflight","profile":"android-preflight"}').encode(),
+            b'{"session_id":NaN,"profile":"android-preflight"}',
+            b'['*1500+b']'*1500,
+        ]
+        for body in bodies:
+            with self.subTest(body_length=len(body)):
+                self.assertEqual(self.request('/v1/sessions', body)[0], 400)
+        self.assertEqual(self.broker.github.calls, [])
+
+    def test_ambiguous_content_length_rejected(self):
+        import socket
+        body = b'{}'
+        with socket.create_connection(self.server.server_address, timeout=3) as connection:
+            connection.sendall((
+                'POST /v1/sessions HTTP/1.0\r\n'
+                'Authorization: Bearer '+self.token+'\r\n'
+                'Content-Type: application/json\r\n'
+                'Content-Length: 2\r\nContent-Length: 2\r\n\r\n').encode()+body)
+            response = connection.recv(4096)
+        self.assertIn(b'400', response.split(b'\r\n', 1)[0])
+        self.assertEqual(self.broker.github.calls, [])
+
     def test_no_generic_proxy(self):
         self.assertEqual(self.request('/repos/owner/repo/actions')[0], 404)
         self.assertEqual(self.request('/v1/sessions/../../secrets')[0], 400)
@@ -220,8 +245,10 @@ class GitHubPolicyTests(unittest.TestCase):
     def test_find_filters_title_event_and_branch(self):
         github=broker.GitHub('owner/labs','main','DUMMY')
         sid=str(uuid.uuid4())
-        record={'id':5,'display_title':'Lab preflight '+sid,'event':'workflow_dispatch','head_branch':'main','status':'completed','conclusion':'success'}
-        for bad in ({'head_branch':'untrusted'}, {'event':'push'}, {'display_title':'other'}):
+        record={'id':5,'display_title':'Lab preflight '+sid,'event':'workflow_dispatch','head_branch':'main','status':'completed','conclusion':'success',
+                'path':'.github/workflows/lab-preflight.yml','actor':{'login':'owner'}}
+        for bad in ({'head_branch':'untrusted'}, {'event':'push'}, {'display_title':'other'},
+                    {'path':'.github/workflows/other.yml'}, {'actor':{'login':'outsider'}}, {'actor':None}):
             github._request=lambda *args, bad=bad: (200,{'workflow_runs':[{**record,**bad}]})
             self.assertIsNone(github.find_run('android-preflight',sid))
         github._request=lambda *args: (200,{'workflow_runs':[record]})

@@ -1,0 +1,32 @@
+name: Verify isolated broker and caller MCP (harmless probes)
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: lab-broker-live-check
+  cancel-in-progress: false
+
+jobs:
+  verify:
+    if: github.repository == 'sgpt1906-ui/own_artex' && github.actor == github.repository_owner && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      - name: Local tests before any credential injection
+        run: python3 -m unittest discover -s scripts/lab -p 'test_*.py'
+      - name: Build dependency-free broker and caller image
+        run: docker build -f Dockerfile.lab-control -t artex-lab-control:test .
+      - name: Verify container isolation and fixture restart using dummy keys
+        run: python3 scripts/lab/container_test.py
+      - name: Verify actual broker dispatch through isolated caller-only MCP
+        env:
+          ARTEX_LAB_PAT: ${{ secrets.ARTEX_LAB_PAT }}
+        run: sudo --preserve-env=ARTEX_LAB_PAT python3 scripts/lab/broker_live_test.py
+      # No artifacts, sample ingress, Drive credentials, tailnet join or agent deployment.

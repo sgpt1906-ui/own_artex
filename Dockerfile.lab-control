@@ -5,7 +5,7 @@ FROM ${PYTHON_IMAGE}
 ENV PYTHONDONTWRITEBYTECODE=1 PYTHONUNBUFFERED=1
 RUN groupadd --gid 10002 lab && useradd --uid 10002 --gid 10002 --no-create-home --shell /usr/sbin/nologin lab
 WORKDIR /opt/lab
-COPY scripts/lab/broker.py scripts/lab/preflight.py scripts/lab/rpc.py scripts/lab/worker.py scripts/lab/transport.py ./
+COPY scripts/lab/broker.py scripts/lab/preflight.py scripts/lab/rpc.py scripts/lab/worker.py scripts/lab/transport.py scripts/lab/client.py scripts/lab/mcp_server.py ./
 USER 10002:10002
 ENTRYPOINT ["python", "-B"]
 CMD ["broker.py", "--help"]
