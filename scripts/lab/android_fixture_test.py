@@ -10,6 +10,7 @@ import os
 from pathlib import Path
 import re
 import subprocess
+import sys
 import time
 import xml.etree.ElementTree as ET
 import zipfile
@@ -17,12 +18,13 @@ import zipfile
 PACKAGE = 'ai.artex.lab.fixture'
 SOURCE = Path(__file__).parent / 'fixtures/android'
 OUTPUT = Path('.lab-state/android-fixture')
+PHASE = 'startup'
 
 
 def command(*args, timeout=120):
     result = subprocess.run([str(arg) for arg in args], capture_output=True, timeout=timeout, check=False)
     if result.returncode:
-        raise RuntimeError('fixture command failed (raw output withheld)')
+        raise RuntimeError('fixture command failed: '+Path(str(args[0])).name)
     return result.stdout
 
 
@@ -68,10 +70,13 @@ def wait_for_counter(value, seconds=45):
 
 
 def main():
+    global PHASE
+    PHASE='build'
     started = time.monotonic()
     OUTPUT.mkdir(mode=0o700, parents=True, exist_ok=True)
     apk = build()
     command('adb', 'wait-for-device')
+    PHASE='adb-root'
     command('adb', 'root')
     command('adb', 'wait-for-device')
     if command('adb', 'shell', 'id', '-u').strip() != b'0':
@@ -79,9 +84,12 @@ def main():
     command('adb', 'shell', 'input', 'keyevent', '82')
     command('adb', 'logcat', '-c')
     # Same-emulator clean reset proof, not a cross-runner snapshot portability claim.
+    PHASE='snapshot-save'
     command('adb', 'emu', 'avd', 'snapshot', 'save', 'artex-clean-fixture', timeout=120)
+    PHASE='install-launch'
     command('adb', 'install', '-r', apk)
     command('adb', 'shell', 'am', 'start', '-W', '-n', PACKAGE+'/.MainActivity')
+    PHASE='adb-transfer'
     transfer = b'ARTEX harmless ADB roundtrip\x00'*2048
     local_file = OUTPUT/'transfer.bin'
     local_file.write_bytes(transfer)
@@ -89,6 +97,7 @@ def main():
     received = command('adb', 'exec-out', 'cat', '/data/local/tmp/artex-fixture.bin')
     if hashlib.sha256(received).digest() != hashlib.sha256(transfer).digest():
         raise RuntimeError('ADB transfer integrity failed')
+    PHASE='ui-observation'
     tree = wait_for_counter(0)
     button = next(node for node in tree.iter('node') if node.get('text','').lower() == 'advance fixture')
     coords = [int(value) for value in re.findall(r'\d+', button.get('bounds',''))]
@@ -96,15 +105,18 @@ def main():
         raise RuntimeError('fixture button bounds invalid')
     command('adb', 'shell', 'input', 'tap', (coords[0]+coords[2])//2, (coords[1]+coords[3])//2)
     wait_for_counter(1)
+    PHASE='screenshot'
     screenshot = command('adb', 'exec-out', 'screencap', '-p')
     if not screenshot.startswith(b'\x89PNG\r\n\x1a\n'):
         raise RuntimeError('invalid screenshot')
     (OUTPUT/'screen.png').write_bytes(screenshot)
+    PHASE='logs'
     logs = command('adb', 'logcat', '-d', '-s', 'ARTEX_FIXTURE:I', '*:S')
     if b'counter=1' not in logs:
         raise RuntimeError('expected fixture event absent')
     (OUTPUT/'events.log').write_bytes(logs)
     command('adb', 'shell', 'am', 'force-stop', PACKAGE)
+    PHASE='snapshot-reset'
     command('adb', 'emu', 'avd', 'snapshot', 'load', 'artex-clean-fixture', timeout=120)
     command('adb', 'wait-for-device')
     paths = command('adb', 'shell', 'pm', 'list', 'packages', PACKAGE)
@@ -121,5 +133,7 @@ def main():
 if __name__ == '__main__':
     try:
         main()
-    except Exception:
+    except Exception as exc:
+        # Phase/category are fixed program values; never print raw subprocess output.
+        print('::error title=Android fixture::Phase '+PHASE+' failed ('+type(exc).__name__+')',file=sys.stderr)
         raise SystemExit('Android harmless fixture failed; private local diagnostics require review') from None
