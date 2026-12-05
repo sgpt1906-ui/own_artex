@@ -57,6 +57,10 @@ jobs:
             image: own_artex
             dockerfile: Dockerfile
             context: .
+          - component: lab-control
+            image: own_artex-lab-control
+            dockerfile: Dockerfile.lab-control
+            context: .
           - component: runner
             image: own_artex-runner
             dockerfile: Dockerfile.runner

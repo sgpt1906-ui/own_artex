@@ -4,6 +4,7 @@ import json
 import os
 from pathlib import Path
 import secrets
+import sqlite3
 import subprocess
 import sys
 import tempfile
@@ -27,6 +28,10 @@ def main():
         root = Path(directory)
         for name in ('broker-state','worker-state'):
             (root/name).mkdir(mode=0o700)
+        database=sqlite3.connect(root/'broker-state'/'broker.db')
+        database.execute('CREATE TABLE sessions (id TEXT PRIMARY KEY, profile TEXT NOT NULL, state TEXT NOT NULL, created REAL NOT NULL)')
+        database.execute('INSERT INTO sessions VALUES (?,?,?,?)',(session,'android-preflight','dispatching',0))
+        database.commit();database.close()
         for name in ('pat','caller','session'):
             (root/name).write_text('DUMMY_ONLY_'+secrets.token_hex(32))
             (root/name).chmod(0o600)
@@ -34,7 +39,14 @@ def main():
         (root/'policy.json').chmod(0o644)
         command('docker','run','--rm','--network','none','--user','0:0','--entrypoint','python',
                 '-v',str(root)+':/init',IMAGE,'-c',
-                'import os; from pathlib import Path; [os.chown(p,10002,10002) for p in [Path("/init"),*Path("/init").iterdir()]]')
+                'import os; from pathlib import Path; [os.chown(p,10002,10002) for p in [Path("/init"),*Path("/init").rglob("*")]]')
+        environment = dict(os.environ, POSTGRES_PASSWORD='DUMMY_ONLY_TEST_PASSWORD',
+            ARTEX_RUNNER_TOKEN='DUMMY_ONLY_TEST_RUNNER_TOKEN',
+            ARTEX_HOST_WORKSPACE_ROOT=str(root/'tasks'),ARTEX_HOST_AUDIT_ROOT=str(root/'audit'),
+            ARTEX_LAB_SECRET_DIR=str(root),ARTEX_LAB_CLIENT_CONFIG=str(Path('config/lab-client.example.json').resolve()),
+            ARTEX_LAB_POLICY=str(root/'policy.json'),ARTEX_LAB_STATE_DIR=str(root/'broker-state'))
+        command('docker','compose','-f','docker-compose.deploy.yml','-f','docker-compose.lab.yml','config','--quiet',env=environment)
+        print('PASS: optional lab Compose overlay validates without publishing broker ports')
         hardening = ['--read-only','--cap-drop','ALL','--security-opt','no-new-privileges:true',
                      '--pids-limit','64','--memory','128m','--cpus','0.5']
         created_network = False
@@ -59,6 +71,13 @@ def main():
                              '-v',str(root/'caller')+':/run/caller-token:ro',
                              '-v',str(root/'session')+':/run/session-token:ro',IMAGE,'-',input=client)
             print(result.stdout.decode().strip())
+            command('docker','restart',broker_name,worker_name)
+            resumed = command('docker','run','--rm','-i','--network',network,*hardening,
+                             '-e','FIXTURE_SESSION_ID='+session,'-e','FIXTURE_EXPECT_RESUME=1',
+                             '-v',str(root/'caller')+':/run/caller-token:ro',
+                             '-v',str(root/'session')+':/run/session-token:ro',IMAGE,'-',input=client)
+            print(resumed.stdout.decode().strip())
+            print('PASS: real container restart retains fixture state and broker crash reconciliation')
             inspection = json.loads(command('docker','inspect',broker_name).stdout)[0]
             assert inspection['Config']['User'] == '10002:10002'
             assert inspection['HostConfig']['ReadonlyRootfs']

@@ -81,27 +81,63 @@ class GitHub:
         # Never inherit ambient proxies; never forward auth through redirects.
         self._http = urllib.request.build_opener(urllib.request.ProxyHandler({}), NoRedirect())
 
-    def dispatch(self, profile, session_id):
-        url = f"https://api.github.com/repos/{self.repository}/actions/workflows/{PROFILES[profile]}/dispatches"
-        body = json.dumps({"ref": self.ref, "inputs": {"session_id": session_id, "profile": profile}}).encode()
-        request = urllib.request.Request(url, body, method="POST", headers={
-            "Authorization": "Bearer " + self._pat,
-            "Accept": "application/vnd.github+json",
-            "Content-Type": "application/json",
-            "X-GitHub-Api-Version": "2022-11-28",
-            "User-Agent": "artex-lab-broker",
-        })
+    def _request(self, method, path, payload=None):
+        body = None if payload is None else json.dumps(payload).encode()
+        request = urllib.request.Request('https://api.github.com/repos/'+self.repository+path,
+            body, method=method, headers={
+                'Authorization': 'Bearer '+self._pat,
+                'Accept': 'application/vnd.github+json',
+                'Content-Type': 'application/json',
+                'X-GitHub-Api-Version': '2022-11-28',
+                'User-Agent': 'artex-lab-broker',
+            })
         try:
             with self._http.open(request, timeout=20) as response:
-                if response.status != 204:
+                raw = response.read(4*1024*1024+1)
+                if len(raw)>4*1024*1024:
                     raise DispatchUncertain()
+                return response.status, json.loads(raw) if raw else None
         except urllib.error.HTTPError as exc:
-            # Do not propagate response bodies, headers, URLs or token values.
             if exc.code in (401, 403, 404, 422, 429):
-                raise Rejected("GitHub rejected dispatch; operator action required") from None
+                raise Rejected('GitHub rejected operation; operator action required') from None
             raise DispatchUncertain() from None
-        except (OSError, urllib.error.URLError):
+        except (OSError, ValueError, urllib.error.URLError):
             raise DispatchUncertain() from None
+
+    def dispatch(self, profile, session_id):
+        status, _ = self._request('POST', f'/actions/workflows/{PROFILES[profile]}/dispatches',
+                                  {'ref':self.ref, 'inputs':{'session_id':session_id, 'profile':profile}})
+        if status != 204:
+            raise DispatchUncertain()
+
+    def find_run(self, profile, session_id):
+        status, result = self._request('GET', f'/actions/workflows/{PROFILES[profile]}/runs?event=workflow_dispatch&branch={self.ref}&per_page=100')
+        if status != 200 or not isinstance(result, dict):
+            raise DispatchUncertain()
+        runs = result.get('workflow_runs', [])
+        if not isinstance(runs, list):
+            raise DispatchUncertain()
+        matches = [run for run in runs if isinstance(run, dict)
+                   and run.get('display_title') == 'Lab preflight '+session_id
+                   and run.get('event') == 'workflow_dispatch' and run.get('head_branch') == self.ref]
+        if len(matches)>1:
+            raise Rejected('multiple matching runs; operator reconciliation required')
+        if not matches:
+            return None
+        run = matches[0]
+        if type(run.get('id')) is not int or run['id']<=0:
+            raise DispatchUncertain()
+        statuses = {'requested','waiting','pending','queued','in_progress','completed'}
+        conclusions = {'success','failure','cancelled','timed_out','action_required','neutral','skipped','startup_failure','stale',None}
+        return {'run_id':run['id'], 'remote_status':run.get('status') if run.get('status') in statuses else 'unknown',
+                'conclusion':run.get('conclusion') if run.get('conclusion') in conclusions else 'unknown'}
+
+    def cancel(self, run_id):
+        if type(run_id) is not int or run_id<=0:
+            raise Rejected('invalid owned run')
+        status, _ = self._request('POST', f'/actions/runs/{run_id}/cancel', {})
+        if status != 202:
+            raise DispatchUncertain()
 
 
 class Broker:
@@ -110,6 +146,10 @@ class Broker:
         self.lock = threading.Lock()
         self.db = sqlite3.connect(database, check_same_thread=False)
         self.db.execute("CREATE TABLE IF NOT EXISTS sessions (id TEXT PRIMARY KEY, profile TEXT NOT NULL, state TEXT NOT NULL, created REAL NOT NULL)")
+        columns = {row[1] for row in self.db.execute('PRAGMA table_info(sessions)')}
+        for column, kind in [('run_id','INTEGER'),('remote_status','TEXT'),('conclusion','TEXT')]:
+            if column not in columns:
+                self.db.execute(f'ALTER TABLE sessions ADD COLUMN {column} {kind}')
         # A crash during dispatch is ambiguous. Preserve rather than retry it.
         self.db.execute("UPDATE sessions SET state='uncertain' WHERE state='dispatching'")
         self.db.commit()
@@ -117,10 +157,11 @@ class Broker:
     def get(self, session_id):
         canonical_id(session_id)
         with self.lock:
-            row = self.db.execute("SELECT profile,state FROM sessions WHERE id=?", (session_id,)).fetchone()
+            row = self.db.execute("SELECT profile,state,run_id,remote_status,conclusion FROM sessions WHERE id=?", (session_id,)).fetchone()
         if not row:
             return None
-        return {"session_id": session_id, "profile": row[0], "state": row[1]}
+        return {"session_id": session_id, "profile": row[0], "state": row[1],
+                "run_id": row[2], "remote_status": row[3], "conclusion": row[4]}
 
     def submit(self, data):
         if not isinstance(data, dict) or set(data) != {"session_id", "profile"}:
@@ -130,15 +171,16 @@ class Broker:
         if not isinstance(profile, str) or profile not in PROFILES:
             raise Rejected("profile unavailable")
         with self.lock:
-            row = self.db.execute("SELECT profile,state FROM sessions WHERE id=?", (sid,)).fetchone()
+            row = self.db.execute("SELECT profile,state,run_id,remote_status,conclusion FROM sessions WHERE id=?", (sid,)).fetchone()
             if row:
                 if row[0] != profile:
                     raise Rejected("session ID already belongs to another profile")
-                return {"session_id": sid, "profile": row[0], "state": row[1]}
+                return {"session_id": sid, "profile": row[0], "state": row[1],
+                        "run_id": row[2], "remote_status": row[3], "conclusion": row[4]}
             count = self.db.execute("SELECT count(*) FROM sessions WHERE created>?", (time.time()-3600,)).fetchone()[0]
             if count >= self.limit:
                 raise Rejected("dispatch safety rate reached")
-            self.db.execute("INSERT INTO sessions VALUES (?,?,?,?)", (sid, profile, "dispatching", time.time()))
+            self.db.execute("INSERT INTO sessions(id,profile,state,created) VALUES (?,?,?,?)", (sid, profile, "dispatching", time.time()))
             self.db.commit()
         try:
             self.github.dispatch(profile, sid)
@@ -152,6 +194,34 @@ class Broker:
             self.db.execute("UPDATE sessions SET state=? WHERE id=?", (state, sid))
             self.db.commit()
         return self.get(sid)
+
+    def refresh(self, session_id):
+        result = self.get(session_id)
+        if not result:
+            raise Rejected('unknown session')
+        if result['state'] == 'rejected':
+            return result
+        remote = self.github.find_run(result['profile'], session_id)
+        if remote:
+            if result['run_id'] is not None and result['run_id'] != remote['run_id']:
+                raise Rejected('run identity conflict')
+            with self.lock:
+                self.db.execute('UPDATE sessions SET run_id=?,remote_status=?,conclusion=? WHERE id=?',
+                    (remote['run_id'],remote['remote_status'],remote['conclusion'],session_id))
+                self.db.commit()
+        return self.get(session_id)
+
+    def cancel(self, session_id):
+        result = self.refresh(session_id)
+        if result['remote_status'] == 'completed':
+            return result
+        if result['run_id'] is None:
+            raise Rejected('run not yet correlated; no cancellation attempted')
+        self.github.cancel(result['run_id'])
+        with self.lock:
+            self.db.execute("UPDATE sessions SET state='cancellation_requested' WHERE id=?", (session_id,))
+            self.db.commit()
+        return self.get(session_id)
 
 
 def handler(broker, caller_token):
@@ -193,8 +263,13 @@ def handler(broker, caller_token):
         def do_POST(self):
             if not self.authorized():
                 return self.reply(401, {"error": "unauthorized"})
-            if self.path != "/v1/sessions":
-                return self.reply(404, {"error": "not found"})
+            action = None
+            if self.path.startswith('/v1/sessions/'):
+                pieces = self.path.removeprefix('/v1/sessions/').split('/')
+                if len(pieces) == 2 and pieces[1] in ('refresh','cancel'):
+                    action = pieces
+            if self.path != '/v1/sessions' and action is None:
+                return self.reply(404, {'error':'not found'})
             try:
                 if self.headers.get("Transfer-Encoding"):
                     raise Rejected("chunked requests not supported")
@@ -204,7 +279,14 @@ def handler(broker, caller_token):
                 if not 0 < size <= MAX_BODY:
                     raise Rejected("invalid body length")
                 data = json.loads(self.rfile.read(size))
-                result = broker.submit(data)
+                if action:
+                    if data != {}:
+                        raise Rejected('operation takes no parameters')
+                    result = getattr(broker, action[1])(action[0])
+                else:
+                    result = broker.submit(data)
+            except DispatchUncertain:
+                return self.reply(503, {"error":"remote status uncertain"})
             except (ValueError, UnicodeError):
                 return self.reply(400, {"error": "invalid or disallowed request"})
             self.reply(202, result)

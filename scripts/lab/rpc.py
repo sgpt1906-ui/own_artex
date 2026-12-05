@@ -19,6 +19,7 @@ MAX_CHUNK = 256 * 1024
 MAX_TRANSFER = 32 * 1024 * 1024  # Bootstrap operational bound, not final sample policy.
 MAX_SPOOL = 256 * 1024 * 1024
 MAX_MESSAGE = 400 * 1024
+MAX_LEDGER = 32 * 1024 * 1024
 
 
 def integer(value, minimum, maximum):
@@ -84,7 +85,11 @@ class Engine:
             try:
                 value = self._execute(request['method'], request['params'])
                 result = {'version': 1, 'session_id': self.session_id, 'operation_id': operation, 'result': value}
-                self.db.execute('INSERT INTO operations VALUES (?,?,?)', (operation, digest, json.dumps(result)))
+                serialized = json.dumps(result)
+                used = self.db.execute('SELECT coalesce(sum(length(result)),0) FROM operations').fetchone()[0]
+                if len(serialized) > MAX_MESSAGE+4096 or used+len(serialized) > MAX_LEDGER:
+                    raise Rejected('fixture response ledger capacity reached')
+                self.db.execute('INSERT INTO operations VALUES (?,?,?)', (operation, digest, serialized))
                 self.db.commit()
                 return result
             except Exception:
@@ -97,7 +102,8 @@ class Engine:
             return {'fixture_only': True, 'sample_execution': False,
                     'methods': ['capabilities', 'fixture.observe', 'fixture.batch', 'events.read',
                                 'transfer.begin', 'transfer.chunk', 'transfer.finish', 'transfer.read', 'operations.get'],
-                    'max_transfer_bytes': MAX_TRANSFER, 'max_spool_bytes': MAX_SPOOL}
+                    'max_transfer_bytes': MAX_TRANSFER, 'max_spool_bytes': MAX_SPOOL,
+                    'max_response_ledger_bytes': MAX_LEDGER}
         if method == 'operations.get':
             exact(params, ('operation_id',))
             operation = canonical_id(params['operation_id'])

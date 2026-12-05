@@ -40,6 +40,11 @@ def main():
                 raise RuntimeError('fixture services did not become ready') from None
             time.sleep(0.2)
     assert cap['sample_execution'] is False
+    recovered = request('http://fixture-broker:8791','/v1/sessions/'+sid,caller)
+    assert recovered['state'] == 'uncertain' and recovered['run_id'] is None
+    if os.environ.get('FIXTURE_EXPECT_RESUME') == '1':
+        previous=rpc('fixture.observe')
+        assert previous['value'] == 9 and previous['sequence'] >= 1
     assert not Path('/var/run/docker.sock').exists()
     assert not Path('/run/secrets/pat').exists()
     assert not Path('/run/pat').exists()

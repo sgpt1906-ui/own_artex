@@ -72,12 +72,23 @@ def main():
     OUTPUT.mkdir(mode=0o700, parents=True, exist_ok=True)
     apk = build()
     command('adb', 'wait-for-device')
+    command('adb', 'root')
+    command('adb', 'wait-for-device')
+    if command('adb', 'shell', 'id', '-u').strip() != b'0':
+        raise RuntimeError('selected fixture image is not root-capable')
     command('adb', 'shell', 'input', 'keyevent', '82')
     command('adb', 'logcat', '-c')
     # Same-emulator clean reset proof, not a cross-runner snapshot portability claim.
     command('adb', 'emu', 'avd', 'snapshot', 'save', 'artex-clean-fixture', timeout=120)
     command('adb', 'install', '-r', apk)
     command('adb', 'shell', 'am', 'start', '-W', '-n', PACKAGE+'/.MainActivity')
+    transfer = b'ARTEX harmless ADB roundtrip\x00'*2048
+    local_file = OUTPUT/'transfer.bin'
+    local_file.write_bytes(transfer)
+    command('adb', 'push', local_file, '/data/local/tmp/artex-fixture.bin')
+    received = command('adb', 'exec-out', 'cat', '/data/local/tmp/artex-fixture.bin')
+    if hashlib.sha256(received).digest() != hashlib.sha256(transfer).digest():
+        raise RuntimeError('ADB transfer integrity failed')
     tree = wait_for_counter(0)
     button = next(node for node in tree.iter('node') if node.get('text','').lower() == 'advance fixture')
     coords = [int(value) for value in re.findall(r'\d+', button.get('bounds',''))]
@@ -101,6 +112,7 @@ def main():
         raise RuntimeError('snapshot did not reset fixture installation')
     report = {'fixture_only':True, 'install_launch':True, 'ui_interaction':True,
               'log_event':True, 'screenshot_png':True, 'same_job_snapshot_reset':True,
+              'adb_root':True, 'adb_transfer_verified':True,
               'elapsed_seconds':round(time.monotonic()-started,2), 'screenshot_bytes':len(screenshot)}
     (OUTPUT/'manifest.json').write_text(json.dumps(report,indent=2)+'\n')
     print(json.dumps(report))

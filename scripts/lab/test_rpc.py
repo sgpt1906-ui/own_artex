@@ -102,6 +102,12 @@ class EngineTests(unittest.TestCase):
         result = self.call('operations.get', {'operation_id':request['operation_id']})
         self.assertTrue(result['found'])
         self.assertEqual(result['operation'], original)
+    def test_response_budget_fails_closed(self):
+        import rpc
+        from unittest.mock import patch
+        with patch.object(rpc, 'MAX_LEDGER', 1), self.assertRaises(Rejected):
+            self.call('fixture.batch', {'steps':[{'action':'advance','value':5}]})
+        self.assertEqual(self.call('fixture.observe')['sequence'], 0)
     def test_size_bound(self):
         with self.assertRaises(Rejected): self.call('transfer.begin', {'length':MAX_TRANSFER+1,'sha256':'0'*64})
     def test_upload_symlink_rejected(self):

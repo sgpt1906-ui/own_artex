@@ -1,0 +1,55 @@
+# OPTIONAL overlay. Do not add to a live session until credentials and tests are
+# ready. No published broker ports; the ARTEX agent receives a CALLER key, not PAT.
+# docker compose -f docker-compose.deploy.yml -f docker-compose.lab.yml ...
+services:
+  artex:
+    networks:
+      lab-control:
+    volumes:
+      - ${ARTEX_LAB_SECRET_DIR:?Set broker-only runtime secret directory}/caller-agent:/run/lab/caller-token:ro
+      - ${ARTEX_LAB_CLIENT_CONFIG:?Set reviewed client config path}:/run/lab/client.json:ro
+
+  lab-broker:
+    image: ${ARTEX_LAB_CONTROL_IMAGE:-ghcr.io/sgpt1906-ui/own_artex-lab-control:latest}
+    user: "10002:10002"
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    pids_limit: 64
+    mem_limit: 128m
+    cpus: 0.5
+    init: true
+    restart: "no"
+    command:
+      - broker.py
+      - --policy
+      - /run/lab/policy.json
+      - --pat-file
+      - /run/lab/pat
+      - --caller-token-file
+      - /run/lab/caller-token
+      - --state-dir
+      - /state
+      - --bind
+      - 0.0.0.0
+    networks:
+      - lab-control
+      - lab-egress
+    volumes:
+      - ${ARTEX_LAB_SECRET_DIR:?Set broker-only runtime secret directory}/pat:/run/lab/pat:ro
+      - ${ARTEX_LAB_SECRET_DIR:?Set broker-only runtime secret directory}/caller-broker:/run/lab/caller-token:ro
+      - ${ARTEX_LAB_POLICY:?Set reviewed fixed-repository policy path}:/run/lab/policy.json:ro
+      - ${ARTEX_LAB_STATE_DIR:?Set private broker state directory}:/state
+    tmpfs:
+      - /tmp:rw,noexec,nosuid,nodev,size=16m
+    logging:
+      driver: json-file
+      options:
+        max-size: "1m"
+        max-file: "2"
+
+networks:
+  lab-control:
+    internal: true
+  lab-egress:
+    driver: bridge
