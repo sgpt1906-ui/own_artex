@@ -14,24 +14,31 @@ This is a staged implementation, not a ready-to-detonate malware service. See
 No user sample execution, Tailscale lab join, GUI streaming viewer, automatic Drive
 evidence persistence or Windows malware guest is enabled by these additions.
 
-## One-time owner setup (blocked for the current integration)
+## Repository bootstrap and saved credential — completed
 
-GitHub returned `Resource not accessible by integration` for repository creation,
-Actions Secrets access and security settings. No repository or token was silently
-substituted. Owner action is required:
+The public lab repository is **`sgpt1906-ui/Artex-Lab`**. Its owner installed the
+reviewed harmless preflight workflow on main. The replacement fine-grained PAT is
+saved as controller Actions Secret `ARTEX_LAB_PAT`; no token value is needed in chat
+or an agent configuration. Secrets cannot be read back through an API.
 
-1. Create the public `sgpt1906-ui/own_artex-labs` repository, if retaining the planned
-   separate-repository architecture. Do not upload samples or private results.
-2. The reviewed preflight workflow and its probe must exist on that repo's main
-   branch before dispatch. Its first content deployment is a separate reviewed step.
-3. Create an expiring fine-grained PAT selecting only that repo with Actions write
-   (and required metadata). Do not grant workflow-file editing or general repo write.
-4. Save it as `ARTEX_LAB_PAT` in the controller repository's Actions Secrets. Never
-   paste it into chat. Secrets cannot be read back through an API.
-5. Apply protected-main/review rules, secret scanning/push protection and Actions
-   contributor approvals as available. The integration cannot configure these.
-6. Configure Tailscale workload federation/ACLs for the future broker-only private
-   lab network. Existing personal-tailnet access is not assumed safe for lab guests.
+Actual cross-repository dispatch and correlated successful Android/Windows
+completion were verified by controller run **47559761070**. See
+`LAB_DISPATCH_VERIFIED.md`. This establishes Actions-write for these fixed probes,
+not repository-content editing, general execution or live transport readiness.
+
+For future credential rotation, select only Artex-Lab with expiring Actions
+read/write plus required metadata; do not add content/workflow editing merely to
+dispatch an already-installed workflow. Save the replacement under the same Secret.
+
+Remaining owner-controlled infrastructure prerequisites:
+
+1. Review protected-main/review rules, secret scanning/push protection and Actions
+   contributor approvals as available. These settings have not been verified here.
+2. Configure lab-specific Tailscale workload federation/ACLs (or equivalent private
+   authenticated transport). Existing personal-tailnet access is not assumed safe
+   for lab guests. No guest is silently joined to it.
+3. Complete container image publication/digest/CVE review and persistent broker
+   ledger recovery before enabling the optional live-session overlay.
 
 ## Optional broker overlay — not enabled in the main workflow
 
