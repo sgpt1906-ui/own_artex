@@ -119,7 +119,10 @@ class GitHub:
             raise DispatchUncertain()
         matches = [run for run in runs if isinstance(run, dict)
                    and run.get('display_title') == 'Lab preflight '+session_id
-                   and run.get('event') == 'workflow_dispatch' and run.get('head_branch') == self.ref]
+                   and run.get('event') == 'workflow_dispatch' and run.get('head_branch') == self.ref
+                   and run.get('path') == '.github/workflows/'+PROFILES[profile]
+                   and isinstance(run.get('actor'), dict)
+                   and run['actor'].get('login', '').lower() == self.repository.split('/')[0].lower()]
         if len(matches)>1:
             raise Rejected('multiple matching runs; operator reconciliation required')
         if not matches:
@@ -275,10 +278,25 @@ def handler(broker, caller_token):
                     raise Rejected("chunked requests not supported")
                 if self.headers.get_content_type() != "application/json":
                     raise Rejected("JSON required")
-                size = int(self.headers.get("Content-Length", "0"))
+                lengths = self.headers.get_all('Content-Length', [])
+                if len(lengths) != 1:
+                    raise Rejected('ambiguous request framing')
+                size = int(lengths[0])
                 if not 0 < size <= MAX_BODY:
                     raise Rejected("invalid body length")
-                data = json.loads(self.rfile.read(size))
+                raw = self.rfile.read(size)
+                if len(raw) != size:
+                    raise Rejected('short body')
+                def unique_object(pairs):
+                    result = {}
+                    for key, value in pairs:
+                        if key in result:
+                            raise Rejected('duplicate JSON key')
+                        result[key] = value
+                    return result
+                def invalid_constant(value):
+                    raise Rejected('nonfinite JSON value')
+                data = json.loads(raw, object_pairs_hook=unique_object, parse_constant=invalid_constant)
                 if action:
                     if data != {}:
                         raise Rejected('operation takes no parameters')
@@ -287,8 +305,10 @@ def handler(broker, caller_token):
                     result = broker.submit(data)
             except DispatchUncertain:
                 return self.reply(503, {"error":"remote status uncertain"})
-            except (ValueError, UnicodeError):
+            except (ValueError, UnicodeError, RecursionError, OSError):
                 return self.reply(400, {"error": "invalid or disallowed request"})
+            except Exception:
+                return self.reply(503, {"error": "broker unavailable"})
             self.reply(202, result)
     return Handler
 

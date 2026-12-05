@@ -53,6 +53,31 @@ def build():
     return apk
 
 
+def emulator_snapshot(action, name):
+    # adb emu can return exit code zero for console KO responses. Never treat
+    # process exit alone as proof of a successful save/load.
+    raw = command('adb', 'emu', 'avd', 'snapshot', action, name, timeout=180)
+    lines = [line.strip() for line in raw.splitlines()]
+    if any(line.startswith(b'KO') for line in lines) or b'OK' not in lines:
+        raise RuntimeError('emulator console did not acknowledge snapshot operation')
+
+
+def wait_android_ready(seconds=120):
+    # Snapshot restore restarts services asynchronously. Retry READS only, never
+    # retry the mutating load operation after an ambiguous timeout.
+    deadline = time.monotonic() + seconds
+    while time.monotonic() < deadline:
+        try:
+            booted = command('adb', 'shell', 'getprop', 'sys.boot_completed', timeout=10).strip() == b'1'
+            packages = command('adb', 'shell', 'pm', 'path', 'android', timeout=10)
+            if booted and b'package:' in packages:
+                return
+        except (RuntimeError, subprocess.TimeoutExpired):
+            pass
+        time.sleep(1)
+    raise RuntimeError('Android services did not become ready')
+
+
 def hierarchy():
     command('adb', 'shell', 'uiautomator', 'dump', '/sdcard/artex-fixture.xml', timeout=30)
     raw = command('adb', 'exec-out', 'cat', '/sdcard/artex-fixture.xml')
@@ -85,7 +110,8 @@ def main():
     command('adb', 'logcat', '-c')
     # Same-emulator clean reset proof, not a cross-runner snapshot portability claim.
     PHASE='snapshot-save'
-    command('adb', 'emu', 'avd', 'snapshot', 'save', 'artex-clean-fixture', timeout=120)
+    wait_android_ready()
+    emulator_snapshot('save', 'artex-clean-fixture')
     PHASE='install-launch'
     command('adb', 'install', '-r', apk)
     command('adb', 'shell', 'am', 'start', '-W', '-n', PACKAGE+'/.MainActivity')
@@ -116,9 +142,13 @@ def main():
         raise RuntimeError('expected fixture event absent')
     (OUTPUT/'events.log').write_bytes(logs)
     command('adb', 'shell', 'am', 'force-stop', PACKAGE)
-    PHASE='snapshot-reset'
-    command('adb', 'emu', 'avd', 'snapshot', 'load', 'artex-clean-fixture', timeout=120)
+    PHASE='snapshot-load-ack'
+    emulator_snapshot('load', 'artex-clean-fixture')
+    PHASE='snapshot-adb-reconnect'
     command('adb', 'wait-for-device')
+    PHASE='snapshot-service-readiness'
+    wait_android_ready()
+    PHASE='snapshot-package-absence'
     paths = command('adb', 'shell', 'pm', 'list', 'packages', PACKAGE)
     if PACKAGE.encode() in paths:
         raise RuntimeError('snapshot did not reset fixture installation')
