@@ -70,45 +70,69 @@ jobs:
           TS_AUTHKEY: ${{ secrets.TS_AUTHKEY }}
           TS_OAUTH_CLIENT_ID: ${{ secrets.TS_OAUTH_CLIENT_ID }}
           TS_OAUTH_CLIENT_SECRET: ${{ secrets.TS_OAUTH_CLIENT_SECRET }}
+          SESSION_MINUTES: ${{ inputs.session_minutes }}
+          CKPT_MINUTES: ${{ inputs.checkpoint_interval_minutes }}
         run: |
-          set -euo pipefail
-          for req in ARTEX_ADMIN_PASSWORD ARTEX_DRIVE_RCLONE_CONFIG ARTEX_SNAPSHOT_AGE_IDENTITY ARTEX_SNAPSHOT_AGE_RECIPIENT; do
-            if [ -z "${!req:-}" ]; then
-              echo "ERROR: Required GitHub Secret '$req' is not configured." >&2
-              exit 1
-            fi
-          done
-          pw_bytes=$(printf '%s' "$ARTEX_ADMIN_PASSWORD" | wc -c)
-          if [ "$pw_bytes" -lt 12 ] || [ "$pw_bytes" -gt 72 ]; then
-            echo "ERROR: ARTEX_ADMIN_PASSWORD must be 12..72 bytes (got $pw_bytes)." >&2
-            exit 1
-          fi
-          if [ -z "${TS_AUTHKEY:-}" ] && { [ -z "${TS_OAUTH_CLIENT_ID:-}" ] || [ -z "${TS_OAUTH_CLIENT_SECRET:-}" ]; }; then
-            echo "ERROR: Configure either TS_AUTHKEY or (TS_OAUTH_CLIENT_ID + TS_OAUTH_CLIENT_SECRET)." >&2
-            exit 1
-          fi
-          if ! printf '%s' "$ARTEX_SNAPSHOT_AGE_RECIPIENT" | grep -qE 'age1[0-9a-z]{20,}'; then
-            echo "::error title=secrets::ARTEX_SNAPSHOT_AGE_RECIPIENT does not contain a valid age1... public key." >&2
-            exit 1
-          fi
-          if ! printf '%s' "$ARTEX_SNAPSHOT_AGE_IDENTITY" | grep -q 'AGE-SECRET-KEY-1'; then
-            echo "::error title=secrets::ARTEX_SNAPSHOT_AGE_IDENTITY does not contain an AGE-SECRET-KEY-1... private key." >&2
-            exit 1
-          fi
-          if ! printf '%s' "$ARTEX_DRIVE_RCLONE_CONFIG" | grep -qE '^\s*\[[^]]+\]'; then
-            echo "::error title=secrets::ARTEX_DRIVE_RCLONE_CONFIG does not look like a valid rclone INI config ([remote] section missing)." >&2
-            exit 1
-          fi
-          session_mins="${{ inputs.session_minutes }}"
-          if ! [[ "$session_mins" =~ ^[0-9]+$ ]] || [ "$session_mins" -lt 1 ] || [ "$session_mins" -gt 345 ]; then
-            echo "ERROR: session_minutes must be an integer between 1 and 345 (got '$session_mins')." >&2
-            exit 1
-          fi
-          ckpt_mins="${{ inputs.checkpoint_interval_minutes }}"
-          if ! [[ "$ckpt_mins" =~ ^[0-9]+$ ]] || [ "$ckpt_mins" -lt 1 ] || [ "$ckpt_mins" -gt 120 ]; then
-            echo "ERROR: checkpoint_interval_minutes must be an integer between 1 and 120 (got '$ckpt_mins')." >&2
-            exit 1
-          fi
+          python3 - <<'PY'
+          import base64, os, re, sys
+
+          def fail(title: str, msg: str) -> None:
+              print(f"::error title={title}::{msg}", file=sys.stderr)
+              raise SystemExit(1)
+
+          for req in ("ARTEX_ADMIN_PASSWORD", "ARTEX_DRIVE_RCLONE_CONFIG", "ARTEX_SNAPSHOT_AGE_IDENTITY", "ARTEX_SNAPSHOT_AGE_RECIPIENT"):
+              if not os.environ.get(req, "").strip():
+                  fail("secrets", f"Required GitHub Secret '{req}' is empty or not configured.")
+
+          pw = os.environ["ARTEX_ADMIN_PASSWORD"]
+          pw_bytes = len(pw.encode("utf-8"))
+          if pw_bytes < 12 or pw_bytes > 72:
+              fail("secrets", f"ARTEX_ADMIN_PASSWORD must be 12..72 bytes (got {pw_bytes}).")
+
+          if not os.environ.get("TS_AUTHKEY", "").strip() and not (
+              os.environ.get("TS_OAUTH_CLIENT_ID", "").strip() and os.environ.get("TS_OAUTH_CLIENT_SECRET", "").strip()
+          ):
+              fail("secrets", "Configure either TS_AUTHKEY or (TS_OAUTH_CLIENT_ID + TS_OAUTH_CLIENT_SECRET).")
+
+          rec = os.environ["ARTEX_SNAPSHOT_AGE_RECIPIENT"]
+          if not re.search(r"age1[0-9a-z]{20,}", rec):
+              fail("secrets", f"ARTEX_SNAPSHOT_AGE_RECIPIENT does not contain a valid age1... public key (length={len(rec)}).")
+
+          ident = os.environ["ARTEX_SNAPSHOT_AGE_IDENTITY"].strip()
+          has_key = bool(re.search(r"AGE-SECRET-KEY-1[0-9A-Z]{20,}", ident, re.IGNORECASE))
+          if not has_key:
+              # Check if base64-encoded age key file was stored
+              try:
+                  decoded = base64.b64decode(ident, validate=True).decode("utf-8", errors="ignore")
+                  if re.search(r"AGE-SECRET-KEY-1[0-9A-Z]{20,}", decoded, re.IGNORECASE):
+                      has_key = True
+              except Exception:
+                  pass
+          if not has_key:
+              lines = ident.splitlines()
+              if re.search(r"age1[0-9a-z]{20,}", ident):
+                  hint = "it contains a PUBLIC key (age1...) instead of the PRIVATE key (AGE-SECRET-KEY-1...)"
+              elif "-----BEGIN" in ident:
+                  hint = "it starts with -----BEGIN ... (an SSH/PEM/armored block, not an unencrypted age identity)"
+              elif re.search(r"AGE-SECRET-KEY", ident, re.IGNORECASE):
+                  hint = "it has AGE-SECRET-KEY prefix but looks truncated"
+              else:
+                  hint = "it does not contain AGE-SECRET-KEY-1... (neither plaintext nor base64)"
+              fail("secrets", f"ARTEX_SNAPSHOT_AGE_IDENTITY invalid (len={len(ident)}, lines={len(lines)}): {hint}.")
+
+          rc = os.environ["ARTEX_DRIVE_RCLONE_CONFIG"]
+          if not re.search(r"^\s*\[[^]]+\]", rc, re.MULTILINE):
+              fail("secrets", f"ARTEX_DRIVE_RCLONE_CONFIG does not look like an rclone INI config (len={len(rc)}, missing [remote] header).")
+
+          s_min = os.environ["SESSION_MINUTES"]
+          if not s_min.isdigit() or not (1 <= int(s_min) <= 345):
+              fail("inputs", f"session_minutes must be an integer 1..345 (got {s_min!r}).")
+
+          c_min = os.environ["CKPT_MINUTES"]
+          if not c_min.isdigit() or not (1 <= int(c_min) <= 120):
+              fail("inputs", f"checkpoint_interval_minutes must be an integer 1..120 (got {c_min!r}).")
+          print("Secrets & inputs validated OK")
+          PY
 
       - name: Install age and rclone
         run: |
@@ -156,7 +180,16 @@ jobs:
 
           umask 077
           printf '%s\n' "$ARTEX_DRIVE_RCLONE_CONFIG" > /tmp/artex-rclone.conf
-          printf '%s\n' "$ARTEX_SNAPSHOT_AGE_IDENTITY" > /tmp/artex-age.key
+          python3 - <<'PY'
+          import base64, os, re
+          from pathlib import Path
+          ident = os.environ["ARTEX_SNAPSHOT_AGE_IDENTITY"].strip()
+          if not re.search(r"AGE-SECRET-KEY-1[0-9A-Z]{20,}", ident, re.IGNORECASE):
+              ident = base64.b64decode(ident).decode("utf-8")
+          m = re.search(r"(AGE-SECRET-KEY-1[0-9A-Z]{20,})", ident, re.IGNORECASE)
+          Path("/tmp/artex-age.key").write_text(m.group(1).upper() + "\n", encoding="utf-8")
+          PY
+          chmod 600 /tmp/artex-age.key
           {
             echo "ARTEX_RCLONE_CONFIG=/tmp/artex-rclone.conf"
             echo "ARTEX_SNAPSHOT_AGE_IDENTITY_FILE=/tmp/artex-age.key"
