@@ -92,4 +92,6 @@ print('PASS: actual ARTEX executor private MCP import, static session and eviden
 
 if __name__=='__main__':
     try: main()
-    except Exception as exc: raise SystemExit('Disposable analysis runtime failed in fixed phase '+PHASE+' ('+type(exc).__name__+'); private details withheld') from None
+    except Exception as exc:
+        print('::error title=Analysis runtime fixture::Fixed phase '+PHASE+' failed ('+type(exc).__name__+'); private details withheld')
+        raise SystemExit(1) from None

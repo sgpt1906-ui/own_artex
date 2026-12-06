@@ -69,4 +69,6 @@ def main():
 
 if __name__=='__main__':
     try: main()
-    except Exception: raise SystemExit('Independent host Funnel fixture failed at '+PHASE+'; private identity withheld') from None
+    except Exception:
+        print('::error title=Host Funnel fixture::Fixed phase '+PHASE+' failed; private identity withheld')
+        raise SystemExit(1) from None

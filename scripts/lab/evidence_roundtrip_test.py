@@ -57,4 +57,5 @@ if __name__=='__main__':
     try: main()
     except Exception as exc:
         detail=str(exc) if isinstance(exc,ValueError) else type(exc).__name__
-        raise SystemExit('Encrypted harmless fixture failed: '+detail) from None
+        print('::error title=Encrypted harmless fixture::'+detail)
+        raise SystemExit(1) from None

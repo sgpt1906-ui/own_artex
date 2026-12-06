@@ -104,4 +104,5 @@ if __name__=='__main__':
     try: main()
     except Exception as exc:
         detail=str(exc) if isinstance(exc,ValueError) else type(exc).__name__
-        raise SystemExit('Analysis container fixture failed: '+detail+'; private contents withheld') from None
+        print('::error title=Analysis container fixture::'+detail+'; private contents withheld')
+        raise SystemExit(1) from None
