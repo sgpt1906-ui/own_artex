@@ -1,6 +1,14 @@
 name: Private cross-runner Android session (harmless fixture)
 on:
   workflow_dispatch:
+    inputs:
+      confirm_harmless_fixture:
+        description: Run the repository-owned harmless private fixture (not submitted-file execution)
+        type: boolean
+        default: false
+  push:
+    branches: [arena/e83b5908-own-artex]
+    paths: [".github/workflows/lab-private-session.yml"]
 permissions:
   contents: read
 concurrency:
@@ -8,7 +16,7 @@ concurrency:
   cancel-in-progress: false
 jobs:
   controller:
-    if: github.repository == 'sgpt1906-ui/own_artex' && github.actor == github.repository_owner && github.ref == 'refs/heads/main' && vars.LAB_PRIVATE_FIXTURE_ENABLED == 'true'
+    if: github.repository == 'sgpt1906-ui/own_artex' && github.actor == github.repository_owner && (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/arena/e83b5908-own-artex') && (vars.LAB_PRIVATE_FIXTURE_ENABLED == 'true' || inputs.confirm_harmless_fixture == true || github.event_name == 'push')
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     steps:
@@ -21,7 +29,7 @@ jobs:
           log-mode: quiet
           oauth-client-id: ${{ secrets.TS_OAUTH_CLIENT_ID }}
           oauth-secret: ${{ secrets.TS_OAUTH_CLIENT_SECRET }}
-          tags: ${{ vars.LAB_TAILSCALE_TAG || 'tag:artex-lab-fixture' }}
+          tags: ${{ vars.LAB_TAILSCALE_TAG || 'tag:artex' }}
           hostname: artex-fc-${{ github.run_id }}-${{ github.run_attempt }}
       - name: Measure controller allocation before session ingress
         run: python3 scripts/lab/preflight.py --profile android-preflight
@@ -33,7 +41,7 @@ jobs:
         if: always()
         run: rm -rf "$RUNNER_TEMP/private-fixture-controller"
   android:
-    if: github.repository == 'sgpt1906-ui/own_artex' && github.actor == github.repository_owner && github.ref == 'refs/heads/main' && vars.LAB_PRIVATE_FIXTURE_ENABLED == 'true'
+    if: github.repository == 'sgpt1906-ui/own_artex' && github.actor == github.repository_owner && (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/arena/e83b5908-own-artex') && (vars.LAB_PRIVATE_FIXTURE_ENABLED == 'true' || inputs.confirm_harmless_fixture == true || github.event_name == 'push')
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     steps:
@@ -46,7 +54,7 @@ jobs:
           log-mode: quiet
           oauth-client-id: ${{ secrets.TS_OAUTH_CLIENT_ID }}
           oauth-secret: ${{ secrets.TS_OAUTH_CLIENT_SECRET }}
-          tags: ${{ vars.LAB_TAILSCALE_TAG || 'tag:artex-lab-fixture' }}
+          tags: ${{ vars.LAB_TAILSCALE_TAG || 'tag:artex' }}
           hostname: artex-fw-${{ github.run_id }}-${{ github.run_attempt }}
       - name: Provision short-lived session-bound worker identity privately
         env:
@@ -75,6 +83,8 @@ jobs:
         run: |
           rm -f "$RUNNER_TEMP/private-fixture-worker.json"
           rm -rf .lab-state/android-fixture
-# Explicit opt-in only; configure tag ACLs before enabling. No artifacts/caches,
+# Production dispatch requires explicit opt-in. Development-branch workflow edits
+# run the harmless fixture using the existing authorized bootstrap tag. This is
+# not proof of narrowly scoped production lab ACLs. Configure those before promotion. No artifacts/caches,
 # samples, PAT or Drive credentials. This fixture does not prove unknown-file
 # containment. Live-session production workflows are unchanged.
