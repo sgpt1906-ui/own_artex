@@ -4,7 +4,7 @@ Deadline: 7 December 00:00 IST / 6 December 18:30 UTC.
 
 ## Phase discipline
 
-BUILD is active. Do not run tests, smoke checks, fixture workflows, application startup, builds that execute verification, or push changes that start hosted tests until the implementation phase has explicitly ended. Source inspection and editing are permitted. No prior test result counts as verification of changes in this window.
+Historical build-only instruction (the explicit phase-end and later verification results are recorded below): BUILD was active. Do not run tests, smoke checks, fixture workflows, application startup, builds that execute verification, or push changes that start hosted tests until the implementation phase has explicitly ended. Source inspection and editing are permitted. No prior test result counts as verification of changes in this window.
 
 ## Delivery sequence
 
@@ -150,3 +150,12 @@ Cancelled redundant superseded verification runs 47675414305, 47675806591, 47675
 - Presence-only Actions inventory **47677945328 SUCCESS** bypassed the sandbox metadata-permission limitation without receiving secret values. **Dispatch PAT is present; Android/Windows profile masters, separate profile OAuth IDs/secrets, tags, boundary references, allocated controller origin, peer OAuth IDs/secrets/tag/origin are absent. All dynamic/peer/review gates are false/nonmatching.** This is direct workflow-expression presence evidence, not credential validity or ACL attestation. No gates/configuration were changed by the inventory.
 
 Windows runtime progression: fixed unnamed-job signature, fixed PATHEXT in clean environments, explicit standard handles for the console-less probe, and a user+SYSTEM restricted-token default DACL. With the default DACL fix, the actual medium/non-elevated child successfully compiled and ran the owned GUI fixture; it then failed on the fixed adapter handshake. Opt-in fixed stage markers and explicit UTF-8 pipe streams are under hosted verification. The probe still has no network credentials, sample inputs or policy fallback. The latest local full lab run was **279 PASS**; targeted Windows portable regressions remain **9 PASS**. None of these passes supersedes the still-failing hosted adapter runtime check.
+
+
+### Windows runtime repair checkpoint
+
+**Expanded run 47678643257 SUCCESS on `26ea21c`**: actual non-elevated medium-token child, job assignment before resume, benign GUI execution, real PowerShell adapter negotiation, and hash-verified desktop capture. The decisive handshake repair was empty-argument validation under StrictMode: `.Properties.Name` on an empty object is invalid; enumerating the properties explicitly preserves exact `{}` validation. New empty-object tests run in the hosted PowerShell journal contract.
+
+**Expanded run 47678885796 SUCCESS on `68b3ab3`**: extended fixed benign EXE bytes through the actual `Runtime.execute` methods for prepare/chunked hash ingress/staging, launch, UI observation, repeated live screenshots/logs, process stdout, bounded workspace file export and stop. This is direct ordinary-user executor proof on a hosted Windows allocation, but uses local fixture byte transport and cannot establish gateway authentication, worker allocation, arbitrary submitted payload success or isolation.
+
+The same local-transport actual-executor extension is now under owned APK verification in **47678921556** on `1022363`, including the previously unproven `package=auto` path. Last observed running; outcome not yet known.

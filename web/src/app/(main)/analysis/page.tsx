@@ -280,11 +280,12 @@ export default function AnalysisPage() {
           <p className="text-muted-foreground text-xs uppercase tracking-widest">Private analysis workspace</p>
           <h1 className="font-semibold text-3xl">Binary & mobile lab</h1>
         </div>
-        <span className="rounded-full border px-3 py-1 text-xs">Experimental · unknown-file execution disabled</span>
+        <span className="rounded-full border px-3 py-1 text-xs">Experimental · execution requires trusted admission</span>
       </header>
       <p className="max-w-3xl text-muted-foreground text-sm">
-        Static sessions inspect submitted bytes without executing them. Live Android sessions operate only the
-        repository-owned harmless fixture. This panel does not establish sandbox readiness.
+        Static sessions inspect submitted bytes without executing them. Submitted APK and EXE execution requires
+        separately admitted workers: offline Android or an explicitly unisolated Windows host. The harmless fixture
+        remains a separate profile. This panel does not establish worker readiness or malware containment.
       </p>
       {error && (
         <div role="alert" className="rounded-lg border border-destructive p-4 text-sm">

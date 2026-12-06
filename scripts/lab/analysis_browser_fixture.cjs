@@ -1,0 +1,54 @@
+// Current-source UI against a fresh real ARTEX/controller, never production.
+// Read the disposable JWT only from stdin; no token in arguments, logs or files.
+const fs = require('node:fs');
+const crypto = require('node:crypto');
+const { chromium } = require('/usr/local/lib/node_modules/playwright');
+
+let phase = 'browser-start';
+(async () => {
+  const input = JSON.parse(fs.readFileSync(0, 'utf8'));
+  if (typeof input.token !== 'string' || input.token.length > 8192) throw Error('Disposable authentication required');
+  const origin = 'http://127.0.0.1:8787';
+  const browser = await chromium.launch({ headless: true, args: ['--no-sandbox', '--disable-dev-shm-usage'] });
+  try {
+    const context = await browser.newContext({ viewport: { width: 1440, height: 1000 }, serviceWorkers: 'block' });
+    await context.route('**/*', route => new URL(route.request().url()).origin === origin ? route.continue() : route.abort());
+    await context.addInitScript(token => { localStorage.setItem('artex_token', token); document.cookie = 'artex_token=1; path=/; SameSite=Lax'; }, input.token);
+    const page = await context.newPage();
+    page.setDefaultTimeout(30000);
+    const errors = [];
+    page.on('pageerror', () => errors.push('uncaught browser exception'));
+    phase = 'page-load';
+    await page.goto(origin + '/analysis/', { waitUntil: 'networkidle' });
+    await page.getByRole('heading', { name: 'Binary & mobile lab', exact: true }).waitFor();
+    phase = 'upload';
+    await page.getByLabel('Private sample', { exact: false }).setInputFiles({
+      name: 'owned-browser-fixture.bin', mimeType: 'application/octet-stream',
+      buffer: Buffer.from('FIXED BENIGN BROWSER BYTES; NEVER EXECUTED'),
+    });
+    phase = 'reserve';
+    const create = page.getByRole('button', { name: 'Create session', exact: true });
+    await page.waitForFunction(() => [...document.querySelectorAll('button')].some(button => button.textContent.trim() === 'Create session' && !button.disabled));
+    const reservation = page.waitForResponse(response => response.url().endsWith('/lab/sessions/reserve') && response.request().method() === 'POST');
+    await create.click();
+    const reply = await reservation;
+    if (!reply.ok()) throw Error('Real browser reservation rejected');
+    const session = await reply.json();
+    if (session.profile !== 'static' || session.state !== 'requested' || !/^[0-9a-f-]{36}$/.test(session.session_id)) throw Error('Browser session acknowledgement mismatch');
+    await page.getByRole('heading', { name: 'static · requested', exact: true }).waitFor();
+    phase = 'reload';
+    await page.reload({ waitUntil: 'networkidle' });
+    const row = page.locator('aside button').filter({ hasText: session.session_id });
+    await row.waitFor();
+    await row.click();
+    await page.getByRole('heading', { name: 'static · requested', exact: true }).waitFor();
+    phase = 'cancel';
+    await page.getByRole('button', { name: 'Cancel session', exact: true }).click();
+    await page.getByRole('heading', { name: 'static · cancelled', exact: true }).waitFor();
+    phase = 'render';
+    const picture = await page.screenshot({ fullPage: true });
+    if (errors.length || picture.length < 1024 || !picture.subarray(0,8).equals(Buffer.from([137,80,78,71,13,10,26,10]))) throw Error('Browser rendering/evidence contract failed');
+    console.log(JSON.stringify({ browser: 'chromium', current_ui: true, actual_api: true, upload: true, reserve: true, reload: true, cancel: true, uncaught_errors: errors.length, screenshot_sha256: crypto.createHash('sha256').update(picture).digest('hex'), scope: 'fresh local owned fixture, not private Serve or phone proof' }));
+    await context.close();
+  } finally { await browser.close(); }
+})().catch(() => { console.error('::error title=Current-source browser fixture::phase='+phase+' failed; disposable credentials and page output withheld'); process.exitCode = 1; });

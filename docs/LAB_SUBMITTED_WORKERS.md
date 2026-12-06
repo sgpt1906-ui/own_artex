@@ -1,6 +1,6 @@
 # Submitted EXE/APK workers — source contract, not deployment proof
 
-Status: **SOURCE BUILD PHASE ENDED; RUNTIME VERIFICATION IN PROGRESS**. The source/unit/integration checkpoint on `d7d8a2f` passed all four hosted verification workflows, including Go race tests. This does not establish submitted execution, browser access, containment or production availability. The new actual medium-token Windows runtime probe failed on `398409a`; bounded diagnostic follow-up is in progress. Admission remains default-off.
+Status: **SOURCE BUILD PHASE ENDED; RUNTIME VERIFICATION IN PROGRESS**. The source/unit/integration checkpoint on `d7d8a2f` passed all four hosted verification workflows, including Go race tests. This does not establish submitted execution, browser access, containment or production availability. The medium-token Windows bootstrap/adapter proof passed on `26ea21c`; the actual fixed Windows executor chain passed on `68b3ab3` (run `47678885796`). These use benign repository-owned bytes and local transport, not deployed submitted execution. Admission remains default-off.
 
 ## End-to-end design
 
@@ -28,7 +28,7 @@ Namespace configuration, a successful owned fixture and a succeeded worker ackno
 
 The Windows worker runs **directly on the disposable GitHub-hosted Windows machine**, as requested; it does not pretend a VM was provisioned. A pinned pywin32 bootstrap creates a filtered medium-integrity ordinary-user token, starts the fixed worker suspended, assigns it to a kill-on-close job and only then resumes it. The worker and PowerShell adapter independently reject administrator execution. Failure has no elevated fallback, execution-policy bypass, password creation or VM substitution.
 
-This is **not malware isolation**. Same-account tampering, runner-host compromise, evidence manipulation, host-visible residual data and lateral access must be considered. A clean environment, session token, job object and ephemeral runner do not make the host credential-free or tamper-proof. Windows API behavior and desktop capture on the hosted image still require actual post-build verification. Provider policy, antivirus or platform controls may refuse a payload; this implementation does not disable those controls or promise unrestricted execution/network access. File export is bounded to relative paths under the sample workspace; reparse/traversal paths are rejected by the fixed agent, without claiming hostile-host race resistance.
+This is **not malware isolation**. Same-account tampering, runner-host compromise, evidence manipulation, host-visible residual data and lateral access must be considered. A clean environment, session token, job object and ephemeral runner do not make the host credential-free or tamper-proof. Windows API, medium-token desktop capture and the fixed executor have now passed hosted checks with benign owned bytes; hostile-payload behavior, remote allocation and cleanup/tamper boundaries remain unproven. Provider policy, antivirus or platform controls may refuse a payload; this implementation does not disable those controls or promise unrestricted execution/network access. File export is bounded to relative paths under the sample workspace; reparse/traversal paths are rejected by the fixed agent, without claiming hostile-host race resistance.
 
 ## Trusted activation configuration
 
@@ -60,7 +60,7 @@ The main workflow resolves a dynamic-only or all-worker gateway as appropriate, 
 
 ## Verification work still required after BUILD COMPLETE
 
-Authored `test_dynamic_submission.py` covers admission, scoped derivation, uncertain dispatch, fixed arguments, macro identity, claims, cross-session artifact rejection, baseline prerequisite/reporting, gateway routes and shutdown revocation. These contracts passed as part of the **277-test Python lab suite** after the explicit source-build phase ended. Neither mocked tests nor compilation can establish hosted worker behavior.
+Authored `test_dynamic_submission.py` covers admission, scoped derivation, uncertain dispatch, fixed arguments, macro identity, claims, cross-session artifact rejection, baseline prerequisite/reporting, gateway routes and shutdown revocation. These contracts passed as part of the **279-test Python lab suite** after the explicit source-build phase ended. Neither mocked tests nor compilation can establish hosted worker behavior.
 
 Post-build verification must include source/type/workflow checks, regression suites, actual ordinary-token Windows bootstrap, hosted offline-APK ingress, per-session cross-scope denials, real remote live screenshots/logs/files, cancellation during startup and launch, encrypted checkpoint/restore, provider tool-call outcomes, and independent-peer browser access to the chosen private UI origin. Do not use a green startup job or Tailscale ping as a substitute for the browser/Serve/TLS checks.
 
@@ -77,3 +77,9 @@ The live log viewer follows indexed log artifacts, validates cursor identity and
 This peer receives no Drive, selected-repository PAT, provider or sample authority. DNS answers must all be tailnet IPv4 addresses; connections use the validated numeric address, while HTTPS retains hostname/certificate validation. It sends only unauthenticated fixed root/readiness GETs, follows no redirects and discards bounded bodies. Output contains coarse failure categories, not URLs, addresses, certificates or response data. An independent peer result helps separate failure layers but **does not prove phone reachability, browser rendering, authentication correctness or an audited ACL**. No independent UI peer probe has been dispatched; its distinct credentials and review gates remain unconfirmed.
 
 Local artifact retention is also bounded independently of remote upload deduplication: Android and Windows runtimes cache identical kind/SHA artifacts and cap unique local evidence at 4,096 objects / 512 MiB. Per-artifact, free-disk and controller quota checks still apply. A capacity rejection stops collection explicitly; it is not evidence that the sample produced no output.
+
+## Current operational evidence and gaps
+
+Actual owned private cross-runner session and encrypted Drive fresh restore passed in run `47676736973`. Private HTTPS run `47676739507` failed with a certificate-service error/TLS internal alert; explicitly selected private HTTP run `47677710021` passed. Neither proves the user's normal browser session.
+
+Presence-only inventory `47677945328` established that the dispatch secret exists, but the separate Android/Windows masters and OAuth credentials, worker tags/boundary references, allocated controller origin and separate UI-peer credentials/origin/tag are absent; dynamic/peer/review gates do not match. The inventory receives only booleans from Actions expressions, never the secret values. These missing prerequisites must not be replaced with the controller's broader credentials or false review assertions. The sandbox's Actions secret/variable metadata API access returned 403.

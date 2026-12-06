@@ -12,6 +12,7 @@ import time
 from runtime_registration_test import command, application_port, APP_IMAGE, POSTGRES_IMAGE
 from install_analysis_agent import install, KEY
 
+APP_IMAGE=os.environ.get('ARTEX_TEST_APP_IMAGE',APP_IMAGE)
 PHASE='startup'
 
 
@@ -85,6 +86,11 @@ print('PASS: actual ARTEX executor private MCP import, static session and eviden
 '''
             result=command('docker','exec','--user','10001:10001','--workdir','/app/lab','-i',app,'python3','-B','-',input=source.encode())
             print(result.stdout.decode().strip())
+            if os.environ.get('ARTEX_BROWSER_FIXTURE')=='true':
+                PHASE='current-source-browser'
+                browser=command('docker','exec','--user','10001:10001','-i',app,'node',
+                    '/app/lab/analysis_browser_fixture.cjs',input=json.dumps({'token':auth}).encode(),timeout=180)
+                print('::notice title=Current-source browser fixture::'+browser.stdout.decode().strip(),flush=True)
             if os.environ.get('ARTEX_LIVE_LLM_FIXTURE')=='true':
                 PHASE='live-owned-evidence-model-tools-report'
                 from live_llm_fixture import exercise
