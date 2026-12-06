@@ -125,6 +125,8 @@ def main() -> int:
     ap.add_argument("--base-url", default=BASE)
     ap.add_argument("--container-name", default="")
     ap.add_argument("--apply-numes", action="store_true")
+    ap.add_argument("--enable-lab-preflight", action="store_true",
+                    help="Register the four caller-only lab preflight tools after verified broker bootstrap")
     args = ap.parse_args()
     BASE = args.base_url.rstrip("/")
 
@@ -253,6 +255,11 @@ def main() -> int:
                 prof["reasoning_effort"] = item["reasoning_effort"]
             upsert_profile(token, prof, key_val, activate=False)
         print(f"Seeded {len(extra_items)} additional profile entry/entries")
+
+    if args.enable_lab_preflight:
+        from lab.register_mcp import register
+        result = register(request, token)
+        print(f"Lab preflight MCP registered and verified (tools={result['tools']}, sample_execution=False)")
 
     _, check_profiles = request("GET", "/api/llm/profiles", token=token)
     count = len(check_profiles.get("profiles") or [])
