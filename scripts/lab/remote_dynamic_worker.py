@@ -63,14 +63,18 @@ class Runtime:
             else:
                 method='guest.screen' if kind=='screenshot' else 'guest.logs'
                 params={} if kind=='screenshot' else {'process_id':self.process_id}
+                self.phase='live-'+kind+'-call'
                 metadata=self.runtime.call(method,params)
+            self.phase='live-'+kind+'-download'
             raw=self.runtime.download(opaque(metadata['file_id']))
+            self.phase='live-'+kind+'-validate'
             digest=hashlib.sha256(raw).hexdigest()
             if (metadata.get('kind')!=kind or metadata.get('length')!=len(raw) or metadata.get('sha256')!=digest
                     or (kind=='screenshot' and not raw.startswith(b'\x89PNG\r\n\x1a\n'))):
                 raise ValueError('live capture identity rejected')
             if digest==self.live_hashes.get(kind):continue
             if self.live_bytes+len(raw)>256*1024**2:return
+            self.phase='live-'+kind+'-publish'
             self.publish(kind,raw);self.live_hashes[kind]=digest;self.live_bytes+=len(raw)
 
     def execute(self,operation):
@@ -263,10 +267,10 @@ def run(args):
                             'containment_verified':False,'host_mode':remote.profile=='windows-host'}
                     if len(json.dumps(result).encode())>60000:raise ValueError('operation result capacity')
                     state='succeeded'
-                except Exception:
+                except Exception as exc:
                     result={'error_category':'runtime_action_or_evidence_unavailable','automatic_replay':False,
                             'containment_verified':False,'failure_stage':runtime.phase}
-                    print('::error title=Dynamic worker action::'+json.dumps({'method':operation['method'],'failure_stage':runtime.phase,'automatic_replay':False},sort_keys=True),flush=True)
+                    print('::error title=Dynamic worker action::'+json.dumps({'method':operation['method'],'failure_stage':runtime.phase,'category':type(exc).__name__,'automatic_replay':False},sort_keys=True),flush=True)
                 # Never resend completion after a lost acknowledgement. The
                 # persistent controller operation remains the source of truth.
                 remote.request('complete',{'operation_id':opid,'state':state,'result':result})

@@ -96,7 +96,9 @@ def main():
                 process_one(state)
                 if time.monotonic()-last_inventory>=15:allocator.tick();last_inventory=time.monotonic()
                 current={profile:client.call('analysis_plan_status',{'plan_id':plan['plan_id']}) for profile,plan in plans.items()}
-                if any(plan['state'] in ('failed','lost','cancelled','blocked') for plan in current.values()):
+                # Let both independent profiles reach a terminal outcome so an
+                # early Windows failure cannot erase the Android boot proof.
+                if all(plan['state'] in ('finished','failed','lost','cancelled','blocked') for plan in current.values()) and any(plan['state']!='finished' for plan in current.values()):
                     for profile,plan in current.items():
                         operations=store.db.execute('SELECT method,state FROM operations WHERE session=?',(plan['session_id'],)).fetchall()
                         print('::notice title=Owned performance plan diagnosis::'+json.dumps({'profile':profile,'plan_state':plan['state'],'operations':[{'method':method,'state':state} for method,state in operations]},sort_keys=True))
