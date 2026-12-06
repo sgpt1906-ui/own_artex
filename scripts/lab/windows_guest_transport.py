@@ -18,7 +18,7 @@ import uuid
 from guest_protocol import decode
 from quarantine import opaque
 
-READ_METHODS=frozenset(('guest.hello','guest.status','guest.processes','guest.screen','guest.ui','guest.file.read','guest.files'))
+READ_METHODS=frozenset(('guest.hello','guest.status','guest.processes','guest.logs','guest.screen','guest.ui','guest.file.read','guest.files'))
 WRITE_METHODS=frozenset(('guest.sample.begin','guest.sample.chunk','guest.sample.commit','guest.sample.launch',
                          'guest.process.stop','guest.file.capture','guest.input.click','guest.input.text','guest.input.key','guest.shutdown'))
 MAX_FRAME=1024*1024
@@ -80,11 +80,15 @@ class WindowsGuest:
 
     def stage_sample(self,path,sha256,operation_ids):
         path=Path(path)
-        if not path.is_absolute() or any(p.is_symlink() for p in (path,*path.parents)):
-            raise ValueError('fixed non-symlink quarantined payload required')
-        fd=os.open(path,os.O_RDONLY|os.O_NOFOLLOW|os.O_NONBLOCK)
+        if not path.is_absolute() or any(p.is_symlink() or bool(getattr(p.lstat(),'st_file_attributes',0)&getattr(stat,'FILE_ATTRIBUTE_REPARSE_POINT',0)) for p in (path,*path.parents)):
+            raise ValueError('fixed non-reparse quarantined payload required')
+        checked=path.lstat()
+        flags=os.O_RDONLY|getattr(os,'O_NOFOLLOW',0)|getattr(os,'O_NONBLOCK',0)|getattr(os,'O_BINARY',0)
+        fd=os.open(path,flags)
         with os.fdopen(fd,'rb') as source:
             before=os.fstat(source.fileno());size=before.st_size;digest=hashlib.sha256()
+            if (checked.st_dev,checked.st_ino)!=(before.st_dev,before.st_ino):
+                raise ValueError('quarantined payload identity changed before opening')
             if not stat.S_ISREG(before.st_mode) or not 1<=size<=512*1024**2:raise ValueError('bounded regular quarantined payload required')
             for chunk in iter(lambda:source.read(1024**2),b''):digest.update(chunk)
             if digest.hexdigest()!=sha256:raise ValueError('staged payload digest mismatch')

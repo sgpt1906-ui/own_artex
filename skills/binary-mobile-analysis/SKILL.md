@@ -95,3 +95,20 @@ Read `analysis_capabilities.readiness` when present. It explains configured path
 Use `analysis_session_catalog` for older sessions, passing all filters and `after=null` for the first page. Continue with `next_after` only under the same task/sample/profile filters until `has_more=false`. Newer sessions arriving during pagination are found by a new first-page read, not by replaying work. A known UUID may be read directly with `lab_status`.
 
 Use `analysis_session_reserve` with an immutable request UUID for direct session creation when no plan is appropriate. Preserve the exact body on retry. Legacy `analysis_start` is retained for compatibility, not a promise of idempotence. Page `analysis_artifacts` with the same kind filter to discover every indexed private file, including evidence outside the UI's recent events. Refresh its first page for newly arrived UUIDs; downloads never imply execution or trust.
+
+## Plan completion and partial outcomes
+
+Prefer `analysis_plan_create` with one stable plan UUID when the coordinator is
+enabled. Use `analysis_plan_wait` for bounded waits on the entire plan, not only
+its base session. A finished base static session may still have supplemental
+parsers pending. New static plans record their assessment policy at reservation
+and produce deterministic hash-linked indicators plus explicit scope limitations
+before the final report. These are not model reasoning or runtime observations.
+
+Read `final_report` on successful available-profile completion and
+`terminal_report` on a failed/cancelled/lost plan when present. A partial-outcome
+report preserves discoverability after interruption; it does not prove process
+termination or cleanup. Read operation/tool states and remote durability before
+proposing subsequent work. Keep an uncertain plan's exact UUID and request body
+after browser reload; do not replace it merely because its acknowledgement was
+lost.

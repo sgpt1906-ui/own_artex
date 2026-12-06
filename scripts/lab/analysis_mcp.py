@@ -48,6 +48,8 @@ TOOLS=[
  tool('analysis_plan_create','Reserve a resumable static or harmless fixture plan. No submitted-file dynamic escalation. Plan engine must be explicitly enabled.',
       {'plan_id':STRING,'profile':{'type':'string','enum':['static','android-fixture']},'sample_id':{'type':['string','null']}},['plan_id','profile','sample_id']),
  tool('analysis_plan_status','Read persisted plan progress; waiting/blocked is not success.',{'plan_id':STRING},['plan_id']),
+ tool('analysis_plan_wait','Wait up to 20 seconds for an existing plan, including its supplemental parsers and scoped report. Does not create work, replay actions or imply full malware analysis.',
+      {'plan_id':STRING,'seconds':{'type':'integer','minimum':1,'maximum':20}},['plan_id','seconds']),
  tool('analysis_plan_list','Read a bounded page of private plans.',{'after':{'type':'integer','minimum':0}},['after']),
  tool('analysis_plan_cancel','Cancel a plan at its expected revision. In-flight guest cleanup is not implied.',{'plan_id':STRING,'revision':{'type':'integer','minimum':0}},['plan_id','revision']),
  tool('analysis_extension_list','List private versioned declarative recipes and untrusted skill text.',{'after':STRING},['after']),
@@ -131,6 +133,16 @@ class AnalysisClient:
                 value=self.call('lab_operation',{'session_id':sid,'operation_id':operation}) if operation else self.call('lab_status',{'session_id':sid})
                 terminal=value.get('state') in ('succeeded','finished','failed','cancelled','lost','ambiguous')
                 if terminal or time.monotonic()>=deadline: return {'reached_terminal':terminal,'observation':value}
+                time.sleep(min(.5,max(0,deadline-time.monotonic())))
+        if name=='analysis_plan_wait':
+            plan_id=opaque(data['plan_id']);seconds=data['seconds']
+            if type(seconds) is not int or not 1<=seconds<=20:raise ValueError('invalid plan wait window')
+            deadline=time.monotonic()+seconds
+            while True:
+                value=self.call('analysis_plan_status',{'plan_id':plan_id})
+                terminal=value.get('state') in ('finished','failed','cancelled','lost','blocked')
+                if terminal or time.monotonic()>=deadline:
+                    return {'reached_terminal':terminal,'observation':value,'full_analysis_complete':False}
                 time.sleep(min(.5,max(0,deadline-time.monotonic())))
         if name.startswith('analysis_plan_'):
             path='/v1/plans/'+{'analysis_plan_create':'create','analysis_plan_status':'status','analysis_plan_list':'list','analysis_plan_cancel':'cancel'}[name]

@@ -1,7 +1,13 @@
-# BUILD ONLY / UNVERIFIED: ordinary-user offline Windows guest agent.
-# Start only inside a reviewed disposable Windows VM. No WinRM/network listener,
-# admin elevation, host credentials, arbitrary shell or caller-selected paths.
-param([Parameter(Mandatory=$true)][string]$ConfigPath)
+# BUILD ONLY / UNVERIFIED: ordinary-user fixed-action Windows agent.
+# Default: offline VM COM1. Explicit Stdio + DisposableHost: direct disposable
+# Windows host, NOT isolation or tamper-resistant evidence. No network listener,
+# admin elevation, arbitrary shell or caller-selected executable paths.
+param(
+ [Parameter(Mandatory=$true)][string]$ConfigPath,
+ [ValidateSet('Serial','Stdio')][string]$Transport = 'Serial',
+ [ValidateSet('OfflineGuest','DisposableHost')][string]$RuntimeContext = 'OfflineGuest'
+)
+if (($Transport -eq 'Stdio') -ne ($RuntimeContext -eq 'DisposableHost')) {throw 'Explicit matching transport and execution context required; no fallback'}
 $ErrorActionPreference = 'Stop'
 Set-StrictMode -Version Latest
 Add-Type -AssemblyName System.Windows.Forms
@@ -15,6 +21,22 @@ public static class ArtexDesktop {
  [DllImport("user32.dll")] public static extern bool SetForegroundWindow(IntPtr hWnd);
  [DllImport("user32.dll")] public static extern bool SetCursorPos(int x,int y);
  [DllImport("user32.dll")] public static extern void mouse_event(uint flags,uint dx,uint dy,uint data,UIntPtr extra);
+}
+public static class ArtexBoundedLog {
+ public static System.Threading.Tasks.Task Drain(System.IO.Stream input, string path, int maximum) {
+  return System.Threading.Tasks.Task.Factory.StartNew(delegate {
+   try {
+    using (var file = new System.IO.FileStream(path, System.IO.FileMode.CreateNew, System.IO.FileAccess.Write, System.IO.FileShare.Read)) {
+     byte[] buffer = new byte[8192]; int total = 0; int count;
+     while ((count = input.Read(buffer, 0, buffer.Length)) > 0) {
+      int keep = Math.Min(count, maximum - total);
+      if (keep > 0) { file.Write(buffer, 0, keep); file.Flush(); total += keep; }
+     }
+    }
+   } catch (System.IO.IOException) { }
+     catch (System.ObjectDisposedException) { }
+  }, System.Threading.Tasks.TaskCreationOptions.LongRunning);
+ }
 }
 '@
 $config = Get-Content -LiteralPath $ConfigPath -Raw | ConvertFrom-Json
@@ -88,7 +110,7 @@ function Guest-Method([string]$method,$p) {
  switch ($method) {
   'guest.hello' {
    Assert-Keys $p @()
-   return @{protocol=1;platform='windows';agent_sha256=$config.agent_sha256;ordinary_user=$true;network_listener=$false;sample_execution_available=$true;containment_verified=$false}
+   return @{protocol=1;platform='windows';agent_sha256=$config.agent_sha256;ordinary_user=$true;network_listener=$false;sample_execution_available=$true;containment_verified=$false;execution_context=$RuntimeContext}
   }
   'guest.status' {
    Assert-Keys $p @()
@@ -142,11 +164,52 @@ function Guest-Method([string]$method,$p) {
    if ((Get-FileHash -LiteralPath $entry.path -Algorithm SHA256).Hash.ToLowerInvariant() -cne $entry.sha256) { throw 'Sample changed before launch' }
    $start = New-Object Diagnostics.ProcessStartInfo
    $start.FileName=$entry.path;$start.WorkingDirectory=(Split-Path -Parent $entry.path)
-   $start.UseShellExecute=$false;$start.Arguments=''
-   $process = [Diagnostics.Process]::Start($start)
+   if ($script:processes.Count -ge 8) {throw 'Session launched-process capacity'}
    $processId = [Guid]::NewGuid().ToString()
-   $script:processes[$processId] = @{pid=$process.Id;started=$process.StartTime.ToUniversalTime().Ticks;sample_id=$identity}
+   $stdoutPath=Join-Path $root ('stdout-'+$processId+'.log')
+   $stderrPath=Join-Path $root ('stderr-'+$processId+'.log')
+   $start.UseShellExecute=$false;$start.Arguments=''
+   $start.RedirectStandardOutput=$true;$start.RedirectStandardError=$true
+   # Never inherit CI, provider, storage or control credentials through the
+   # sample's environment. This does not hide other same-account files or
+   # establish host containment; DisposableHost remains explicitly unisolated.
+   $start.EnvironmentVariables.Clear()
+   foreach ($name in @('SystemRoot','WINDIR','TEMP','TMP','USERPROFILE','LOCALAPPDATA','APPDATA','PATH','OS','COMSPEC','PROCESSOR_ARCHITECTURE')) {
+    $value=[Environment]::GetEnvironmentVariable($name)
+    if ($null -ne $value) {$start.EnvironmentVariables[$name]=$value}
+   }
+   $process = [Diagnostics.Process]::Start($start)
+   $stdoutTask=[ArtexBoundedLog]::Drain($process.StandardOutput.BaseStream,$stdoutPath,8388608)
+   $stderrTask=[ArtexBoundedLog]::Drain($process.StandardError.BaseStream,$stderrPath,8388608)
+   $script:processes[$processId] = @{pid=$process.Id;started=$process.StartTime.ToUniversalTime().Ticks;sample_id=$identity;stdout=$stdoutPath;stderr=$stderrPath;stdout_task=$stdoutTask;stderr_task=$stderrTask;process_handle=$process}
    return @{process_id=$processId;pid=$process.Id;ordinary_user=$true;started=$true}
+  }
+  'guest.logs' {
+   Assert-Keys $p @('process_id')
+   $identity=Assert-Id $p.process_id
+   if (-not $script:processes.ContainsKey($identity)) {throw 'Known launched process required'}
+   $entry=$script:processes[$identity]
+   $memory=New-Object IO.MemoryStream
+   try {
+    foreach ($name in @('stdout','stderr')) {
+     $header=[Text.Encoding]::UTF8.GetBytes(("`n--- "+$name+" (maximum 8 MiB, may be truncated) ---`n"))
+     $memory.Write($header,0,$header.Length)
+     $path=$entry[$name]
+     if (Test-Path -LiteralPath $path) {
+      if ((Get-Item -LiteralPath $path -Force).Attributes -band [IO.FileAttributes]::ReparsePoint) {throw 'Non-reparse process log required'}
+      $stream=New-Object IO.FileStream($path,[IO.FileMode]::Open,[IO.FileAccess]::Read,[IO.FileShare]::ReadWrite)
+      try {
+       $buffer=New-Object byte[] 65536;$remaining=8388608
+       while ($remaining -gt 0) {
+        $count=$stream.Read($buffer,0,[Math]::Min($buffer.Length,$remaining))
+        if ($count -eq 0) {break}
+        $memory.Write($buffer,0,$count);$remaining-=$count
+       }
+      } finally {$stream.Dispose()}
+     }
+    }
+    return (Publish-File ($memory.ToArray()) 'log')
+   } finally {$memory.Dispose()}
   }
   'guest.processes' {
    Assert-Keys $p @()
@@ -266,7 +329,16 @@ function Guest-Method([string]$method,$p) {
    try {
     if ($stream.Length -gt $script:maxEvidence) {throw 'Guest file grew beyond capacity'}
     $memory=New-Object IO.MemoryStream
-    try {$stream.CopyTo($memory);return (Publish-File ($memory.ToArray()) 'file')} finally {$memory.Dispose()}
+    try {
+     $buffer=New-Object byte[] 65536;$remaining=$script:maxEvidence
+     while ($remaining -gt 0) {
+      $count=$stream.Read($buffer,0,[Math]::Min($buffer.Length,$remaining))
+      if ($count -eq 0) {break}
+      $memory.Write($buffer,0,$count);$remaining-=$count
+     }
+     if ($stream.ReadByte() -ne -1) {throw 'Guest file grew beyond capture capacity'}
+     return (Publish-File ($memory.ToArray()) 'file')
+    } finally {$memory.Dispose()}
    } finally {$stream.Dispose()}
   }
   'guest.file.read' {
@@ -291,19 +363,29 @@ function Guest-Method([string]$method,$p) {
  }
 }
 
-$port=New-Object IO.Ports.SerialPort('COM1',115200,[IO.Ports.Parity]::None,8,[IO.Ports.StopBits]::One)
-$port.Encoding=New-Object Text.UTF8Encoding($false)
-$port.NewLine="`n";$port.ReadTimeout=1000;$port.WriteTimeout=10000
-$port.Open()
+$port=$null
+if ($Transport -eq 'Serial') {
+ $port=New-Object IO.Ports.SerialPort('COM1',115200,[IO.Ports.Parity]::None,8,[IO.Ports.StopBits]::One)
+ $port.Encoding=New-Object Text.UTF8Encoding($false)
+ $port.NewLine="`n";$port.ReadTimeout=1000;$port.WriteTimeout=10000
+ $port.Open()
+} else {
+ [Console]::InputEncoding=New-Object Text.UTF8Encoding($false)
+ [Console]::OutputEncoding=New-Object Text.UTF8Encoding($false)
+}
 try {
  while (-not $script:quit) {
   $builder=New-Object Text.StringBuilder
   while ($true) {
-   try {$character=$port.ReadChar()} catch [TimeoutException] {continue}
+   try {
+    if ($Transport -eq 'Serial') {$character=$port.ReadChar()} else {$character=[Console]::In.Read()}
+   } catch [TimeoutException] {continue}
+   if ($character -lt 0) {$script:quit=$true;break}
    if ($character -eq 10) {break}
    if ($builder.Length -ge 1048576) {throw 'Guest frame capacity exceeded'}
    [void]$builder.Append([char]$character)
   }
+  if ($script:quit) {break}
   $identity=$null
   try {
    $request=$builder.ToString() | ConvertFrom-Json
@@ -328,6 +410,16 @@ try {
   }
   $raw=ConvertTo-Json -InputObject $response -Depth 24 -Compress
   if ([Text.Encoding]::UTF8.GetByteCount($raw) -gt 1048576) {throw 'Guest response capacity'}
-  $port.WriteLine($raw)
+  if ($Transport -eq 'Serial') {$port.WriteLine($raw)} else {[Console]::Out.WriteLine($raw);[Console]::Out.Flush()}
  }
-} finally {$port.Close();$port.Dispose()}
+} finally {
+ if ($null -ne $port) {$port.Close();$port.Dispose()}
+ foreach ($entry in @($script:processes.Values)) {
+  try {
+   $process=Get-Process -Id $entry.pid -ErrorAction Stop
+   if ($process.StartTime.ToUniversalTime().Ticks -eq $entry.started) {$process.Kill()}
+  } catch { }
+  try {$entry.process_handle.Dispose()} catch { }
+ }
+ # Descendants and other same-account processes are not cleanup-attested.
+}

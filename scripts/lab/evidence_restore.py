@@ -30,6 +30,15 @@ def validate_core(db,max_objects):
     if db.execute("SELECT 1 FROM sqlite_master WHERE type IN ('trigger','view') LIMIT 1").fetchone():
         raise ValueError('unsupported restored executable schema')
     tables={row[0] for row in db.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+    if 'plan_static_assessment' in tables:
+        if 'analysis_plans' not in tables or db.execute('SELECT count(*) FROM plan_static_assessment').fetchone()[0]>max_objects:
+            raise ValueError('restored assessment policy capacity or parent unavailable')
+        from static_assessment import POLICY
+        for plan_id,policy,created in db.execute('SELECT plan,policy,created FROM plan_static_assessment'):
+            opaque(plan_id)
+            parent=db.execute('SELECT profile FROM analysis_plans WHERE id=?',(plan_id,)).fetchone()
+            if parent!=('static',) or policy!=POLICY or type(created) is not int or created<0:
+                raise ValueError('restored assessment policy unavailable')
     if 'session_requests' in tables:
         if db.execute('SELECT count(*) FROM session_requests').fetchone()[0]>max_objects:
             raise ValueError('restored reservation object capacity')
@@ -49,7 +58,7 @@ def validate_core(db,max_objects):
     for sid,task,sample,profile,state,created,updated,revision in db.execute('SELECT * FROM sessions'):
         opaque(sid);opaque(task)
         if sample is not None:opaque(sample)
-        if profile not in ('static','android-fixture','windows-fixture') or state not in STATES:
+        if profile not in ('static','android-fixture','windows-fixture','android-offline') or state not in STATES:
             raise ValueError('invalid restored session state')
         if any(type(value) is not int or value<0 for value in (created,updated,revision)):
             raise ValueError('invalid restored session counters')

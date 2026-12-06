@@ -9,7 +9,7 @@ import vm from "node:vm";
 const base = new URL("../src/app/(main)/analysis/", import.meta.url);
 const sources = Object.fromEntries(
   await Promise.all(
-    ["browser-recovery-key", "session-reservation", "agent-launch-journal"].map(async (name) => [
+    ["browser-recovery-key", "session-reservation", "agent-launch-journal", "plan-reservation"].map(async (name) => [
       name,
       await readFile(new URL(`${name}.ts`, base), "utf8"),
     ]),
@@ -162,4 +162,41 @@ test("launch journal stores references, not objective/sample/token material", ()
     "saved_at",
     "version",
   ]);
+});
+
+
+test("plan reservation survives reload without changing its exact target", () => {
+  const tab = browser();
+  const sample = uuid();
+  const api = tab.load("plan-reservation");
+  const first = api.reservePlan("static", sample);
+  const reload = tab.load("plan-reservation");
+  assert.deepEqual(plain(reload.pendingPlan()), plain(first));
+  assert.equal(reload.reservePlan("static", sample).plan_id, first.plan_id);
+  assert.throws(() => reload.reservePlan("static", uuid()));
+  assert.throws(() => reload.reservePlan("android-fixture", null));
+  reload.acknowledgePlan(uuid());
+  assert.ok(reload.pendingPlan());
+  reload.acknowledgePlan(first.plan_id);
+  assert.equal(reload.pendingPlan(), null);
+});
+
+test("plan recovery is account scoped and refuses corrupt local references", () => {
+  const tab = browser();
+  const api = tab.load("plan-reservation");
+  const first = api.reservePlan("android-fixture", null);
+  tab.setUser("different-owner");
+  assert.equal(api.pendingPlan(), null);
+  tab.setUser("owner");
+  assert.equal(api.pendingPlan().plan_id, first.plan_id);
+  const key = [...tab.records.keys()][0];
+  tab.records.set(key, JSON.stringify({ ...first, extra: "not-allowed" }));
+  assert.throws(() => api.reservePlan("android-fixture", null));
+  assert.ok(tab.records.get(key).includes("not-allowed"));
+});
+
+test("plan reservation cannot silently proceed with blocked storage", () => {
+  const tab = browser();
+  tab.blockStorage();
+  assert.throws(() => tab.load("plan-reservation").reservePlan("static", uuid()));
 });

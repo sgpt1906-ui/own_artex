@@ -5,15 +5,20 @@ import { useEffect, useRef, useState } from "react";
 import { analysisUuid } from "@/lib/analysis-crypto";
 import { apiFetch } from "@/lib/api-fetch";
 
+import { acknowledgePlan, pendingPlan, reservePlan } from "./plan-reservation";
+
 type Plan = {
   plan_id: string;
   profile: string;
+  sample_id: string | null;
   state: string;
   session_id: string;
+  static_assessment_policy?: string | null;
   revision: number;
   reason: string | null;
   supplemental_static_phase?: { policy: string; selected_tools: string[] | null; source_blob: string | null } | null;
   final_report?: { report_id: string; blob_id: string } | null;
+  terminal_report?: { report_id: string; blob_id: string } | null;
 };
 type Extension = { name: string; revision: number; kind: "recipe" | "skill"; sha256: string };
 type Sample = { sample_id: string; length: number; sha256: string };
@@ -51,7 +56,6 @@ export function AnalysisWorkbench({ profile, sampleId, sessionId, onSelectSessio
   const [preview, setPreview] = useState("");
   const [cursor, setCursor] = useState<string | number>(0);
   const [more, setMore] = useState(false);
-  const pendingPlan = useRef<{ id: string; profile: string; sample: string | null } | null>(null);
   const pendingInvocations = useRef(new Map<string, string>());
 
   useEffect(() => {
@@ -99,15 +103,38 @@ export function AnalysisWorkbench({ profile, sampleId, sessionId, onSelectSessio
 
   async function createPlan() {
     const sample = profile === "static" ? sampleId : null;
-    let pending = pendingPlan.current;
-    if (!pending || pending.profile !== profile || pending.sample !== sample) {
-      pending = { id: analysisUuid(), profile, sample };
-      pendingPlan.current = pending;
-    }
-    const value = await call<Plan>("plans/create", { plan_id: pending.id, profile, sample_id: sample });
+    const pending = reservePlan(profile, sample);
+    const value = await call<Plan>("plans/create", pending);
+    if (
+      value.plan_id !== pending.plan_id ||
+      value.profile !== pending.profile ||
+      value.sample_id !== pending.sample_id ||
+      typeof value.session_id !== "string" ||
+      !/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/.test(value.session_id)
+    )
+      throw new Error("Plan acknowledgement identity mismatch; recovery reference retained.");
     setPlans((old) => [value, ...old.filter((p) => p.plan_id !== value.plan_id)]);
     onSelectSession(value.session_id);
-    pendingPlan.current = null;
+    acknowledgePlan(pending.plan_id);
+  }
+
+  async function recoverPlan() {
+    const pending = pendingPlan();
+    if (!pending) throw new Error("No same-tab pending plan reference. Use the persisted plan catalog for older work.");
+    // Creation is idempotent under this exact immutable request. Do not mint a
+    // replacement ID when the original acknowledgement was lost.
+    const value = await call<Plan>("plans/create", pending);
+    if (
+      value.plan_id !== pending.plan_id ||
+      value.profile !== pending.profile ||
+      value.sample_id !== pending.sample_id ||
+      typeof value.session_id !== "string" ||
+      !/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/.test(value.session_id)
+    )
+      throw new Error("Recovered plan identity mismatch; reference retained.");
+    setPlans((old) => [value, ...old.filter((p) => p.plan_id !== value.plan_id)]);
+    onSelectSession(value.session_id);
+    acknowledgePlan(pending.plan_id);
   }
 
   async function saveExtension() {
@@ -190,6 +217,14 @@ export function AnalysisWorkbench({ profile, sampleId, sessionId, onSelectSessio
           >
             Reserve {profile} plan
           </button>
+          <button
+            type="button"
+            disabled={busy}
+            className="rounded border px-3 py-2 text-sm disabled:opacity-40"
+            onClick={() => void perform(recoverPlan)}
+          >
+            Recover pending plan
+          </button>
           <p className="text-muted-foreground text-xs">
             A disabled coordinator leaves the plan queued. Android also needs a separately enabled private allocator.
             Neither waiting nor reservation means a worker is ready. An uncertain create response preserves the same
@@ -210,6 +245,15 @@ export function AnalysisWorkbench({ profile, sampleId, sessionId, onSelectSessio
                   Supplemental policy: {plan.supplemental_static_phase.policy} · tools:{" "}
                   {plan.supplemental_static_phase.selected_tools?.join(", ") ?? "selection pending base report"}. Tool
                   failures remain report limitations.
+                </p>
+              )}
+              {plan.static_assessment_policy && (
+                <p className="text-muted-foreground">Static assessment policy: {plan.static_assessment_policy}</p>
+              )}
+              {plan.terminal_report && (
+                <p className="break-all font-mono">
+                  Partial-outcome report: {plan.terminal_report.report_id} · blob {plan.terminal_report.blob_id}.
+                  This records interruption or failure, not successful execution or cleanup.
                 </p>
               )}
               {plan.final_report && (

@@ -400,7 +400,14 @@ jobs:
           TS_PREFETCH_CERTIFICATE: ${{ inputs.prefetch_funnel_certificate }}
         run: |
           set -euo pipefail
-          ts_url="$(bash scripts/tailscale-up.sh)"
+          # Even a rejected startup gets bounded identity-free diagnostics.
+          if ! ts_url="$(bash scripts/tailscale-up.sh)"; then
+            python3 scripts/session_access_diagnostics.py \
+              --compose-file "$ARTEX_COMPOSE_FILE" --mode "$TS_EXPOSE_MODE" --github-notice || true
+            exit 1
+          fi
+          python3 scripts/session_access_diagnostics.py \
+            --compose-file "$ARTEX_COMPOSE_FILE" --mode "$TS_EXPOSE_MODE" --github-notice
           if [ "${{ inputs.show_url_in_summary }}" != "true" ]; then
             echo "::add-mask::$ts_url"
           fi
@@ -412,7 +419,10 @@ jobs:
             --file /tmp/artex-current-url.txt
 
           {
-            echo "### ARTEX Live Session Started"
+            echo "### ARTEX started internally — device access needs verification"
+            echo "- A successful startup is not proof that your browser can reach the Tailscale listener."
+            echo "- If Tailscale ping works but the UI times out, inspect the access diagnostics check annotation; do not repeatedly change DNS or bypass TLS validation."
+            echo "- Explicit serve-http avoids certificate issuance but still requires authorized tailnet TCP access. It is not browser HTTPS and is never selected automatically."
             echo "- Mode: \`${{ inputs.tailscale_mode }}\`"
             echo "- Max session duration: \`${{ inputs.session_minutes }}m\`"
             echo "- Checkpoint interval: \`${{ inputs.checkpoint_interval_minutes }}m\`"

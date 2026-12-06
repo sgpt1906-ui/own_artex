@@ -24,10 +24,14 @@ def process_one(root,cancel=None):
     root=Path(root)
     evidence=EvidenceStore(root/'evidence')
     samples=Store(root/'samples')
-    sessions=[row for row in evidence.list_sessions() if row['profile']=='static' and row['state']=='requested']
-    if not sessions:
+    # Do not filter the newest UI page: older queued work otherwise starves
+    # permanently once more than 100 newer sessions exist. Claim the oldest
+    # eligible row directly; revision CAS below still arbitrates consumers.
+    with evidence.lock:
+        row=evidence.db.execute("SELECT id FROM sessions WHERE profile='static' AND state='requested' ORDER BY created,id LIMIT 1").fetchone()
+    if not row:
         evidence.db.close(); return False
-    session=sessions[-1]; sid=session['session_id']
+    sid=row[0];session=evidence.session(sid)
     # Revision compare-and-swap prevents two consumers claiming the same row.
     try: session=evidence.transition(sid,'starting',session['revision'])
     except ValueError:

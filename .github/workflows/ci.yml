@@ -128,7 +128,7 @@ jobs:
           ARTEX_PG_DSN: postgres://artex:testpass@localhost:5432/artextest_race?sslmode=disable
 
         run: >-
-          go test -race -p 1 ./agent ./archivestore ./cmd/artex ./config ./db ./evidence ./guard
+          python3 scripts/go-ci-results.py test -json -race -p 1 ./agent ./archivestore ./cmd/artex ./config ./db ./evidence ./guard
           ./intercept ./llmpool ./llmrec ./mcphttp ./notify ./server ./sidequestion
           ./traffic ./traffic/rewrite
 
