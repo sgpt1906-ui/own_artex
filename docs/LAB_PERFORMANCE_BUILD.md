@@ -86,3 +86,10 @@ agent prompt; the UI obtains its fixed allowlisted identity from capabilities.
   This branch-advance repair is under verification, not yet a hosted pass.
 - Production restored-session startup and independent peer/browser access are
   the next checks; the disposable harness is not proof of phone access.
+
+### Branch-advance verification in progress
+
+Run `47697699889` started at source `cf87eb6`. This documentation-only commit
+intentionally advances the allocation branch before the child workers start.
+The check must still execute the exact parent source, recover both child run IDs,
+and finish both profiles; a merely accepted dispatch is not a pass.
