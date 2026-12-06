@@ -97,5 +97,8 @@ print('PASS: actual ARTEX executor private MCP import, static session and eviden
 if __name__=='__main__':
     try: main()
     except Exception as exc:
+        if PHASE=='live-owned-evidence-model-tools-report':
+            import live_llm_fixture
+            PHASE+=':'+live_llm_fixture.PHASE
         print('::error title=Analysis runtime fixture::Fixed phase '+PHASE+' failed ('+type(exc).__name__+'); private details withheld')
         raise SystemExit(1) from None

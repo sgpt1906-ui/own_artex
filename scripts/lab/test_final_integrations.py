@@ -85,6 +85,16 @@ class FinalIntegration(unittest.TestCase):
         result=self.controller.capabilities()['readiness']
         self.assertFalse(result['full_project_ready']);self.assertFalse(result['submitted_file_execution_available'])
         self.assertTrue(all(item['state']=='disabled_unverified' for item in result['paths'] if item['id'] in ('android-submitted','windows-submitted')))
+    def test_export_recipient_rejects_links_permissions_and_unbounded_input(self):
+        from analysis_export import recipient
+        target=self.root/'recipient';target.write_text('age1'+'a'*50);target.chmod(0o600)
+        self.assertTrue(recipient(target).startswith('age1'))
+        link=self.root/'recipient-link';link.symlink_to(target)
+        with self.assertRaises(ValueError):recipient(link)
+        target.chmod(0o644)
+        with self.assertRaises(ValueError):recipient(target)
+        target.chmod(0o600);target.write_text('age1'+'a'*300)
+        with self.assertRaises(ValueError):recipient(target)
     def test_export_selection_atomicity_without_claiming_crypto_proof(self):
         sid=self.reserve()['session_id'];other=self.reserve()['session_id']
         for session,raw in ((sid,b'SELECTED PRIVATE FIXTURE'),(other,b'OTHER SESSION MUST NOT EXPORT')):

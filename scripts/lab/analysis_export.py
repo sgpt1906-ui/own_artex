@@ -34,11 +34,20 @@ def private_state(path):
 
 
 def recipient(path):
-    path=Path(path);info=path.lstat()
-    if path.is_symlink() or not path.is_file() or info.st_uid!=os.getuid() or info.st_mode&0o077 or info.st_nlink!=1:
-        raise ValueError('private recipient configuration required')
-    value=path.read_text().strip()
-    if not value.startswith('age1') or len(value)>256 or any(character.isspace() for character in value):
+    import stat
+    path=Path(path)
+    if not path.is_absolute() or any(item.is_symlink() for item in (path,*path.parents)):
+        raise ValueError('fixed absolute recipient configuration required')
+    private_state(path.parent)
+    descriptor=os.open(path,os.O_RDONLY|os.O_NOFOLLOW|os.O_NONBLOCK)
+    with os.fdopen(descriptor,'rb') as source:
+        info=os.fstat(source.fileno())
+        if not stat.S_ISREG(info.st_mode) or info.st_uid!=os.getuid() or info.st_mode&0o077 or info.st_nlink!=1:
+            raise ValueError('private recipient configuration required')
+        raw=source.read(257)
+    if len(raw)>256:raise ValueError('single bounded public age recipient required')
+    value=raw.decode('ascii').strip()
+    if not value.startswith('age1') or any(character.isspace() for character in value):
         raise ValueError('single public age recipient required')
     return value
 

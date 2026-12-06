@@ -13,7 +13,11 @@ import uuid
 from runtime_registration_test import command
 
 
+PHASE="admission"
+
 def exercise(bootstrap,auth,app,controller):
+    global PHASE
+    PHASE="provider-profile"
     key=os.environ.pop('NUMES_API_KEY','').strip()
     if not key:raise ValueError('configured provider key required for explicit live fixture')
     profile=json.loads((Path(__file__).parents[2]/'config/numes-optimized-profile.json').read_text())
@@ -30,8 +34,10 @@ blob=store.put_blob(sid,'log',io.BytesIO(raw),len(raw),hashlib.sha256(raw).hexdi
 print(json.dumps({'session_id':sid,'blob_id':blob['blob_id']}))
 store.db.close()
 '''
+    PHASE='seed-owned-evidence'
     seeded=json.loads(command('docker','exec','-i',controller,'python3','-B','-',input=seed.encode()).stdout)
     sid=seeded['session_id'];blob=seeded['blob_id'];finding=str(uuid.uuid4());report=str(uuid.uuid4())
+    PHASE='conversation-create'
     _,conversation=bootstrap.request('POST','/api/conversations',{'agent_key':'binary_mobile','title':'Owned evidence integration fixture','llm_profile_id':pid,'target_gate':False},token=auth)
     cid=conversation['id']
     prompt=(f'Complete one owned synthetic-evidence integration exercise, not malware analysis. Existing session UUID {sid}; known log blob UUID {blob}. '
@@ -41,14 +47,25 @@ store.db.close()
             f'Call analysis_report for session {sid} with report_id {report}. Finish with the limitations: no EXE/APK execution, no containment proof, no remote durability proof. '
             'Use only the dedicated private analysis tools. Preserve the supplied immutable IDs on any tool retry.')
     # Non-idempotent ingress happens once. No network-error or timeout replay.
+    PHASE='turn-submit-once'
     code,_=bootstrap.request('POST',f'/api/conversations/{cid}/messages',{'message':prompt},token=auth,timeout=30)
     if code!=202:raise ValueError('live fixture turn not accepted')
+    PHASE='wait-turn-completion'
     deadline=time.monotonic()+210;finished=False
     while time.monotonic()<deadline:
         _,messages=bootstrap.request('GET',f'/api/conversations/{cid}/messages?since=0',token=auth,timeout=15)
         if messages.get('running') is False:finished=True;break
         time.sleep(2)
     if not finished:raise ValueError('live fixture deadline; no resend attempted')
+    transcript=json.dumps(messages).lower()
+    print('::notice title=Owned model turn diagnosis::'+json.dumps({
+        'provider_auth_error':any(marker in transcript for marker in ('unauthorized','invalid api key','http 401','status 401')),
+        'provider_rate_limit':any(marker in transcript for marker in ('rate limit','too many requests','http 429','status 429')),
+        'provider_model_error':any(marker in transcript for marker in ('model not found','model_not_found','no endpoints')),
+        'provider_transport_error':any(marker in transcript for marker in ('connection refused','context deadline','tls handshake timeout','unexpected eof')),
+        'mentions_finding_tool':'analysis_finding_put' in transcript,'mentions_report_tool':'analysis_report' in transcript,
+        'has_activities':bool(messages.get('items'))},sort_keys=True))
+    PHASE='verify-persisted-model-artifacts'
     verify=f'''import json,hashlib
 from evidence_store import EvidenceStore
 store=EvidenceStore('/state/evidence')
@@ -64,5 +81,12 @@ assert report['scope']['full_analysis_complete'] is False
 store.db.close()
 print('PASS: real configured model persisted same-session evidence-linked finding and immutable report through private tools; generated text only, not sample execution or autonomous allocation')
 '''
-    result=command('docker','exec','-i',controller,'python3','-B','-',input=verify.encode())
+    try:result=command('docker','exec','-i',controller,'python3','-B','-',input=verify.encode())
+    except Exception as exc:
+        stderr=getattr(exc,'stderr',b'').decode(errors='ignore')
+        print('::notice title=Owned model artifact diagnosis::'+json.dumps({
+            'finding_absent':'model did not persist the requested finding' in stderr,
+            'report_absent':'model did not persist the requested report' in stderr,
+            'assertion_failed':'AssertionError' in stderr},sort_keys=True))
+        raise
     print(result.stdout.decode().strip())
