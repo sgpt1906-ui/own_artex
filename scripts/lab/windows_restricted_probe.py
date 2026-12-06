@@ -42,7 +42,7 @@ def main():
     # give PowerShell valid standard handles; otherwise native invocation can
     # fail with StandardOutputEncoding/redirect mismatches before csc starts.
     result=subprocess.run([str(powershell),'-NoProfile','-NonInteractive','-File',str(fixture)],
-                          capture_output=True,text=True,timeout=90)
+                          stdin=subprocess.DEVNULL,capture_output=True,text=True,timeout=90)
     if len(result.stdout)+len(result.stderr)>65536:raise ValueError('bounded owned fixture diagnostics required')
     for line in result.stdout.splitlines():
         if line.startswith('::error title=Owned Windows desktop runtime::'):print(line,flush=True)
@@ -68,5 +68,7 @@ def main():
 if __name__=='__main__':
     try:raise SystemExit(main())
     except Exception as exc:
-        print('::error title=Windows fixed runtime probe::phase='+PHASE+' type='+type(exc).__name__+'; no submitted execution or fallback',flush=True)
+        code=getattr(exc,'winerror',None)
+        if type(code) is not int:code=0
+        print('::error title=Windows fixed runtime probe::phase='+PHASE+' type='+type(exc).__name__+' winerror='+str(code)+'; no submitted execution or fallback',flush=True)
         raise SystemExit(1) from None
