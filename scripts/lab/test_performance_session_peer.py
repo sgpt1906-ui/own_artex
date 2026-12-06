@@ -35,7 +35,7 @@ class PeerContracts(unittest.TestCase):
             self.assertEqual(json.loads(kwargs['input'])['address'],'100.64.1.2')
             return SimpleNamespace(stdout=b'OWNED READ ONLY BROWSER TEST')
         output=io.StringIO()
-        with patch.dict(os.environ,env,clear=True),patch.object(peer.GitHub,'_request',return_value=(200,parent)) as get,patch.object(peer,'command',side_effect=command),patch('socket.gethostbyname',return_value='100.64.1.2') as resolve,patch('urllib.request.build_opener',return_value=SimpleNamespace(open=open_request)),contextlib.redirect_stdout(output):
+        with patch.dict(os.environ,env,clear=True),patch.object(peer.GitHub,'_request',return_value=(200,parent)) as get,patch.object(peer,'command',side_effect=command),patch('socket.gethostbyname',return_value='100.64.1.2') as resolve,patch('socket.create_connection') as connect,patch('urllib.request.build_opener',return_value=SimpleNamespace(open=open_request)),contextlib.redirect_stdout(output):
             peer.main()
             self.assertNotIn('ARTEX_ADMIN_PASSWORD',os.environ);self.assertNotIn('ARTEX_PARENT_READ_TOKEN',os.environ)
         resolve.assert_called_once_with('artex-p123-http.owned.ts.net')

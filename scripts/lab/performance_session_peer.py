@@ -12,6 +12,7 @@ import re
 import socket
 import time
 import urllib.request
+import urllib.error
 from broker import GitHub,NoRedirect
 from runtime_registration_test import command,APP_IMAGE
 
@@ -34,7 +35,8 @@ def main():
     if not re.fullmatch(r'[a-zA-Z0-9.-]+',dns) or '.' not in dns:raise ValueError('private DNS context required')
     hostname='artex-p'+parent_id+'-http.'+dns.split('.',1)[1]
     client=urllib.request.build_opener(urllib.request.ProxyHandler({}),NoRedirect())
-    PHASE='private-session-readiness';deadline=time.monotonic()+900;origin=None;jwt=None
+    PHASE='private-session-readiness';deadline=time.monotonic()+180;origin=None;jwt=None
+    diagnosis={'private_address_resolved':False,'tcp80_connected':False,'http_status':None,'last_failure':None}
     def request(path,body=None,auth=None):
         headers={'Content-Type':'application/json','Host':hostname}
         if auth:headers['Authorization']='Bearer '+auth
@@ -47,10 +49,18 @@ def main():
         try:
             address=ipaddress.ip_address(socket.gethostbyname(hostname))
             if address.version!=4 or address not in ipaddress.ip_network('100.64.0.0/10'):raise ValueError('private session address required')
+            diagnosis['private_address_resolved']=True
             origin='http://'+str(address)
+            with socket.create_connection((str(address),80),timeout=5):diagnosis['tcp80_connected']=True
             jwt=request('/api/auth/login',{'username':'ARTEX','password':password})['token'];break
-        except Exception:time.sleep(5)
+        except urllib.error.HTTPError as exc:
+            diagnosis['http_status']=exc.code;diagnosis['last_failure']='http'
+            if exc.code in (401,403):break
+            time.sleep(5)
+        except Exception as exc:
+            diagnosis['last_failure']=type(exc).__name__;time.sleep(5)
     del password
+    print('::notice title=Live peer ingress diagnosis::'+json.dumps(diagnosis,sort_keys=True))
     if not jwt:raise ValueError('private session login unavailable')
     print('::notice title=Live peer authentication::'+json.dumps({'authenticated':True,'serve_hostname_header':True}))
     PHASE='live-capability-contract'
