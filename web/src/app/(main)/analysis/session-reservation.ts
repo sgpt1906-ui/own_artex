@@ -14,24 +14,41 @@ export type Reservation = {
 export function pendingReservation(): Reservation | null {
   const raw = window.sessionStorage.getItem(recoveryKey(KEY));
   if (raw === null) return null;
-  if (raw.length > 2048) throw new Error("Local reservation reference is invalid; recover the existing session before creating new work.");
+  if (raw.length > 2048)
+    throw new Error("Local reservation reference is invalid; recover the existing session before creating new work.");
   const value = JSON.parse(raw) as Reservation;
-  if (!value || typeof value !== "object" || Object.keys(value).sort().join(",") !== "profile,request_id,sample_id,task_id" ||
-      !UUID.test(value.request_id) || !UUID.test(value.task_id) ||
-      !["static", "android-fixture"].includes(value.profile) ||
-      (value.profile === "static" ? typeof value.sample_id !== "string" || !UUID.test(value.sample_id) : value.sample_id !== null))
+  if (
+    !value ||
+    typeof value !== "object" ||
+    Object.keys(value).sort().join(",") !== "profile,request_id,sample_id,task_id" ||
+    !UUID.test(value.request_id) ||
+    !UUID.test(value.task_id) ||
+    !["static", "android-fixture"].includes(value.profile) ||
+    (value.profile === "static"
+      ? typeof value.sample_id !== "string" || !UUID.test(value.sample_id)
+      : value.sample_id !== null)
+  )
     throw new Error("Local reservation reference is invalid; do not silently replace an uncertain request.");
   return value;
 }
 
 export function reserveIdentity(body: Omit<Reservation, "request_id">): Reservation {
-  if (!UUID.test(body.task_id) || !["static", "android-fixture"].includes(body.profile) ||
-      (body.profile === "static" ? typeof body.sample_id !== "string" || !UUID.test(body.sample_id) : body.sample_id !== null))
-    throw new Error("A canonical task UUID and the profile-appropriate sample identity are required before reservation.");
+  if (
+    !UUID.test(body.task_id) ||
+    !["static", "android-fixture"].includes(body.profile) ||
+    (body.profile === "static"
+      ? typeof body.sample_id !== "string" || !UUID.test(body.sample_id)
+      : body.sample_id !== null)
+  )
+    throw new Error(
+      "A canonical task UUID and the profile-appropriate sample identity are required before reservation.",
+    );
   const previous = pendingReservation();
   if (previous) {
     if (previous.task_id !== body.task_id || previous.profile !== body.profile || previous.sample_id !== body.sample_id)
-      throw new Error("A different session reservation is pending. Reconcile its exact identity before starting new work.");
+      throw new Error(
+        "A different session reservation is pending. Reconcile its exact identity before starting new work.",
+      );
     return previous;
   }
   const value: Reservation = { request_id: crypto.randomUUID(), ...body };

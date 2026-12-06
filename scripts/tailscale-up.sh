@@ -11,7 +11,11 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 
 COMPOSE_FILE="${ARTEX_COMPOSE_FILE:-docker-compose.deploy.yml}"
-MODE="${TS_EXPOSE_MODE:-funnel}" # funnel | serve
+MODE="${TS_EXPOSE_MODE:-serve}" # funnel | serve
+case "$MODE" in
+  serve|funnel) ;;
+  *) echo "::error title=tailscale-up::Unsupported exposure mode; no node joined" >&2; exit 1 ;;
+esac
 HOST_BASE="${TS_HOSTNAME:-artex}"
 
 if [ -n "${TS_OAUTH_CLIENT_ID:-}" ] && [ -n "${TS_OAUTH_CLIENT_SECRET:-}" ]; then
@@ -148,8 +152,20 @@ case "$MODE" in
     fi
     ;;
   serve)
+    # A reused local Tailscale state volume may retain earlier public exposure.
+    # Explicitly remove it before creating a tailnet-only listener.
+    if ! docker compose -f "$COMPOSE_FILE" exec -T tailscale tailscale funnel reset >/dev/null 2>&1; then
+      echo "::error title=tailscale-up::Cannot clear previous exposure; refusing private-readiness claim" >&2
+      exit 1
+    fi
     if ! docker compose -f "$COMPOSE_FILE" exec -T tailscale tailscale serve --bg "$TARGET_URL" >/dev/null 2>&1; then
       echo "::error title=tailscale-up::tailscale serve failed (private output withheld)" >&2
+      exit 1
+    fi
+    if ! docker compose -f "$COMPOSE_FILE" exec -T tailscale tailscale serve status --json 2>/dev/null | \
+      python3 scripts/serve_policy.py --hostname "$dns_name" --target "$TARGET_URL"; then
+      docker compose -f "$COMPOSE_FILE" exec -T tailscale tailscale serve reset >/dev/null 2>&1 || true
+      echo "::error title=tailscale-up::Private Serve verification failed; listener reset requested" >&2
       exit 1
     fi
     ;;

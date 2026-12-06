@@ -4,17 +4,21 @@ import { useEffect, useRef, useState } from "react";
 
 import { apiFetch } from "@/lib/api-fetch";
 
-import { AnalysisReadinessPanel } from "./analysis-readiness-panel";
-import { AnalysisSessionRecovery } from "./analysis-session-recovery";
-
-import { AnalysisArtifactBrowser } from "./analysis-artifact-browser";
-
 import { AnalysisAgentLaunch } from "./analysis-agent-launch";
+import { AnalysisArtifactBrowser } from "./analysis-artifact-browser";
+import { AnalysisReadinessPanel } from "./analysis-readiness-panel";
 import { AnalysisResultsPanel } from "./analysis-results-panel";
+import { AnalysisSessionRecovery } from "./analysis-session-recovery";
 import { AnalysisWorkbench } from "./analysis-workbench";
 import { assertPrivatePngPreview } from "./evidence-image";
 import { LiveEvidenceScreen } from "./live-evidence-screen";
-import { acknowledgeReservation, forgetReservation, pendingReservation, reserveIdentity, type Reservation } from "./session-reservation";
+import {
+  acknowledgeReservation,
+  forgetReservation,
+  pendingReservation,
+  type Reservation,
+  reserveIdentity,
+} from "./session-reservation";
 
 type Session = {
   session_id: string;
@@ -163,7 +167,9 @@ export default function AnalysisPage() {
       const pending = pendingReservation();
       setTask(pending?.task_id ?? crypto.randomUUID());
       if (pending) {
-        setProfile(pending.profile); setSample(pending.sample_id); setReservationRecovery(true);
+        setProfile(pending.profile);
+        setSample(pending.sample_id);
+        setReservationRecovery(true);
       }
     } catch (reason) {
       setReservationRecovery(true);
@@ -256,13 +262,13 @@ export default function AnalysisPage() {
     }
     setReservationRecovery(true);
     const value = await request<Session & { request_id: string }>("sessions/reserve", body);
-    if (value.request_id !== body.request_id) throw new Error("Session reservation acknowledgement mismatch; reconcile the existing request.");
+    if (value.request_id !== body.request_id)
+      throw new Error("Session reservation acknowledgement mismatch; reconcile the existing request.");
     setSessions((old) => [value, ...old.filter((row) => row.session_id !== value.session_id)]);
     setSelected(value.session_id);
     acknowledgeReservation(body.request_id);
     setReservationRecovery(false);
   }
-
 
   return (
     <main className="mx-auto flex w-full max-w-7xl flex-col gap-6 p-6">
@@ -342,16 +348,44 @@ export default function AnalysisPage() {
           Create session
         </button>
       </section>
-      {reservationRecovery && <section className="rounded-xl border border-amber-500/60 p-4 text-sm">
-        <p>A same-tab session reservation may have been accepted. Reconcile its exact saved request rather than creating duplicate work. A browser reference is not an acceptance or durability receipt.</p>
-        <div className="mt-3 flex flex-wrap gap-3">
-          <button type="button" disabled={busy} className="rounded border px-3 py-2 text-xs" onClick={() => void perform(() => reserveSession(true))}>Reconcile exact pending reservation</button>
-          <button type="button" disabled={busy} className="rounded border px-3 py-2 text-xs" onClick={() => {
-            if (!window.confirm("Confirm that you inspected existing sessions. Forgetting this local reference does not cancel a session and can permit duplicate work. Prefer exact reconciliation first.")) return;
-            void perform(async () => { forgetReservation(); setReservationRecovery(false); setTask(crypto.randomUUID()); });
-          }}>I inspected sessions — forget only this local reference</button>
-        </div>
-      </section>}
+      {reservationRecovery && (
+        <section className="rounded-xl border border-amber-500/60 p-4 text-sm">
+          <p>
+            A same-tab session reservation may have been accepted. Reconcile its exact saved request rather than
+            creating duplicate work. A browser reference is not an acceptance or durability receipt.
+          </p>
+          <div className="mt-3 flex flex-wrap gap-3">
+            <button
+              type="button"
+              disabled={busy}
+              className="rounded border px-3 py-2 text-xs"
+              onClick={() => void perform(() => reserveSession(true))}
+            >
+              Reconcile exact pending reservation
+            </button>
+            <button
+              type="button"
+              disabled={busy}
+              className="rounded border px-3 py-2 text-xs"
+              onClick={() => {
+                if (
+                  !window.confirm(
+                    "Confirm that you inspected existing sessions. Forgetting this local reference does not cancel a session and can permit duplicate work. Prefer exact reconciliation first.",
+                  )
+                )
+                  return;
+                void perform(async () => {
+                  forgetReservation();
+                  setReservationRecovery(false);
+                  setTask(crypto.randomUUID());
+                });
+              }}
+            >
+              I inspected sessions — forget only this local reference
+            </button>
+          </div>
+        </section>
+      )}
       <AnalysisReadinessPanel />
       <AnalysisSessionRecovery onSelectSession={setSelected} />
       <AnalysisAgentLaunch

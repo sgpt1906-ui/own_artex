@@ -6,7 +6,7 @@ on:
       session_minutes:
         description: "Max runtime in minutes before auto-save & shutdown (max 345 to finish safely before GitHub's 360m cutoff)"
         required: false
-        default: "345"
+        default: "240"
       checkpoint_interval_minutes:
         description: "Periodic encrypted Google Drive checkpoint interval in minutes"
         required: false
@@ -444,7 +444,7 @@ jobs:
             static|both) sudo python3 scripts/lab/start_host_service.py --runtime-dir /tmp/artex-analysis-runtime --state-dir /tmp/artex-analysis-state --service static-allocator ;;
           esac
 
-      - name: Run session watch loop (10m checkpoints + Stop & Save signal polling)
+      - name: Run session watch loop (configured periodic checkpoints + Stop & Save signal polling)
         env:
           ARTEX_SNAPSHOT_AGE_RECIPIENT: ${{ secrets.ARTEX_SNAPSHOT_AGE_RECIPIENT }}
         run: |

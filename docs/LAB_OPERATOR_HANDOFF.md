@@ -29,3 +29,9 @@ No operator should be asked to paste secrets into chat. The selected-repository 
 ## Build-only scheduling
 
 The final source window was requested through 18:00 IST. No tests/linters/validation workflows or deployment should be inferred from source edits or the deliberate no-push interval. New verification results, if authorized after implementation is finished, must name their exact revision and scope. Never remove the default-off gates to manufacture a completion claim.
+
+## Updated access decision — 6 December, 20:09 work window
+
+The owner now accepts **private Tailscale Serve**; public Funnel is optional, not a release blocker. The earlier public-URL requirement above is superseded. Both the launcher script and normal workflow default to Serve. The normal session default is 240 minutes, with periodic encrypted checkpoints still at 10 minutes. Users must connect their browser device to the authorized tailnet and log into ARTEX normally.
+
+Private startup explicitly clears prior Funnel configuration, then validates an exact HTTPS-only application proxy with no public forwarding or extra handlers. This configuration check is not proof of peer ACLs, working certificates, application authentication, or a complete deployment. The separate manual Serve fixture measures private-address HTTPS and a harmless protected endpoint without touching user state. Any certificate failure remains a failure; no public or insecure fallback is introduced.
