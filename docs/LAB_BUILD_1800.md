@@ -1,4 +1,6 @@
-# Final build-only integration window — source status, not verification
+# Final build-only integration window — historical source status
+
+For subsequent work, accepted private access modes and newer measured results, see `LAB_STATUS_2009.md`. The statements below describe the earlier 18:00 window; they are not the current deployment status.
 
 Requested no-earlier-than stopping point: 18:00 IST / 12:30 UTC, observed Dec 6 clock. No new tests, linters, compilation checks, verification workflows, publication or deployment are being run while this window's implementation remains incomplete. Changes are deliberately not pushed during the build-only interval because push triggers CI. The preceding verification report does not validate these new drafts.
 

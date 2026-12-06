@@ -18,14 +18,14 @@ This is a status report, not a claim that every submitted-EXE/APK capability is 
 
 ## Measured results so far
 
-- Local Python boundary suite: **238 passed** after recipient hardening.
+- Local Python boundary suite: **242 passed** after recipient, read-rejection and configured-pool boundary additions.
 - Serve admission suite: **8 passed**; workflow security suite: **7 passed**.
 - Local full frontend suite after certificate-independent support: **272 tests passed**, production static build passed (34 pages), TypeScript and Biome CI passed. Existing non-fatal lint warnings remain.
 - Hosted Windows owned-EXE desktop fixture: passed in expanded run **47658280656**, revision **9636be4**. The same job also passed real single-session age export verification.
 - Hosted explicit private-HTTP Serve fixture: passed in run **47658970478**, revision **5e6132c**. Private-address routing and a harmless protected path were observed; this is not an independent peer ACL or production application deployment audit.
 - Private HTTPS failure run **47658426779**: configuration admitted, TLS internal alert / curl exit 35; explicit certificate request reported a certificate-service error. No rate-limit, permission-denial or HTTPS-disabled category was detected. This narrows the observed fault, not the provider's internal root cause.
-- Android first namespace proof failed at launcher permission. A narrowly scoped AppArmor launcher allowance then passed the namespace smoke check without globally disabling the host restriction. The next emulator proof failed during boot after the namespace permission check passed; no submitted APKs were enabled. Explicit namespace-local ADB startup and structured boot diagnostics were added for a follow-up.
-- The first real-model fixture **47659238785** failed. Follow-up **47659598957** reached turn completion but recorded a provider rate-limit category and no requested finding. There were no observed finding/report tool calls. The real-model proof remains failed; do not equate chat acceptance with a completed investigation.
+- Android first namespace proof failed at launcher permission. A narrowly scoped AppArmor launcher allowance then passed the namespace smoke check without globally disabling the host restriction. The next proof exposed an ADB local/remote-server startup problem and a client that closed its pipe after a valid correlated read rejection. Both were corrected: default ADB is namespace-local; transient observations may be retried, while side-effect errors remain ambiguous and close the client. **47660729809 passed on ab0fe8c**, observing the owned APK UI and hash-bound screenshot/log evidence through offline pipes, with stop and cleanup. This is not independent submitted-APK containment approval.
+- The first real-model fixture **47659238785** failed. Follow-up **47659598957** reached turn completion but recorded a provider rate-limit category and no requested finding. There were no observed finding/report tool calls. A final test using the existing configured failover pool (**47660822252**) also failed to persist the required finding and still recorded a rate-limit category. Keyword mentions are not proof of successful tool calls. The real-model proof remains failed; do not equate chat acceptance with a completed investigation.
 
 ## Remaining project tasks — do not hide these behind passing unit tests
 
@@ -44,3 +44,11 @@ This is a status report, not a claim that every submitted-EXE/APK capability is 
 Use the normal main-branch `run-artex.yml`, 240 minutes, ten-minute checkpoints, and leave first-install confirmation off when restoring existing state. Use `serve` for private HTTPS if certificates work; deliberately select `serve-http` only if you accept the clearly labelled private non-TLS transport. Connect your browser device to the authorized tailnet. Keep experimental analysis and worker allocation off until their independent gates are satisfied. Read the session URL from private storage; do not publish it accidentally in Actions summaries.
 
 All credential-bearing state remains private. No secrets need to be pasted into chat. This work does not change repository visibility or activate unknown-file execution.
+
+## Final verification/update boundary
+
+- Full general CI **47659606847** passed on **3728664**, including pinned Go, stable Go, race tests, frontend, Python, shell and vulnerability checks.
+- The later code revision **8e94cf8** passed expanded hosted checks **47660822985**. Its general CI **47660827359** had passed frontend/Python/shell/vulnerability jobs and was still running Go jobs at the final recorded read. Do not call that whole run green until it finishes.
+- The new private-HTTP mode and UI updates remain on PR **33** until integration; no normal ARTEX session was launched, no production activation variables were changed, and no submitted payload was executed in this window. A successful fixture is not a deployed main-branch feature.
+- The older failed public/private TLS tests remain failed. Certificate-independent access is a distinct explicitly chosen private mode, not a TLS repair claim.
+- Obsolete duplicate CI runs from this work window were cancelled to release hosted capacity; they are not passes. Current-source checks and owned-fixture runs remain separately identified.
