@@ -6,6 +6,10 @@ on:
         description: Run the repository-owned harmless private fixture (not submitted-file execution)
         type: boolean
         default: false
+      persist_fixture_evidence:
+        description: Encrypt and verify harmless fixture evidence through the existing private Drive configuration
+        type: boolean
+        default: true
   push:
     branches: [arena/e83b5908-own-artex]
     paths: [".github/workflows/lab-private-session.yml"]
@@ -37,6 +41,24 @@ jobs:
         env:
           LAB_BOOTSTRAP_SEED: ${{ secrets.TS_OAUTH_CLIENT_SECRET }}
         run: python3 scripts/lab/cross_runner_fixture.py controller --path "$RUNNER_TEMP/private-fixture-controller"
+      - name: Install trusted persistence tools after session service exits
+        if: github.event_name == 'push' || inputs.persist_fixture_evidence == true
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends rclone
+          curl -fsSL -o /tmp/age.tar.gz https://github.com/FiloSottile/age/releases/download/v1.4.0/age-v1.4.0-linux-amd64.tar.gz
+          echo '63d2f666efd5456eff86c956449ecb322f2b6eb6c5a5af4714ebb318650867cd  /tmp/age.tar.gz' | sha256sum -c -
+          tar -xzf /tmp/age.tar.gz -C /tmp
+          sudo install -m 0755 /tmp/age/age /tmp/age/age-keygen /usr/local/bin/
+          rm -rf /tmp/age /tmp/age.tar.gz
+      - name: Encrypt harmless evidence to Drive and verify fresh restore
+        if: github.event_name == 'push' || inputs.persist_fixture_evidence == true
+        env:
+          ARTEX_DRIVE_RCLONE_CONFIG: ${{ secrets.ARTEX_DRIVE_RCLONE_CONFIG }}
+          ARTEX_SNAPSHOT_AGE_IDENTITY: ${{ secrets.ARTEX_SNAPSHOT_AGE_IDENTITY }}
+          ARTEX_SNAPSHOT_AGE_RECIPIENT: ${{ secrets.ARTEX_SNAPSHOT_AGE_RECIPIENT }}
+          ARTEX_FIXTURE_DRIVE_REMOTE: ${{ vars.ARTEX_DRIVE_REMOTE || 'gdrive:own_artex_state' }}
+        run: python3 scripts/lab/drive_fixture_roundtrip.py --state-dir "$RUNNER_TEMP/private-fixture-controller/state"
       - name: Remove private session data
         if: always()
         run: rm -rf "$RUNNER_TEMP/private-fixture-controller"
@@ -87,5 +109,6 @@ jobs:
 # Production dispatch requires explicit opt-in. Development-branch workflow edits
 # run the harmless fixture using the existing authorized bootstrap tag. This is
 # not proof of narrowly scoped production lab ACLs. Configure those before promotion. No artifacts/caches,
-# samples, PAT or Drive credentials. This fixture does not prove unknown-file
+# submitted samples or PAT. Drive authority is injected only into a separate
+# trusted controller persistence step, after the session service has exited. This fixture does not prove unknown-file
 # containment. Live-session production workflows are unchanged.
