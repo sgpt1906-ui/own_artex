@@ -69,6 +69,25 @@ class PipelineTests(unittest.TestCase):
         self.controller.complete(self.sid,op,'succeeded',{'partial':True})
         self.assertEqual(self.store.session(self.sid)['state'],'cancelled')
         self.assertTrue(self.controller.claim(self.sid)['stop'])
+    def test_lost_heartbeat_preserves_ambiguity(self):
+        op=identity(); self.controller.submit(self.sid,op,'fixture.prepare',{}); self.controller.claim(self.sid)
+        with self.store.db:
+            self.store.db.execute('UPDATE sessions SET updated=? WHERE id=?',(int(time.time())-1000,self.sid))
+        self.assertEqual(self.controller.reconcile(120)['sessions_marked_lost'],1)
+        self.assertEqual(self.store.session(self.sid)['state'],'lost')
+        self.assertEqual(self.controller.operation(self.sid,op)['state'],'ambiguous')
+        self.assertTrue(self.controller.claim(self.sid)['stop'])
+    def test_cancellation_marks_queued_actions_without_claiming(self):
+        op=identity(); self.controller.submit(self.sid,op,'fixture.prepare',{})
+        self.store.transition(self.sid,'cancelled',0)
+        self.assertEqual(self.controller.operation(self.sid,op)['state'],'cancelled')
+        self.assertTrue(self.controller.claim(self.sid)['stop'])
+    def test_parallel_claims_do_not_duplicate_action(self):
+        from concurrent.futures import ThreadPoolExecutor
+        self.controller.submit(self.sid,identity(),'fixture.prepare',{})
+        with ThreadPoolExecutor(max_workers=8) as pool:
+            results=list(pool.map(lambda _:self.controller.claim(self.sid),range(16)))
+        self.assertEqual(sum(row.get('operation') is not None for row in results),1)
     def test_private_blob_integrity_and_session_binding(self):
         raw=b'HARMLESS PNG-LIKE EVIDENCE'
         digest=hashlib.sha256(raw).hexdigest()

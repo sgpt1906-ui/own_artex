@@ -62,6 +62,27 @@ print('PASS: private UID-separated caller/controller HTTP, quarantine import, se
                        '--security-opt','no-new-privileges:true','--entrypoint','python',
                        '-v',str(caller)+':/run/caller-token:ro','-v',str(config)+':/run/client.json:ro',IMAGE,'-B','-c',code)
             print(raw.decode().strip())
+            # The trusted host consumer is separate from both containers. Only
+            # this harmless fixture grants its UID Docker-socket group access.
+            import sys
+            socket_gid=Path('/var/run/docker.sock').stat().st_gid
+            daemon=subprocess.run([sys.executable,str(Path(__file__).with_name('static_daemon.py')),
+                '--state-dir',str(state),'--once'],user=10002,group=10002,extra_groups=[socket_gid],
+                env={'PATH':os.environ['PATH'],'HOME':str(root),'LANG':'C.UTF-8'},
+                stdout=subprocess.PIPE,stderr=subprocess.PIPE,timeout=180)
+            if daemon.returncode: raise ValueError('trusted static queue fixture failed')
+            verify='''from analysis_mcp import AnalysisClient
+client=AnalysisClient('/run/client.json')
+sessions=client.call('analysis_sessions',{'task_id':None})['sessions']
+assert len(sessions)==1 and sessions[0]['state']=='finished'
+events=client.call('lab_subscribe',{'session_id':sessions[0]['session_id'],'after':0})['events']
+assert any(row['kind']=='report' and row['body']['static_only'] for row in events)
+print('PASS: actual static queue consumed, sandbox triage completed and private report returned to caller')
+'''
+            raw=docker('run','--rm','--network',network,'--user','10001:10001','--read-only','--cap-drop','ALL',
+                       '--security-opt','no-new-privileges:true','--entrypoint','python',
+                       '-v',str(caller)+':/run/caller-token:ro','-v',str(config)+':/run/client.json:ro',IMAGE,'-B','-c',verify)
+            print(raw.decode().strip())
             inspect=json.loads(docker('inspect',server))[0]
             assert not inspect['HostConfig']['PortBindings']
             assert inspect['HostConfig']['ReadonlyRootfs']

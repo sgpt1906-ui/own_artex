@@ -11,6 +11,7 @@ import os
 from pathlib import Path
 import subprocess
 import time
+import threading
 import urllib.parse
 import urllib.request
 import uuid
@@ -132,6 +133,12 @@ def main():
     args=parser.parse_args(); os.umask(0o077)
     if not 1<=args.seconds<=18000: raise ValueError('invalid job deadline')
     remote=Remote(args.config); android=AndroidFixture(args.serial)
+    heartbeat_stop=threading.Event()
+    def heartbeat():
+        while not heartbeat_stop.wait(15):
+            try: remote.request('event',{'kind':'heartbeat','body':{'fixture_only':True}})
+            except Exception: pass
+    threading.Thread(target=heartbeat,daemon=True).start()
     deadline=time.monotonic()+args.seconds
     while time.monotonic()<deadline:
         # Claim is deliberately not retried after an uncertain transport outcome.
@@ -150,7 +157,8 @@ def main():
             outcome={'operation_id':identity,'state':'failed','result':{'error':'fixture action failed; outcome may be partial','fixture_only':True}}
         # A failed completion acknowledgement must not cause action replay.
         remote.request('complete',outcome)
-        if operation['method']=='fixture.stop': break
+        if operation['method']=='fixture.stop':
+            heartbeat_stop.set(); break
 
 if __name__=='__main__':
     try: main()

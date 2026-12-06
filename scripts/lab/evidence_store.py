@@ -119,6 +119,8 @@ CREATE TABLE IF NOT EXISTS operations(id TEXT PRIMARY KEY, session TEXT NOT NULL
             changed = self.db.execute('UPDATE sessions SET state=?,updated=?,revision=revision+1 WHERE id=? AND revision=? AND state=?',
                             (state,int(time.time()),sid,revision,current['state'])).rowcount
             if changed != 1: raise ValueError('state conflict')
+            if state in ('cancelled','failed'):
+                self.db.execute("UPDATE operations SET state='cancelled',updated=? WHERE session=? AND state='queued'",(int(time.time()),sid))
             self._event(sid,'session.state',{'previous':current['state'],'state':state})
         return self.session(sid)
 

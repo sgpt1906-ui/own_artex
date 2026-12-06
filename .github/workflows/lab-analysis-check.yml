@@ -18,7 +18,9 @@ jobs:
       - name: Combined private-journal, HTTP, MCP and restore checks
         run: python3 -m unittest discover -s scripts/lab -p 'test_*.py'
       - name: Build isolated controller image
-        run: docker build -f Dockerfile.lab-analysis -t artex-lab-analysis:test .
+        run: |
+          docker build -f Dockerfile.lab-analysis -t artex-lab-analysis:test .
+          docker build -f Dockerfile.lab-static -t artex-lab-static:test .
       - name: Real caller and controller container boundary proof
         run: sudo python3 scripts/lab/analysis_container_test.py
       - name: Install encryption and transport tools

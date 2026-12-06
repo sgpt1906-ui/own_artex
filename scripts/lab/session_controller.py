@@ -43,6 +43,20 @@ class Controller:
         self.workspace = Path(workspace)
         self.upload_lock = threading.Lock()
 
+    def reconcile(self,stale_seconds=120):
+        if type(stale_seconds) is not int or stale_seconds<60: raise ValueError('heartbeat grace policy')
+        store=self.evidence; now=int(time.time()); lost=0
+        with store.lock,store.db:
+            rows=store.db.execute("SELECT id,updated FROM sessions WHERE profile='android-fixture' AND state IN ('starting','ready','active')").fetchall()
+            for sid,updated in rows:
+                last=store.db.execute("SELECT max(created) FROM events WHERE session=? AND kind='heartbeat'",(sid,)).fetchone()[0]
+                if now-max(updated,last or updated)<=stale_seconds: continue
+                store.db.execute("UPDATE sessions SET state='lost',revision=revision+1,updated=? WHERE id=?",(now,sid))
+                store.db.execute("UPDATE operations SET state='ambiguous',updated=? WHERE session=? AND state='running'",(now,sid))
+                store._event(sid,'evidence.risk',{'message':'Worker heartbeat lost; in-flight actions are ambiguous and will not be replayed'})
+                lost+=1
+        return {'sessions_marked_lost':lost}
+
     def submit(self,sid,operation_id,method,params):
         opaque(operation_id)
         if method not in ACTIONS: raise ValueError('action unavailable')
@@ -295,6 +309,16 @@ def main():
     lock=os.open(root/'.controller-lock',os.O_WRONLY|os.O_CREAT|os.O_NOFOLLOW,0o600)
     fcntl.flock(lock,fcntl.LOCK_EX|fcntl.LOCK_NB)
     controller=Controller(args.state_dir,args.workspace)
-    BoundedServer((args.bind,args.port),handler(controller,read_config(args.config))).serve_forever()
+    server=BoundedServer((args.bind,args.port),handler(controller,read_config(args.config)))
+    stop=threading.Event()
+    def supervise():
+        while not stop.wait(15):
+            try: controller.reconcile()
+            except Exception: pass  # Never emit private state or replay an action.
+    thread=threading.Thread(target=supervise,daemon=True); thread.start()
+    try: server.serve_forever()
+    finally:
+        stop.set(); server.server_close(); thread.join(timeout=20)
+        controller.evidence.db.close(); os.close(lock)
 
 if __name__=='__main__': main()
