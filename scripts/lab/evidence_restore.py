@@ -16,6 +16,47 @@ import tarfile
 import tempfile
 
 from quarantine import opaque, Store
+from guest_protocol import decode
+from evidence_store import STATES,MAX_RECORD
+
+
+def validate_core(db,max_objects):
+    """SQLite page integrity alone does not validate typed journal contents.
+
+    Reject malformed text, identities, references and executable schema objects
+    before installing any state. This is not writer authentication/antirollback.
+    """
+    db.execute('PRAGMA trusted_schema=OFF')
+    if db.execute("SELECT 1 FROM sqlite_master WHERE type IN ('trigger','view') LIMIT 1").fetchone():
+        raise ValueError('unsupported restored executable schema')
+    for table in ('sessions','events','operations','batches','worker_keys','blobs'):
+        if db.execute('SELECT count(*) FROM '+table).fetchone()[0]>max_objects:
+            raise ValueError('restored journal object capacity')
+    for sid,task,sample,profile,state,created,updated,revision in db.execute('SELECT * FROM sessions'):
+        opaque(sid);opaque(task)
+        if sample is not None:opaque(sample)
+        if profile not in ('static','android-fixture','windows-fixture') or state not in STATES:
+            raise ValueError('invalid restored session state')
+        if any(type(value) is not int or value<0 for value in (created,updated,revision)):
+            raise ValueError('invalid restored session counters')
+    for table in ('operations','batches','worker_keys','blobs'):
+        if db.execute('SELECT 1 FROM '+table+' WHERE session NOT IN (SELECT id FROM sessions) OR session IS NULL LIMIT 1').fetchone():
+            raise ValueError('orphaned restored journal reference')
+    for seq,sid,kind,body,created in db.execute('SELECT * FROM events'):
+        opaque(sid)
+        if sid!='00000000-0000-4000-8000-000000000000' and not db.execute('SELECT 1 FROM sessions WHERE id=?',(sid,)).fetchone():
+            raise ValueError('orphaned restored event')
+        if type(seq) is not int or seq<1 or not isinstance(kind,str) or not kind or len(kind)>256 or type(created) is not int or created<0:
+            raise ValueError('invalid restored event')
+        decode(body,MAX_RECORD)
+    for identity,sid,digest,method,params,state,result,created,updated in db.execute('SELECT * FROM operations'):
+        opaque(identity)
+        if not isinstance(method,str) or not method or len(method)>256 or state not in ('queued','running','succeeded','failed','ambiguous','cancelled'):
+            raise ValueError('invalid restored operation')
+        decode(params,MAX_RECORD)
+        if result is not None:decode(result,MAX_RECORD)
+        if any(type(value) is not int or value<0 for value in (created,updated)):
+            raise ValueError('invalid restored operation counters')
 
 
 def allowed(name):
@@ -72,6 +113,7 @@ def restore(archive_path,destination,max_bytes=10*1024**3,max_objects=200000,exp
         from contextlib import closing
         with closing(sqlite3.connect('file:'+str(dbpath)+'?mode=ro',uri=True)) as db:
             if db.execute('PRAGMA integrity_check').fetchone()!=('ok',): raise ValueError('invalid restored database')
+            validate_core(db,max_objects)
             sequence=db.execute('SELECT coalesce(max(seq),0) FROM events').fetchone()[0]
             if sequence!=manifest['sequence']:raise ValueError('checkpoint manifest journal cursor mismatch')
             sample_ids=[row[0] for row in db.execute('SELECT DISTINCT sample_id FROM sessions WHERE sample_id IS NOT NULL')]

@@ -226,6 +226,16 @@ class Expansion(unittest.TestCase):
             self.assertEqual(restored.db.execute('SELECT state FROM tool_allocations WHERE job=?',(job_id,)).fetchone()[0],'restored_blocked')
             self.assertEqual(restored.db.execute('SELECT state FROM static_tool_jobs WHERE id=?',(job_id,)).fetchone()[0],'ambiguous')
         finally:restored.db.close()
+    def test_restore_rejects_semantically_invalid_journal(self):
+        with self.store.db:self.store.db.execute("UPDATE sessions SET task_id='not-an-opaque-id' WHERE id=?",(self.sid,))
+        archive,_=self.archive();destination=self.root/'restore-invalid-core'
+        with self.assertRaises(ValueError):restore(archive,destination)
+        self.assertFalse(destination.exists())
+    def test_restore_rejects_executable_schema(self):
+        with self.store.db:self.store.db.execute('CREATE TRIGGER unexpected AFTER DELETE ON worker_keys BEGIN SELECT 1; END')
+        archive,_=self.archive();destination=self.root/'restore-trigger'
+        with self.assertRaises(ValueError):restore(archive,destination)
+        self.assertFalse(destination.exists())
     def test_service_lease_is_not_guest_readiness(self):
         lease=Lease(self.store,'static-allocator',['remote-static-toolbox']).start()
         try:self.assertTrue(status(self.store)['static-allocator']['host_service_active']);self.assertFalse(status(self.store)['static-allocator']['containment_verified'])
