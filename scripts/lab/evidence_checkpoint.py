@@ -21,7 +21,7 @@ from quarantine import Store
 
 def command(args,timeout=300):
     result=subprocess.run(args,stdout=subprocess.PIPE,stderr=subprocess.DEVNULL,timeout=timeout)
-    if result.returncode: raise ValueError('checkpoint command failed')
+    if result.returncode: raise ValueError('checkpoint command failed: '+Path(args[0]).name+' '+args[1]+' exit='+str(result.returncode))
     return result.stdout
 
 
@@ -34,7 +34,7 @@ def publish(state,remote,recipient_file):
         raise ValueError('private recipient configuration required')
     # No identity/private decryption key is needed by the uploader.
     recipient=recipient_file.read_text().strip()
-    if not recipient.startswith('age1') or len(recipient)>256 or any(c.isspace() for c in recipient):
+    if not recipient.startswith('age1') or len(recipient)>8192 or any(c.isspace() for c in recipient):
         raise ValueError('invalid age recipient')
     if not remote or remote.startswith('-') or ':' not in remote or '\n' in remote:
         raise ValueError('fixed rclone remote required')

@@ -55,4 +55,6 @@ def main():
 
 if __name__=='__main__':
     try: main()
-    except Exception: raise SystemExit('Encrypted evidence fixture failed; private contents withheld') from None
+    except Exception as exc:
+        detail=str(exc) if isinstance(exc,ValueError) else type(exc).__name__
+        raise SystemExit('Encrypted harmless fixture failed: '+detail) from None

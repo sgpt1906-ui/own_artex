@@ -91,6 +91,7 @@ def controller(directory):
             except Exception:
                 if time.monotonic()>deadline: raise ValueError('controller did not start')
                 time.sleep(.25)
+        counters=[]
         for action in ('prepare','launch','observe','advance','observe','screen','logs','stop'):
             identity=str(uuid.uuid4())
             client.call('lab_fixture_action',{'session_id':sid,'operation_id':identity,'method':'fixture.'+action})
@@ -101,6 +102,8 @@ def controller(directory):
                 if operation['state'] in ('failed','ambiguous') or time.monotonic()>deadline:
                     raise ValueError('fixture operation did not succeed')
                 time.sleep(1)
+            if action=='observe': counters.append(operation['result']['observation']['counter_labels'])
+        if counters!=[['Counter: 0'],['Counter: 1']]: raise ValueError('fixture UI transition not observed')
         events=client.call('lab_subscribe',{'session_id':sid,'after':0})['events']
         if not any(row['kind']=='evidence.created' and row['body']['kind']=='screenshot' for row in events):
             raise ValueError('missing private screenshot evidence')

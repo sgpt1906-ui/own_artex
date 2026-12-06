@@ -1,0 +1,65 @@
+import copy
+import unittest
+from analysis_mcp import TOOLS
+from install_analysis_agent import install, KEY, DESCRIPTION
+from register_analysis import register, SPEC, NAME
+
+class FakeAPI:
+    def __init__(self):
+        self.servers=[]; self.agents={}; self.visibility={}; self.config={}; self.prompt={}; self.bad_discovery=False
+    def __call__(self,method,path,body=None,**kwargs):
+        if path=='/api/agents' and method=='GET': result={'agents':list(self.agents.values())}
+        elif path=='/api/agents' and method=='POST':
+            self.agents[body['key']]=copy.deepcopy(body); result=body
+        elif path=='/api/mcp' and method=='GET': result={'servers':self.servers}
+        elif path=='/api/mcp' and method=='POST':
+            row={**body,'id':body.get('id',10)}
+            self.servers=[row]; result={'id':row['id']}
+        elif path=='/api/mcp/10/refresh': result={'tools':[] if self.bad_discovery else [{'name':'mcp__'+NAME+'__'+tool['name']} for tool in TOOLS]}
+        elif path.startswith('/api/agents/'):
+            parts=path.split('/'); key=parts[3]
+            if len(parts)==4 and method=='PATCH': self.agents[key].update(body); result={}
+            elif parts[4]=='visibility':
+                if method=='PUT': self.visibility[key]=copy.deepcopy(body)
+                result=self.visibility.get(key,{'mcp':[],'skill':[]})
+            elif parts[4]=='config': self.config[key]=copy.deepcopy(body); result={}
+            elif parts[4]=='prompt': self.prompt[key]=copy.deepcopy(body); result={}
+            else: raise AssertionError('unexpected agent route')
+        else: raise AssertionError('unexpected API call')
+        return 200,copy.deepcopy(result)
+
+class AnalysisRegistrationTests(unittest.TestCase):
+    def test_dedicated_agent_installs_narrow_mcp_and_no_shell(self):
+        api=FakeAPI(); result=install(api,'private-token')
+        self.assertTrue(result['created'])
+        self.assertFalse(api.config[KEY]['interactive_shell'])
+        self.assertFalse(api.config[KEY]['web_search'])
+        self.assertEqual(api.visibility[KEY],{'mcp':[10],'skill':['binary-mobile-analysis']})
+        self.assertEqual(api.agents[KEY]['description'],DESCRIPTION)
+        self.assertEqual(api.config[KEY]['max_turns'],0)
+    def test_reinstall_preserves_owner_edits(self):
+        api=FakeAPI(); install(api,'private-token')
+        api.prompt[KEY]={'template':'owner-edited'}
+        api.visibility[KEY]={'mcp':[],'skill':[]}
+        result=install(api,'private-token')
+        self.assertFalse(result['created']); self.assertEqual(api.prompt[KEY]['template'],'owner-edited')
+        self.assertEqual(api.visibility[KEY]['mcp'],[])
+    def test_conflict_is_not_overwritten(self):
+        api=FakeAPI(); api.agents[KEY]={'key':KEY,'description':'owner-created'}
+        with self.assertRaises(ValueError): install(api,'private-token')
+    def test_failed_discovery_leaves_pending_marker_and_no_bindings(self):
+        api=FakeAPI(); api.bad_discovery=True
+        with self.assertRaises(ValueError): install(api,'private-token')
+        self.assertEqual(api.visibility[KEY],{'mcp':[],'skill':[]})
+        self.assertFalse(api.servers[0]['enabled'])
+        with self.assertRaises(ValueError): install(api,'private-token')
+    def test_existing_skill_names_are_preserved(self):
+        api=FakeAPI(); api.visibility['worker']={'mcp':[5],'skill':['existing-skill']}
+        register(api,'private-token',agents=('worker',))
+        self.assertEqual(api.visibility['worker'],{'mcp':[5,10],'skill':['existing-skill']})
+    def test_owner_disabled_mcp_stays_disabled(self):
+        api=FakeAPI(); api.servers=[{**SPEC,'id':10,'enabled':False}]
+        with self.assertRaises(ValueError): register(api,'private-token')
+        self.assertFalse(api.servers[0]['enabled'])
+
+if __name__=='__main__': unittest.main()
