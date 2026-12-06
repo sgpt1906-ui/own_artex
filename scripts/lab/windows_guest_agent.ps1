@@ -56,7 +56,9 @@ function Write-PrivateJson([string]$path,$value) {
  $stream = New-Object IO.FileStream($temporary,[IO.FileMode]::CreateNew,[IO.FileAccess]::Write,[IO.FileShare]::None)
  try {$stream.Write($bytes,0,$bytes.Length);$stream.Flush($true)} finally {$stream.Dispose()}
  try {
-  if ([IO.File]::Exists($path)) {[IO.File]::Replace($temporary,$path,$null)}
+  # A plain PowerShell $null binds as an empty string for this .NET string
+  # parameter. NullString preserves the intended absent backup filename.
+  if ([IO.File]::Exists($path)) {[IO.File]::Replace($temporary,$path,[NullString]::Value)}
   else {[IO.File]::Move($temporary,$path)}
  } finally {if ([IO.File]::Exists($temporary)) {[IO.File]::Delete($temporary)}}
 }
