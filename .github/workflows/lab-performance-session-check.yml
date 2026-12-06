@@ -1,0 +1,51 @@
+name: Read-only independent live performance session check
+on:
+  workflow_dispatch:
+    inputs:
+      controller_run_id:
+        description: Running owner-started performance Run ARTEX Session workflow identity
+        type: string
+        required: true
+      confirm_read_only_private_peer:
+        description: Login to the live session from an independent private Chromium peer; no samples, tasks, conversations, state exports or mutation
+        type: boolean
+        required: true
+        default: false
+  push:
+    branches: [arena/e83b5908-own-artex]
+    paths: [.github/workflows/lab-performance-session-check.yml]
+permissions:
+  contents: read
+  packages: read
+  actions: read
+jobs:
+  peer:
+    if: github.repository == 'sgpt1906-ui/own_artex' && github.actor == github.repository_owner && inputs.confirm_read_only_private_peer == true
+    runs-on: ubuntu-24.04
+    timeout-minutes: 22
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - uses: tailscale/github-action@064b10558093f38325e838ddea35486bdc6b1d5c
+        with:
+          log-mode: quiet
+          use-cache: false
+          oauth-client-id: ${{ secrets.TS_OAUTH_CLIENT_ID }}
+          oauth-secret: ${{ secrets.TS_OAUTH_CLIENT_SECRET }}
+          tags: tag:artex
+          hostname: artex-live-peer-${{ github.run_id }}
+      - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - name: Prepare installed Chromium toolbox without live application state
+        run: docker pull ghcr.io/sgpt1906-ui/own_artex:latest
+      - name: Verify live capabilities and UI without mutations
+        env:
+          ARTEX_SESSION_PARENT: ${{ inputs.controller_run_id }}
+          ARTEX_PARENT_READ_TOKEN: ${{ github.token }}
+          ARTEX_ADMIN_PASSWORD: ${{ secrets.ARTEX_ADMIN_PASSWORD }}
+        run: python3 scripts/lab/performance_session_peer.py
+# No Drive/PAT/provider credentials, sample ingress, state exports or artifacts.

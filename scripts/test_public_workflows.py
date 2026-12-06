@@ -87,6 +87,17 @@ class WorkflowSecurity(unittest.TestCase):
             if 'ARTEX_LAB_PAT' in step.get('run',''):
                 self.assertNotIn('GITHUB_ENV',step['run'].split('prepare_session.py')[0])
 
+    def test_live_performance_peer_is_owner_read_only_without_state_authority(self):
+        worker=yaml.safe_load((ROOT/'.github/workflows/lab-performance-session-check.yml').read_text())
+        self.assertEqual(worker['permissions'],{'contents':'read','packages':'read','actions':'read'})
+        job=worker['jobs']['peer']
+        self.assertIn('github.actor == github.repository_owner',job['if'])
+        self.assertIn('inputs.confirm_read_only_private_peer == true',job['if'])
+        self.assertNotIn('env',job)
+        for step in job['steps']:
+            self.assertNotIn('ARTEX_DRIVE',str(step));self.assertNotIn('ARTEX_LAB_PAT',str(step));self.assertNotIn('NUMES_API_KEY',str(step))
+            self.assertNotIn('upload-artifact',step.get('uses',''))
+
     def test_performance_mode_is_explicit_owner_source_gated_and_worker_scoped(self):
         data=yaml.safe_load((ROOT/'.github/workflows/run-artex.yml').read_text())
         triggers=data.get('on',data.get(True))
