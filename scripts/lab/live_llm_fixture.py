@@ -24,6 +24,26 @@ def exercise(bootstrap,auth,app,controller):
     profile.update({'name':'Disposable owned-evidence live fixture','max_tokens':2048,
                     'retry':{'connect':{'attempts':1,'interval_ms':0},'empty':{'attempts':1,'interval_ms':0},'stream':{'attempts':1,'interval_ms':0}}})
     pid=int(bootstrap.upsert_profile(auth,profile,key,activate=True));del key
+    # Use the owner's existing configured failover profiles, exactly as normal
+    # ARTEX does, rather than retrying a rate-limited turn under a new identity.
+    extra=os.environ.pop('EXTRA_API_KEYS_JSON','').strip()
+    if len(extra)>65536:raise ValueError('bounded configured provider pool required')
+    entries=json.loads(extra) if extra else []
+    if not isinstance(entries,list) or len(entries)>32:raise ValueError('configured provider pool shape')
+    for index,item in enumerate(entries):
+        if isinstance(item,str):item={'api_key':item}
+        if not isinstance(item,dict):raise ValueError('configured backup profile shape')
+        backup_key=item.get('api_key','')
+        if not isinstance(backup_key,str) or not backup_key.strip():continue
+        backup=dict(profile);backup['name']='Owned evidence fixture backup '+str(index+1)
+        for name in ('base_url','model','format','reasoning_effort'):
+            if name in item:
+                if not isinstance(item[name],str):raise ValueError('configured backup profile field')
+                backup[name]=item[name]
+        backup['priority']=max(1,90-index)
+        bootstrap.upsert_profile(auth,backup,backup_key.strip(),activate=False)
+    del entries,extra
+    bootstrap.request('PUT','/api/settings',{'llm_pool_enabled':True,'llm_pool_bind_fallback':True,'web_search_enabled':False},token=auth)
     bootstrap.request('PUT','/api/agents/binary_mobile/config',{'interactive_shell':False,'web_search':False,'max_turns':12,'run_seconds':180},token=auth)
     seed='''import json,uuid,hashlib,io
 from evidence_store import EvidenceStore

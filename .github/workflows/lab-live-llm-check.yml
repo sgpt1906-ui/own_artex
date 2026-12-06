@@ -35,8 +35,9 @@ jobs:
       - name: One real configured model turn with generated evidence and private tools
         env:
           NUMES_API_KEY: ${{ secrets.NUMES_API_KEY }}
+          EXTRA_API_KEYS_JSON: ${{ secrets.EXTRA_API_KEYS_JSON }}
           ARTEX_LIVE_LLM_FIXTURE: 'true'
         run: |
-          sudo --preserve-env=NUMES_API_KEY,ARTEX_LIVE_LLM_FIXTURE python3 scripts/lab/analysis_runtime_test.py
+          sudo --preserve-env=NUMES_API_KEY,EXTRA_API_KEYS_JSON,ARTEX_LIVE_LLM_FIXTURE python3 scripts/lab/analysis_runtime_test.py
 # No user snapshot restore, PAT, Drive, tailnet, submitted files or published
 # transcripts/artifacts. Provider key is never passed into the analysis controller.

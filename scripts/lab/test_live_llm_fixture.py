@@ -36,6 +36,14 @@ class LiveFixtureContract(unittest.TestCase):
         self.assertEqual(self.profiles[0][1],'GENERATED-DUMMY-KEY')
         self.assertNotIn('GENERATED-DUMMY-KEY',str(self.calls))
         self.assertEqual(sum(method=='POST' and path.endswith('/messages') for method,path,_ in self.calls),1)
+    def test_existing_backup_keys_stay_out_of_worker_commands_and_prompt(self):
+        bootstrap=self.bootstrap()
+        extra=json.dumps([{'api_key':'GENERATED-BACKUP-KEY','model':'owned-configured-model'}])
+        with patch.dict(os.environ,{'NUMES_API_KEY':'GENERATED-DUMMY-KEY','EXTRA_API_KEYS_JSON':extra}),patch('live_llm_fixture.command',side_effect=self.commands):
+            live_llm_fixture.exercise(bootstrap,'dummy-auth','owned-app','owned-controller')
+            self.assertNotIn('EXTRA_API_KEYS_JSON',os.environ)
+        self.assertEqual(len(self.profiles),2);self.assertEqual(self.profiles[1][1],'GENERATED-BACKUP-KEY')
+        self.assertNotIn('GENERATED-BACKUP-KEY',str(self.calls))
     def test_uncertain_non_idempotent_turn_is_never_resent(self):
         bootstrap=self.bootstrap(fail_send=True)
         with patch.dict(os.environ,{'NUMES_API_KEY':'GENERATED-DUMMY-KEY'}),patch('live_llm_fixture.command',side_effect=self.commands):
