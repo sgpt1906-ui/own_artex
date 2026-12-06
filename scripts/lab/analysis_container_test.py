@@ -70,11 +70,17 @@ print('PASS: private UID-separated caller/controller HTTP, quarantine import, se
             # this harmless fixture grants its UID Docker-socket group access.
             import sys
             socket_gid=Path('/var/run/docker.sock').stat().st_gid
-            daemon=subprocess.run([sys.executable,str(Path(__file__).with_name('static_daemon.py')),
-                '--state-dir',str(state),'--once'],user=10002,group=10002,extra_groups=[socket_gid],
+            import shutil
+            code_dir=root/'trusted-code'; code_dir.mkdir(mode=0o755)
+            for source in Path(__file__).parent.glob('*.py'):
+                copied=code_dir/source.name; shutil.copyfile(source,copied); copied.chmod(0o444)
+            daemon=subprocess.run([sys.executable,str(code_dir/'static_daemon.py'),
+                '--state-dir',str(state),'--once'],user=10002,group=10002,extra_groups=[socket_gid],cwd=code_dir,
                 env={'PATH':os.environ['PATH'],'HOME':str(root),'LANG':'C.UTF-8'},
                 stdout=subprocess.PIPE,stderr=subprocess.PIPE,timeout=180)
-            if daemon.returncode: raise ValueError('trusted static queue fixture failed')
+            if daemon.returncode:
+                categories=[name for name in ('PermissionError','QuarantineError','OperationalError','ModuleNotFoundError','FileNotFoundError') if name.encode() in daemon.stderr]
+                raise ValueError('trusted static queue fixture failed: '+(','.join(categories) or 'startup_or_policy'))
             verify='''from analysis_mcp import AnalysisClient
 client=AnalysisClient('/run/client.json')
 sessions=client.call('analysis_sessions',{'task_id':None})['sessions']

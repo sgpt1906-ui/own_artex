@@ -239,6 +239,7 @@ export default function AnalysisPage() {
             onChange={(e) => {
               const file = e.target.files?.[0];
               if (!file) return;
+              setSample(null);
               void perform(async () => {
                 const response = await apiFetch("/lab/samples/upload", {
                   method: "PUT",

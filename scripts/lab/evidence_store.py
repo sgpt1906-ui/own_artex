@@ -20,8 +20,8 @@ STATES = {
     'starting': {'ready','cancelled','failed','lost'},
     'ready': {'active','draining','cancelled','failed','lost'},
     'active': {'draining','cancelled','failed','lost'},
-    'draining': {'finished','failed','lost'},
-    'lost': {'draining','failed'},
+    'draining': {'finished','failed','lost','cancelled'},
+    'lost': {'draining','failed','cancelled'},
     'finished': set(), 'failed': set(), 'cancelled': set(),
 }
 MAX_RECORD = 64*1024
