@@ -65,14 +65,22 @@ class AndroidFixture:
         if method=='fixture.advance':
             import re
             tree=ET.fromstring(self.tree())
-            matches=[node for node in tree.iter('node') if node.get('text')=='Advance fixture']
+            matches=[node for node in tree.iter('node') if node.get('text','').casefold()=='advance fixture']
             if len(matches)!=1: raise ValueError('fixture control unavailable')
             bounds=re.fullmatch(r'\[(\d+),(\d+)\]\[(\d+),(\d+)\]',matches[0].get('bounds',''))
             if not bounds: raise ValueError('invalid fixture bounds')
             x1,y1,x2,y2=map(int,bounds.groups())
             if not 0<=x1<=x2<=10000 or not 0<=y1<=y2<=10000: raise ValueError('invalid fixture coordinates')
+            counters=[node.get('text','') for node in tree.iter('node') if re.fullmatch(r'Counter: [0-9]{1,6}',node.get('text',''))]
+            if len(counters)!=1: raise ValueError('fixture counter unavailable')
+            expected=int(counters[0].split(': ',1)[1])+1
             self.adb('shell','input','tap',str((x1+x2)//2),str((y1+y2)//2))
-            return {'input_sent':True,'outcome_requires_observation':True},[]
+            deadline=time.monotonic()+30
+            while time.monotonic()<deadline:
+                observed=ET.fromstring(self.tree())
+                if any(node.get('text')=='Counter: '+str(expected) for node in observed.iter('node')):
+                    return {'input_sent':True,'observed_counter':expected,'outcome_requires_observation':False},[]
+            raise ValueError('fixture input outcome not observed; do not replay')
         if method=='fixture.screen':
             raw=self.adb('exec-out','screencap','-p')
             if not raw.startswith(b'\x89PNG\r\n\x1a\n'): raise ValueError('invalid screenshot')

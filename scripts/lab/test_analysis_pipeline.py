@@ -215,3 +215,21 @@ class HTTPPipelineTests(unittest.TestCase):
             self.assertTrue(response['result']['isError'])
 
 if __name__=='__main__': unittest.main()
+
+class AndroidAdapterTests(unittest.TestCase):
+    def test_uppercase_fixture_label_and_predicate_observation(self):
+        from android_session_worker import AndroidFixture
+        worker=AndroidFixture('emulator-5554')
+        calls=[]
+        trees=iter([b'<hierarchy><node text="Counter: 0"/><node text="ADVANCE FIXTURE" bounds="[10,20][110,80]"/></hierarchy>',
+                    b'<hierarchy><node text="Counter: 1"/></hierarchy>'])
+        worker.tree=lambda:next(trees)
+        worker.adb=lambda *args,**kwargs:calls.append(args)
+        result,blobs=worker.execute('fixture.advance',{})
+        self.assertEqual(result['observed_counter'],1)
+        self.assertEqual(calls,[('shell','input','tap','60','50')])
+        self.assertEqual(blobs,[])
+    def test_adapter_rejects_remote_serial_and_arbitrary_methods(self):
+        from android_session_worker import AndroidFixture
+        with self.assertRaises(ValueError): AndroidFixture('100.1.2.3:5555')
+        with self.assertRaises(ValueError): AndroidFixture('emulator-5554').execute('shell',{})

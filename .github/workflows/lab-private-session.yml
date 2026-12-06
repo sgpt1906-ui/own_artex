@@ -83,7 +83,7 @@ jobs:
         run: |
           rm -f "$RUNNER_TEMP/private-fixture-worker.json"
           rm -rf .lab-state/android-fixture
-# Revision 2: controller probes do not require guest KVM access.
+# Revision 3: case-insensitive Android button label and predicate-based observation.
 # Production dispatch requires explicit opt-in. Development-branch workflow edits
 # run the harmless fixture using the existing authorized bootstrap tag. This is
 # not proof of narrowly scoped production lab ACLs. Configure those before promotion. No artifacts/caches,
