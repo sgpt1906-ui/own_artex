@@ -23,7 +23,21 @@ def identity(root,name):
 
 
 def main():
-    os.umask(0o077);full_roundtrip()
+    os.umask(0o077)
+    # Diagnostics are deliberately confined to disposable local-remote tests.
+    # Never enable external-tool stderr in a real cloud/credentialed publisher.
+    import evidence_checkpoint,evidence_incremental,evidence_catalog
+    original=evidence_checkpoint.command
+    def diagnosed(args,timeout=300):
+        try:return original(args,timeout)
+        except ValueError:
+            if args[0]=='rclone':
+                retry=subprocess.run(args,capture_output=True,timeout=min(timeout,30))
+                detail=('rclone '+args[1]+': '+retry.stderr.decode(errors='replace')[-500:]).replace('%','%25').replace('\r','%0D').replace('\n','%0A')
+                print('::error title=Local fixture tool diagnostic::'+detail,flush=True)
+            raise
+    evidence_checkpoint.command=evidence_incremental.command=evidence_catalog.command=diagnosed
+    full_roundtrip()
     with tempfile.TemporaryDirectory(prefix='artex-incremental-proof-') as directory:
         root=Path(directory);state=root/'state';state.mkdir(mode=0o700);workspace=root/'workspace';workspace.mkdir()
         (workspace/'fixture').write_bytes(b'HARMLESS INCREMENTAL FIXTURE')

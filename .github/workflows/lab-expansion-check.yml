@@ -29,3 +29,25 @@ jobs:
         run: python3 scripts/lab/expansion_roundtrip_test.py
 # No PAT/Drive/Tailscale/LLM credentials, public artifacts, sample execution,
 # image publication or activation-variable changes in this verification workflow.
+  windows-source-contract:
+    if: github.repository == 'sgpt1906-ui/own_artex' && github.actor == github.repository_owner
+    runs-on: windows-2025
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - name: Parse guest PowerShell without starting guest agent or changing policy
+        shell: pwsh
+        run: |
+          foreach ($path in @('scripts/lab/windows_guest_agent.ps1','scripts/lab/windows_guest_setup.ps1')) {
+            $tokens = $null
+            $errors = $null
+            $ast = [System.Management.Automation.Language.Parser]::ParseFile((Join-Path $PWD $path),[ref]$tokens,[ref]$errors)
+            if ($errors.Count -ne 0) {
+              foreach ($failure in $errors) { Write-Output "::error file=$path,line=$($failure.Extent.StartLineNumber)::$($failure.Message)" }
+              throw 'Guest script syntax rejected; no guest executed'
+            }
+            if ($null -eq $ast) { throw 'PowerShell AST unavailable' }
+          }
+          Write-Output 'PASS: source syntax only; ordinary-user guest runtime and containment remain unverified'
