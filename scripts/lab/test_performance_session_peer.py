@@ -15,6 +15,7 @@ class PeerContracts(unittest.TestCase):
         urls=[]
         def open_request(request,timeout):
             urls.append(request.full_url)
+            self.assertEqual(request.get_header('Host'),'artex-p123-http.owned.ts.net')
             if request.full_url.endswith('/api/auth/login'):
                 self.assertEqual(json.loads(request.data)['password'],'GENERATED-LOGIN-PASSWORD');result={'token':'GENERATED-JWT'}
             elif request.full_url.endswith('/api/lab/capabilities'):
@@ -30,6 +31,8 @@ class PeerContracts(unittest.TestCase):
             self.assertNotIn('GENERATED-LOGIN-PASSWORD',str(args)+str(kwargs));self.assertNotIn('GENERATED-READ-TOKEN',str(args)+str(kwargs))
             if args[0]=='tailscale':return SimpleNamespace(stdout=json.dumps({'Self':{'DNSName':'peer.owned.ts.net.'}}).encode())
             self.assertEqual(args[0],'docker');self.assertEqual(json.loads(kwargs['input'])['token'],'GENERATED-JWT')
+            self.assertEqual(json.loads(kwargs['input'])['origin'],'http://artex-p123-http.owned.ts.net')
+            self.assertEqual(json.loads(kwargs['input'])['address'],'100.64.1.2')
             return SimpleNamespace(stdout=b'OWNED READ ONLY BROWSER TEST')
         output=io.StringIO()
         with patch.dict(os.environ,env,clear=True),patch.object(peer.GitHub,'_request',return_value=(200,parent)) as get,patch.object(peer,'command',side_effect=command),patch('socket.gethostbyname',return_value='100.64.1.2') as resolve,patch('urllib.request.build_opener',return_value=SimpleNamespace(open=open_request)),contextlib.redirect_stdout(output):

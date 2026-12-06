@@ -5,11 +5,11 @@ let phase = 'input';
 (async () => {
   const input = JSON.parse(fs.readFileSync(0, 'utf8'));
   const parsed = new URL(input.origin);
-  const octets = parsed.hostname.split('.').map(Number);
-  if (parsed.protocol !== 'http:' || parsed.port || parsed.username || parsed.password || parsed.pathname !== '/' || parsed.search || parsed.hash || octets.length !== 4 || octets[0] !== 100 || octets[1] < 64 || octets[1] > 127 || octets.some(value => !Number.isInteger(value) || value < 0 || value > 255) || typeof input.token !== 'string' || input.token.length > 8192) throw Error('Private session input required');
+  const octets = String(input.address).split('.').map(Number);
+  if (parsed.protocol !== 'http:' || parsed.port || parsed.username || parsed.password || parsed.pathname !== '/' || parsed.search || parsed.hash || !/^artex-p[1-9][0-9]{0,19}-http\.[a-zA-Z0-9.-]+\.ts\.net$/.test(parsed.hostname) || octets.length !== 4 || octets[0] !== 100 || octets[1] < 64 || octets[1] > 127 || octets.some(value => !Number.isInteger(value) || value < 0 || value > 255) || typeof input.token !== 'string' || input.token.length > 8192) throw Error('Private session input required');
   const { chromium } = require(require.resolve('playwright', { paths: ['/usr/lib/node_modules', '/usr/local/lib/node_modules'] }));
   phase = 'browser';
-  const browser = await chromium.launch({ headless: true, args: ['--no-sandbox', '--disable-dev-shm-usage'] });
+  const browser = await chromium.launch({ headless: true, args: ['--no-sandbox', '--disable-dev-shm-usage', '--host-resolver-rules=MAP '+parsed.hostname+' '+input.address] });
   try {
     const context = await browser.newContext({ viewport: { width: 1440, height: 1000 }, serviceWorkers: 'block' });
     await context.route('**/*', route => {

@@ -36,7 +36,7 @@ def main():
     client=urllib.request.build_opener(urllib.request.ProxyHandler({}),NoRedirect())
     PHASE='private-session-readiness';deadline=time.monotonic()+900;origin=None;jwt=None
     def request(path,body=None,auth=None):
-        headers={'Content-Type':'application/json'}
+        headers={'Content-Type':'application/json','Host':hostname}
         if auth:headers['Authorization']='Bearer '+auth
         req=urllib.request.Request(origin+path,None if body is None else json.dumps(body).encode(),headers,method='GET' if body is None else 'POST')
         with client.open(req,timeout=15) as reply:
@@ -52,11 +52,14 @@ def main():
         except Exception:time.sleep(5)
     del password
     if not jwt:raise ValueError('private session login unavailable')
+    print('::notice title=Live peer authentication::'+json.dumps({'authenticated':True,'serve_hostname_header':True}))
     PHASE='live-capability-contract'
-    capabilities=None
-    while time.monotonic()<deadline:
+    capabilities=None;cap_deadline=min(deadline,time.monotonic()+120);diagnosed=False
+    while time.monotonic()<cap_deadline:
         try:
             value=request('/api/lab/capabilities',{},jwt)
+            if not diagnosed:
+                print('::notice title=Live peer capability diagnosis::'+json.dumps({'performance_agent':value.get('analysis_agent_key')=='binary_mobile_performance','performance_policy':value.get('execution_operator_policy')=='disposable-performance','network_android_admitted':'android-network' in value.get('dynamic_admission_profiles',[]),'windows_admitted':'windows-host' in value.get('dynamic_admission_profiles',[]),'dynamic_allocator_active':value.get('dynamic_allocator_active') is True,'plan_engine_active':value.get('deterministic_plan_engine') is True},sort_keys=True));diagnosed=True
             if (value.get('analysis_agent_key')=='binary_mobile_performance'
                     and value.get('execution_operator_policy')=='disposable-performance'
                     and value.get('dynamic_admission_profiles')==['android-network','windows-host']
@@ -73,7 +76,7 @@ def main():
     result=command('docker','run','--rm','-i','--network','host','--security-opt','no-new-privileges:true',
         '--user','10001:10001','--memory','2g','--cpus','2','--pids-limit','256',
         '-v',str(script)+':/peer.cjs:ro','--entrypoint','node',APP_IMAGE,'/peer.cjs',
-        input=json.dumps({'origin':origin,'token':jwt}).encode(),timeout=180)
+        input=json.dumps({'origin':'http://'+hostname,'address':str(address),'token':jwt}).encode(),timeout=180)
     print('::notice title=Live session independent peer::'+result.stdout.decode().strip())
     print('PASS: current-source restored live session, private authenticated independent peer/browser, performance agent and active network Android/Windows allocator; read-only, not phone proof')
 
