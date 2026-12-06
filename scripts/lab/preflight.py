@@ -58,11 +58,11 @@ def requirements(profile, result):
         failures.append("os")
     if result["architecture"].lower() not in ("amd64", "x86_64"):
         failures.append("architecture")
-    if (result["cpu_count"] or 0) < 4:
+    if (result["cpu_count"] or 0) < (2 if profile == "controller-preflight" else 4):
         failures.append("cpu")
-    if result["memory_total_bytes"] < 14 * 1024**3:
+    if result["memory_total_bytes"] < (2 if profile == "controller-preflight" else 14) * 1024**3:
         failures.append("memory")
-    if result["disk_free_bytes"] < 10 * 1024**3:
+    if result["disk_free_bytes"] < (2 if profile == "controller-preflight" else 10) * 1024**3:
         failures.append("disk")
     if profile == "android-preflight" and not result["kvm_create_vm"]:
         failures.append("kvm")
@@ -71,7 +71,7 @@ def requirements(profile, result):
 
 def main():
     parser = argparse.ArgumentParser()
-    parser.add_argument("--profile", choices=("windows-preflight", "android-preflight"), required=True)
+    parser.add_argument("--profile", choices=("windows-preflight", "android-preflight", "controller-preflight"), required=True)
     args = parser.parse_args()
     result = probe(os.environ.get("GITHUB_WORKSPACE", "."))
     failures = requirements(args.profile, result)

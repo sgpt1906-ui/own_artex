@@ -32,7 +32,7 @@ jobs:
           tags: ${{ vars.LAB_TAILSCALE_TAG || 'tag:artex' }}
           hostname: artex-fc-${{ github.run_id }}-${{ github.run_attempt }}
       - name: Measure controller allocation before session ingress
-        run: python3 scripts/lab/preflight.py --profile android-preflight
+        run: python3 scripts/lab/preflight.py --profile controller-preflight
       - name: Run private session controller and orchestrate harmless fixture
         env:
           LAB_BOOTSTRAP_SEED: ${{ secrets.TS_OAUTH_CLIENT_SECRET }}
@@ -83,6 +83,7 @@ jobs:
         run: |
           rm -f "$RUNNER_TEMP/private-fixture-worker.json"
           rm -rf .lab-state/android-fixture
+# Revision 2: controller probes do not require guest KVM access.
 # Production dispatch requires explicit opt-in. Development-branch workflow edits
 # run the harmless fixture using the existing authorized bootstrap tag. This is
 # not proof of narrowly scoped production lab ACLs. Configure those before promotion. No artifacts/caches,

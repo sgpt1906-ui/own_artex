@@ -22,6 +22,7 @@ from analysis_mcp import AnalysisClient
 from provision_analysis import private_write
 
 ROOT=Path(__file__).resolve().parents[2]
+PHASE='bootstrap'
 
 
 def identities():
@@ -66,6 +67,7 @@ def worker_config(output):
 
 
 def controller(directory):
+    global PHASE
     sid,task,caller,worker=identities()
     directory=Path(directory).absolute(); directory.mkdir(mode=0o700,parents=True,exist_ok=False)
     state=directory/'state'; state.mkdir(mode=0o700)
@@ -84,6 +86,7 @@ def controller(directory):
         '--config',str(directory/'controller.json'),'--state-dir',str(state),'--workspace',str(workspace),'--bind',host_ip()],
         env=env,stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL)
     try:
+        PHASE='controller-start'
         client=AnalysisClient(directory/'client.json')
         deadline=time.monotonic()+30
         while True:
@@ -93,6 +96,7 @@ def controller(directory):
                 time.sleep(.25)
         counters=[]
         for action in ('prepare','launch','observe','advance','observe','screen','logs','stop'):
+            PHASE='fixture-'+action
             identity=str(uuid.uuid4())
             client.call('lab_fixture_action',{'session_id':sid,'operation_id':identity,'method':'fixture.'+action})
             deadline=time.monotonic()+900
@@ -125,4 +129,6 @@ def main():
 
 if __name__=='__main__':
     try: main()
-    except Exception: raise SystemExit('Private cross-runner fixture failed; details withheld') from None
+    except Exception as exc:
+        print('::error title=Private cross-runner fixture::Fixed phase '+PHASE+' failed ('+type(exc).__name__+'); details withheld')
+        raise SystemExit(1) from None

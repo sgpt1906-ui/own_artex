@@ -83,6 +83,10 @@ def main():
                     text=cert.stderr.decode(errors='ignore').lower()
                     context['certificate_probe_rate_limit']=any(value in text for value in ('rate limit','too many certificates','retry-after'))
                     context['certificate_probe_permission_denied']=any(value in text for value in ('access denied','permission denied','not permitted'))
+                    context['certificate_probe_not_supported']=any(value in text for value in ('does not support getting tls certs','not enabled for your tailnet','https is not enabled'))
+                    context['certificate_probe_domain_rejected']=any(value in text for value in ('invalid domain','not a valid domain','domain is not allowed','valid domains'))
+                    context['certificate_probe_acme_error']='acme' in text and 'error' in text
+                    context['certificate_probe_server_error']=any(value in text for value in ('500 internal','503 service','502 bad'))
                 except subprocess.TimeoutExpired: context['certificate_probe_timeout']=True
         print('::notice title=Host Funnel fixture::'+json.dumps({'public_dns_forced':True,'ready':success,'root_auth_gate_verified':success,**last,**context}))
         if not success: raise ValueError('public host-mode Funnel readiness failed')

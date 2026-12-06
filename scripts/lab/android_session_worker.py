@@ -154,7 +154,7 @@ def main():
             evidence=[remote.request('blob',raw=raw,kind=kind) for kind,raw in blobs]
             outcome={'operation_id':identity,'state':'succeeded','result':{'observation':result,'evidence':evidence,'fixture_only':True}}
         except Exception:
-            outcome={'operation_id':identity,'state':'failed','result':{'error':'fixture action failed; outcome may be partial','fixture_only':True}}
+            outcome={'operation_id':identity,'state':'failed','result':{'error':'fixture action failed; outcome may be partial','fixture_only':True,'failure_category':'fixture_action'}}
         # A failed completion acknowledgement must not cause action replay.
         remote.request('complete',outcome)
         if operation['method']=='fixture.stop':
