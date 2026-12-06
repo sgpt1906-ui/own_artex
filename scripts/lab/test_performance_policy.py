@@ -7,7 +7,7 @@ import unittest
 from unittest.mock import patch
 import uuid
 
-from performance_policy import enabled,master,boundary,controller_origin
+from performance_policy import enabled,master,boundary,controller_origin,verify_parent
 from dynamic_sessions import arguments,worker_token
 from dynamic_scheduler import DynamicAllocator,policy_file
 from session_controller import Controller
@@ -21,6 +21,16 @@ class PerformancePolicyContracts(unittest.TestCase):
         for variable,value in (('GITHUB_ACTOR','other'),('GITHUB_REPOSITORY','other/repo'),('GITHUB_SHA','main')):
             with patch.dict(os.environ,{**ENV,variable:value},clear=True):
                 with self.assertRaises(ValueError):enabled()
+    def test_bot_requires_verified_running_owner_exact_source_parent(self):
+        value={'id':123,'head_sha':'a'*40,'status':'in_progress','event':'workflow_dispatch','actor':{'login':'sgpt1906-ui'},'repository':{'full_name':'sgpt1906-ui/own_artex'},'path':'.github/workflows/lab-performance-e2e.yml'}
+        self.assertTrue(verify_parent(value,'123','sgpt1906-ui/own_artex','a'*40))
+        for key,bad in (('id',124),('head_sha','b'*40),('status','completed'),('event','push'),('actor',{'login':'other'}),('path','.github/workflows/other.yml'),('repository',{'full_name':'other/repo'})):
+            with self.assertRaises(ValueError):verify_parent({**value,key:bad},'123','sgpt1906-ui/own_artex','a'*40)
+        with patch.dict(os.environ,{**ENV,'GITHUB_ACTOR':'github-actions[bot]'},clear=True):
+            with self.assertRaises(ValueError):enabled()
+            os.environ['ARTEX_VERIFIED_OWNER_PARENT']='true'
+            self.assertTrue(enabled())
+
     def test_roots_never_equal_profile_keys_and_all_roles_are_separated(self):
         seed='GENERATED-TEST-BOOTSTRAP-ONLY'*2
         values={master(seed,profile,run,sha) for profile in ('android-offline','android-network','windows-host') for run in ('123','124') for sha in ('a'*40,'b'*40)}

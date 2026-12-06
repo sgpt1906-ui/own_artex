@@ -31,9 +31,10 @@ on:
     paths: [.github/workflows/lab-performance-worker.yml]
 permissions:
   contents: read
+  actions: read
 jobs:
   android:
-    if: github.repository == 'sgpt1906-ui/own_artex' && github.actor == github.repository_owner && inputs.confirm_submitted_execution == true && inputs.confirm_performance_host == true && github.sha == inputs.expected_sha && (inputs.profile == 'android-network' || inputs.profile == 'android-offline')
+    if: github.repository == 'sgpt1906-ui/own_artex' && (github.actor == github.repository_owner || github.actor == 'github-actions[bot]') && inputs.confirm_submitted_execution == true && inputs.confirm_performance_host == true && github.sha == inputs.expected_sha && (inputs.profile == 'android-network' || inputs.profile == 'android-offline')
     runs-on: ubuntu-24.04
     timeout-minutes: 330
     steps:
@@ -77,6 +78,7 @@ jobs:
       - name: Derive only this parent/profile/session authority before ingress
         shell: python
         env:
+          ARTEX_PARENT_READ_TOKEN: ${{ github.token }}
           ARTEX_PERFORMANCE_MODE: 'true'
           ARTEX_PERFORMANCE_BOOTSTRAP_SEED: ${{ secrets.TS_OAUTH_CLIENT_SECRET }}
           SESSION_ID: ${{ inputs.session_id }}
@@ -103,7 +105,7 @@ jobs:
             sudo rm -f /etc/apparmor.d/artex-dynamic-bwrap
           fi
   windows:
-    if: github.repository == 'sgpt1906-ui/own_artex' && github.actor == github.repository_owner && inputs.confirm_submitted_execution == true && inputs.confirm_performance_host == true && github.sha == inputs.expected_sha && inputs.profile == 'windows-host'
+    if: github.repository == 'sgpt1906-ui/own_artex' && (github.actor == github.repository_owner || github.actor == 'github-actions[bot]') && inputs.confirm_submitted_execution == true && inputs.confirm_performance_host == true && github.sha == inputs.expected_sha && inputs.profile == 'windows-host'
     runs-on: windows-2025
     timeout-minutes: 330
     steps:
@@ -134,6 +136,7 @@ jobs:
       - name: Derive only this parent/profile/session authority before ingress
         shell: python
         env:
+          ARTEX_PARENT_READ_TOKEN: ${{ github.token }}
           ARTEX_PERFORMANCE_MODE: 'true'
           ARTEX_PERFORMANCE_BOOTSTRAP_SEED: ${{ secrets.TS_OAUTH_CLIENT_SECRET }}
           SESSION_ID: ${{ inputs.session_id }}

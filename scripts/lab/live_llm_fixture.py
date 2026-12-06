@@ -89,11 +89,14 @@ store.db.close()
     # The list API deliberately omits detail. Fetch only this disposable
     # conversation's error detail for classification; never publish raw text.
     for item in messages.get('items',[]):
-        if isinstance(item,dict) and (item.get('is_error') or item.get('kind')=='error') and type(item.get('seq')) is int:
+        if isinstance(item,dict) and item.get('kind')!='user' and type(item.get('seq')) is int:
             _,detail=bootstrap.request('GET',f"/api/conversations/{cid}/messages/{item['seq']}",token=auth,timeout=15)
             item['fixture_private_detail']=detail
     transcript=json.dumps(messages).lower()
     print('::notice title=Owned model turn diagnosis::'+json.dumps({
+        'activity_kinds':{kind:sum(1 for item in messages.get('items',[]) if isinstance(item,dict) and item.get('kind')==kind) for kind in ('user','text','error','result','tool_use','tool_result','assistant','warning')},
+        'provider_missing':any(marker in transcript for marker in ('no llm','no profile','no model','not configured','no api key','no available')),
+        'provider_auth_error_code':any(marker in transcript for marker in ('401','403','400','413','429')),
         'error_activities':sum(1 for item in messages.get('items',[]) if isinstance(item,dict) and (item.get('is_error') or item.get('kind')=='error')),
         'provider_auth_error':any(marker in transcript for marker in ('unauthorized','invalid api key','http 401','status 401')),
         'provider_rate_limit':any(marker in transcript for marker in ('rate limit','too many requests','http 429','status 429')),

@@ -124,7 +124,8 @@ class DynamicAllocator:
             and run.get('display_title')=='Allocated private dynamic '+profile+' '+sid
             and run.get('head_sha')==self.policy['expected_sha'] and run.get('event')=='workflow_dispatch'
             and run.get('path')=='.github/workflows/'+self.workflow(profile) and isinstance(run.get('actor'),dict)
-            and run['actor'].get('login','').lower()==self.github.repository.split('/')[0].lower()]
+            and (run['actor'].get('login','').lower()==self.github.repository.split('/')[0].lower()
+                or ('performance_parent_run_id' in self.policy and run['actor'].get('login')=='github-actions[bot]'))]
         if len(matches)>1:raise ValueError('duplicate dynamic allocations require reconciliation')
         if not matches:
             with store.lock,store.db:store.db.execute('UPDATE dynamic_allocations SET updated=? WHERE session=?',(int(time.time()),sid))

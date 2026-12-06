@@ -91,6 +91,7 @@ permissions:
   contents: read
   packages: read
   models: read
+  actions: write
 
 # Single-writer global lock: never run two live sessions against the same Drive state.
 concurrency:
@@ -504,7 +505,7 @@ jobs:
           ARTEX_WORKER_ACL_REVIEWED: ${{ vars.ARTEX_WORKER_ACL_REVIEWED }}
           ARTEX_ALLOCATED_CONTROLLER_ORIGIN: ${{ vars.ARTEX_ALLOCATED_CONTROLLER_ORIGIN }}
           ARTEX_STATIC_TOOLBOX_IMAGE: ${{ vars.ARTEX_STATIC_TOOLBOX_IMAGE }}
-          ARTEX_LAB_PAT: ${{ secrets.ARTEX_LAB_PAT }}
+          ARTEX_LAB_PAT: ${{ inputs.performance_host_mode && github.token || secrets.ARTEX_LAB_PAT }}
           ARTEX_WORKER_DERIVATION_KEY: ${{ secrets.ARTEX_WORKER_DERIVATION_KEY }}
           ARTEX_STATIC_WORKER_DERIVATION_KEY: ${{ secrets.ARTEX_STATIC_WORKER_DERIVATION_KEY }}
         run: |

@@ -17,7 +17,7 @@ def enabled():
     if os.environ.get('ARTEX_PERFORMANCE_MODE')!='true':return False
     repository=os.environ.get('GITHUB_REPOSITORY','')
     owner=repository.split('/')[0]
-    if (repository!='sgpt1906-ui/own_artex' or os.environ.get('GITHUB_ACTOR','').lower()!=owner.lower()
+    if (repository!='sgpt1906-ui/own_artex' or (os.environ.get('GITHUB_ACTOR','').lower()!=owner.lower() and not (os.environ.get('GITHUB_ACTOR')=='github-actions[bot]' and os.environ.get('ARTEX_VERIFIED_OWNER_PARENT')=='true'))
             or not re.fullmatch('[0-9a-f]{40}',os.environ.get('GITHUB_SHA',''))):
         raise ValueError('explicit owner/current-source performance policy required')
     return True
@@ -43,3 +43,17 @@ def controller_origin(parent_run_id,status):
     ip=ipaddress.ip_address(socket.gethostbyname(hostname))
     if ip.version!=4 or ip not in ipaddress.ip_network('100.64.0.0/10'):raise ValueError('private tailnet controller required')
     return 'http://'+str(ip)+':8793'
+
+
+def verify_parent(value,parent_run_id,repository,sha):
+    """Validate a bot dispatch against its running owner-initiated controller."""
+    if not re.fullmatch(r'[1-9][0-9]{0,19}',str(parent_run_id)) or repository!='sgpt1906-ui/own_artex':
+        raise ValueError('fixed parent identity required')
+    if (not isinstance(value,dict) or value.get('id')!=int(parent_run_id)
+            or value.get('head_sha')!=sha or value.get('status')!='in_progress'
+            or value.get('event')!='workflow_dispatch'
+            or value.get('actor',{}).get('login','').lower()!=repository.split('/')[0].lower()
+            or value.get('path') not in ('.github/workflows/run-artex.yml','.github/workflows/lab-performance-e2e.yml')
+            or value.get('repository',{}).get('full_name')!=repository):
+        raise ValueError('running exact-source owner parent required')
+    return True

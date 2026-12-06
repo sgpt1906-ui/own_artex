@@ -12,6 +12,7 @@ on:
     paths: [.github/workflows/lab-performance-e2e.yml]
 permissions:
   contents: read
+  actions: write
 concurrency:
   group: owned-performance-e2e
   cancel-in-progress: false
@@ -41,7 +42,7 @@ jobs:
           docker build -f Dockerfile.lab-static -t artex-lab-static:test .
       - name: Actual scheduler dispatch through scoped gateway to disposable Windows and network Android
         env:
-          ARTEX_LAB_PAT: ${{ secrets.ARTEX_LAB_PAT }}
+          ARTEX_LAB_PAT: ${{ github.token }}
           ARTEX_PERFORMANCE_BOOTSTRAP_SEED: ${{ secrets.TS_OAUTH_CLIENT_SECRET }}
         run: python3 scripts/lab/performance_e2e.py
 # Does not restore/mutate user Drive, start a production session or publish data.

@@ -94,7 +94,7 @@ class WorkflowSecurity(unittest.TestCase):
         self.assertIn('inputs.performance_host_mode == true',data['jobs']['run-artex']['if'])
         self.assertIn('models',data['permissions']);self.assertEqual(data['permissions']['models'],'read')
         worker=yaml.safe_load((ROOT/'.github/workflows/lab-performance-worker.yml').read_text())
-        self.assertEqual(worker['permissions'],{'contents':'read'})
+        self.assertEqual(worker['permissions'],{'contents':'read','actions':'read'})
         self.assertEqual(set(worker['jobs']),{'android','windows'})
         for job in worker['jobs'].values():
             for guard in ('github.actor == github.repository_owner','github.sha == inputs.expected_sha','inputs.confirm_performance_host == true','inputs.confirm_submitted_execution == true'):
