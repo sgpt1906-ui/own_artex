@@ -111,7 +111,9 @@ class Runtime:
             else:
                 from windows_host_transport import WindowsHostProcess
                 self.phase='windows-agent'
-                self.runtime=WindowsHostProcess(self.root/'agent',self.remote.sid,accept_unisolated_host=True,stop_event=self.stop)
+                def windows_diagnostic(value):
+                    print('::notice title=Windows worker protocol::'+json.dumps(value,sort_keys=True),flush=True)
+                self.runtime=WindowsHostProcess(self.root/'agent',self.remote.sid,accept_unisolated_host=True,stop_event=self.stop,startup_diagnostic=windows_diagnostic)
                 count=(self.description['sample']['length']+65535)//65536+2
                 operations=[identity(opid,'transfer:'+str(index)) for index in range(count)]
                 if self.stop.is_set():raise ValueError('stop observed before EXE staging')
@@ -119,7 +121,7 @@ class Runtime:
                 result=self.runtime.stage_sample(self.payload,self.description['sample']['sha256'],operations)
                 self.prepared=opaque(result['sample_id'])
             return {'prepared':True,'sample_execution_observed':False},[]
-        self.phase='fixed-action'
+        self.phase=method
         if self.runtime is None or self.prepared is None:raise ValueError('explicit preparation required')
         if self.remote.profile in ('android-offline','android-network'):
             mapping={'dynamic.launch':'android.launch','dynamic.observe':'android.observe','dynamic.screen':'android.screen',
@@ -186,7 +188,9 @@ class Runtime:
             # A bounded baseline observation window, with committed snapshots
             # visible while this operation is still in progress.
             for _ in range(3):
+                self.phase='baseline-live-capture'
                 self.capture_live()
+                self.phase='baseline-observe-wait'
                 if self.stop.wait(5):raise ValueError('stop observed during baseline observation')
         artifacts=list(captured)
         if isinstance(result.get('evidence'),dict):artifacts.append(self.artifact(result['evidence']))

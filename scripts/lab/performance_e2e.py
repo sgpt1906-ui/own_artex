@@ -48,7 +48,7 @@ def main():
         def private(path,value):path.write_text(json.dumps(value));path.chmod(0o600)
         private(root/'controller.json',{'caller_token':caller,'workers':{}})
         private(root/'policy.json',{'version':1,'source_sha':sha,'reviewed_source_sha':sha,'profiles':list(profiles),'windows_host_risk_accepted':True})
-        process_names=[]
+        process_names=[];allocator=None;store=None
         try:
             PHASE='actual-controller-gateway'
             command('docker','network','create',network)
@@ -134,8 +134,19 @@ def main():
                     'real_sample_transfer':True,'all_actions_succeeded':True,'evidence_hashes_verified':True,
                     'owned_apk_https_200':network_seen if profile=='android-network' else None,'isolation_required':False,
                     'scope':'repository-owned bytes only, not arbitrary-sample outcome guarantee'},sort_keys=True))
-            store.db.close()
         finally:
+            # Cancel only verified child allocations belonging to this proof.
+            # Do this before removing the controller, including failed proofs.
+            if allocator is not None and store is not None:
+                for sid,profile in store.db.execute('SELECT session,profile FROM dynamic_allocations').fetchall():
+                    try:
+                        current=store.session(sid)
+                        if current['state'] not in ('finished','failed','lost','cancelled'):
+                            store.transition(sid,'cancelled',current['revision'])
+                        allocator.reconcile(sid,allocator.runs(profile))
+                    except Exception:
+                        print('::warning title=Owned child cleanup::Verified cancellation unresolved; inspect child workflow state, no redispatch')
+                store.db.close()
             for name in reversed(process_names):subprocess.run(['docker','rm','-fv',name],capture_output=True,timeout=45)
             subprocess.run(['docker','network','rm',network],capture_output=True,timeout=30)
 
