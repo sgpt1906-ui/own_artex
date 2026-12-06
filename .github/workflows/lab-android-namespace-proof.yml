@@ -34,6 +34,19 @@ jobs:
           sudo chown root:"$(id -gn)" /dev/kvm
           sudo chmod 0660 /dev/kvm
           python3 scripts/lab/preflight.py --profile android-preflight
+      - name: Grant only the fixture launcher permission to create user namespaces
+        run: |
+          set -euo pipefail
+          # Ubuntu 24.04 AppArmor restricts unprivileged namespace creation.
+          # Do NOT disable that kernel restriction globally or run bwrap as root.
+          if [ "$(cat /sys/module/apparmor/parameters/enabled 2>/dev/null || true)" = Y ]; then
+            command -v apparmor_parser
+            printf '%s\n' 'abi <abi/4.0>,' 'include <tunables/global>' 'profile artex-owned-bwrap /usr/bin/bwrap flags=(unconfined) {' '  userns,' '}' | sudo tee /etc/apparmor.d/artex-owned-bwrap > /dev/null
+            sudo apparmor_parser -r /etc/apparmor.d/artex-owned-bwrap
+          fi
+          bwrap --unshare-all --die-with-parent --cap-drop ALL \
+            --ro-bind /usr /usr --ro-bind /lib /lib --ro-bind /lib64 /lib64 \
+            --proc /proc --dev /dev /usr/bin/true
       - name: Prepare dedicated reviewed no-Google emulator SDK without starting it on host
         run: |
           set -euo pipefail
@@ -55,6 +68,10 @@ jobs:
         if: always()
         run: |
           rm -rf "$RUNNER_TEMP/artex-offline-sdk" .lab-state/android-fixture
+          if [ -f /etc/apparmor.d/artex-owned-bwrap ]; then
+            sudo apparmor_parser -R /etc/apparmor.d/artex-owned-bwrap || true
+            sudo rm -f /etc/apparmor.d/artex-owned-bwrap
+          fi
 # UNVERIFIED until owner dispatch. Registration-only push cannot pass the
 # exact manual input guards. No secrets, OAuth, package publication,
 # artifact/cache upload, submitted APK ingress or activation-variable mutation.

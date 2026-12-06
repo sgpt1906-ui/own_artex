@@ -27,6 +27,9 @@ class SessionRequests:
         identity=str(uuid.UUID(bytes=hashlib.sha256(('manual-session:'+request_id).encode()).digest()[:16],version=4))
         store=self.store
         with store.lock,store.db:
+            # Serialize the read/insert decision across independent controller
+            # connections too, not merely threads sharing this Python lock.
+            store.db.execute('BEGIN IMMEDIATE')
             previous=store.db.execute('SELECT digest,session FROM session_requests WHERE id=?',(request_id,)).fetchone()
             if previous:
                 if previous!=(digest,identity):raise ValueError('session reservation request identity conflict')

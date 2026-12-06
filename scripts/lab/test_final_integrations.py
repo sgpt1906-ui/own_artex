@@ -29,6 +29,30 @@ class FinalIntegration(unittest.TestCase):
         self.assertEqual(first['session_id'],second['session_id']);self.assertTrue(second['existing'])
         self.assertEqual(self.store.db.execute('SELECT count(*) FROM sessions').fetchone()[0],1)
         self.assertEqual(self.store.db.execute('SELECT count(*) FROM events').fetchone()[0],1)
+    def test_reservation_is_serialized_across_independent_connections(self):
+        from concurrent.futures import ThreadPoolExecutor
+        from types import SimpleNamespace
+        from threading import Barrier
+        from evidence_store import EvidenceStore
+        from session_requests import SessionRequests
+        stores=[EvidenceStore(self.root/'state'/'evidence') for _ in range(8)]
+        clients=[SessionRequests(SimpleNamespace(evidence=store,samples=self.controller.samples)) for store in stores]
+        barrier=Barrier(len(clients));request=identity()
+        def invoke(client):
+            barrier.wait(timeout=10)
+            return client.reserve(request,self.task,'static',self.sample)
+        try:
+            with ThreadPoolExecutor(max_workers=len(clients)) as executor:results=list(executor.map(invoke,clients))
+            self.assertEqual(len({row['session_id'] for row in results}),1)
+            self.assertEqual(sum(not row['existing'] for row in results),1)
+            self.assertEqual(self.store.db.execute('SELECT count(*) FROM events').fetchone()[0],1)
+        finally:
+            for store in stores:store.db.close()
+    def test_reservation_rolls_back_request_session_and_event_together(self):
+        with patch.object(self.store,'_event',side_effect=ValueError('injected event failure')):
+            with self.assertRaises(ValueError):self.reserve()
+        self.assertEqual(self.store.db.execute('SELECT count(*) FROM sessions').fetchone()[0],0)
+        self.assertEqual(self.store.db.execute('SELECT count(*) FROM session_requests').fetchone()[0],0)
     def test_request_conflict_is_not_a_second_session(self):
         request=identity();self.reserve(request)
         with self.assertRaises(ValueError):self.controller.session_requests.reserve(request,identity(),'static',self.sample)
