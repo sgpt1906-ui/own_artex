@@ -235,7 +235,8 @@ export function AnalysisWorkbench({ profile, sampleId, sessionId, onSelectSessio
             <article key={plan.plan_id} className="space-y-2 rounded border p-3 text-xs">
               <div className="flex flex-wrap justify-between gap-2">
                 <strong>
-                  {plan.profile} · {plan.state}{plan.static_baseline_plan_id ? ` · linked static plan ${plan.static_baseline_plan_id}` : ""}
+                  {plan.profile} · {plan.state}
+                  {plan.static_baseline_plan_id ? ` · linked static plan ${plan.static_baseline_plan_id}` : ""}
                 </strong>
                 <span>revision {plan.revision}</span>
               </div>
@@ -253,8 +254,8 @@ export function AnalysisWorkbench({ profile, sampleId, sessionId, onSelectSessio
               )}
               {plan.terminal_report && (
                 <p className="break-all font-mono">
-                  Partial-outcome report: {plan.terminal_report.report_id} · blob {plan.terminal_report.blob_id}.
-                  This records interruption or failure, not successful execution or cleanup.
+                  Partial-outcome report: {plan.terminal_report.report_id} · blob {plan.terminal_report.blob_id}. This
+                  records interruption or failure, not successful execution or cleanup.
                 </p>
               )}
               {plan.final_report && (
@@ -431,13 +432,19 @@ export function AnalysisWorkbench({ profile, sampleId, sessionId, onSelectSessio
                       void perform(async () => {
                         if (!sessionId) return;
                         const reference = reserveRecipe(sessionId, extension.name, extension.revision);
-                        const result = await call<{ batch_id: string; extension: { name: string; revision: number } }>(`sessions/${reference.sessionId}/extension-invoke`, {
-                          name: extension.name,
-                          revision: extension.revision,
-                          batch_id: reference.batchId,
-                        });
-                        if (result.batch_id !== reference.batchId || result.extension?.name !== reference.name
-                          || result.extension.revision !== reference.revision)
+                        const result = await call<{ batch_id: string; extension: { name: string; revision: number } }>(
+                          `sessions/${reference.sessionId}/extension-invoke`,
+                          {
+                            name: extension.name,
+                            revision: extension.revision,
+                            batch_id: reference.batchId,
+                          },
+                        );
+                        if (
+                          result.batch_id !== reference.batchId ||
+                          result.extension?.name !== reference.name ||
+                          result.extension.revision !== reference.revision
+                        )
                           throw new Error("Recipe acknowledgement identity mismatch; retain the original invocation.");
                         setPreview(JSON.stringify(result, null, 2));
                       })

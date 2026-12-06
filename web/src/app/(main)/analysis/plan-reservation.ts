@@ -4,7 +4,11 @@ import { recoveryKey } from "./browser-recovery-key";
 
 const KEY = "artex.analysis.pending-plan.v1";
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
-export type PendingPlan = { plan_id: string; profile: "static" | "android-fixture" | "android-offline" | "windows-host"; sample_id: string | null };
+export type PendingPlan = {
+  plan_id: string;
+  profile: "static" | "android-fixture" | "android-offline" | "windows-host";
+  sample_id: string | null;
+};
 
 export function pendingPlan(): PendingPlan | null {
   const raw = window.sessionStorage.getItem(recoveryKey(KEY));

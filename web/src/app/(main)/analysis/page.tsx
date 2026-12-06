@@ -5,7 +5,7 @@ import { useEffect, useRef, useState } from "react";
 import { analysisDigest, analysisUuid } from "@/lib/analysis-crypto";
 import { apiFetch } from "@/lib/api-fetch";
 
-import { acknowledgeAction, pendingAction, reserveAction, type PendingAction } from "./action-reservation";
+import { acknowledgeAction, type PendingAction, pendingAction, reserveAction } from "./action-reservation";
 import { AnalysisAgentLaunch } from "./analysis-agent-launch";
 import { AnalysisArtifactBrowser } from "./analysis-artifact-browser";
 import { AnalysisReadinessPanel } from "./analysis-readiness-panel";
@@ -255,8 +255,13 @@ export default function AnalysisPage() {
       if (!previous) throw new Error("No pending same-tab reservation is available; browse existing sessions instead.");
       body = previous;
     } else {
-      if (!["static", "android-fixture", "android-offline", "windows-host"].includes(profile)) throw new Error("Unsupported session profile.");
-      body = reserveIdentity({ task_id: task, profile: profile as Reservation["profile"], sample_id: profile !== "android-fixture" ? sample : null });
+      if (!["static", "android-fixture", "android-offline", "windows-host"].includes(profile))
+        throw new Error("Unsupported session profile.");
+      body = reserveIdentity({
+        task_id: task,
+        profile: profile as Reservation["profile"],
+        sample_id: profile !== "android-fixture" ? sample : null,
+      });
     }
     setReservationRecovery(true);
     const value = await request<Session & { request_id: string }>("sessions/reserve", body);
@@ -454,8 +459,8 @@ export default function AnalysisPage() {
             <p className="rounded border border-amber-500/60 p-3 text-xs">
               {session.profile === "windows-host"
                 ? "Direct Windows-host execution is NOT malware isolation. A filtered token and disposable runner do not prevent same-account host tampering."
-                : "Submitted APK execution requires an offline namespace worker. Policy admission is not proof of successful provisioning or containment."}
-              {" "}Use a plan for the fixed prepare → launch → observe → screen → logs → stop sequence.
+                : "Submitted APK execution requires an offline namespace worker. Policy admission is not proof of successful provisioning or containment."}{" "}
+              Use a plan for the fixed prepare → launch → observe → screen → logs → stop sequence.
             </p>
           )}
           <AnalysisResultsPanel sessionId={selected} profile={session?.profile} />
@@ -500,7 +505,10 @@ export default function AnalysisPage() {
           )}
           {session && ["android-fixture", "android-offline", "windows-host"].includes(session.profile) && (
             <div className="flex flex-wrap gap-2">
-              {(session.profile === "android-fixture" ? actions : ["prepare", "launch", "observe", "screen", "logs", "stop"]).map((action) => (
+              {(session.profile === "android-fixture"
+                ? actions
+                : ["prepare", "launch", "observe", "screen", "logs", "stop"]
+              ).map((action) => (
                 <button
                   type="button"
                   key={action}
@@ -508,14 +516,20 @@ export default function AnalysisPage() {
                   className="rounded border px-3 py-2 text-xs capitalize disabled:opacity-40"
                   onClick={() =>
                     void perform(async () => {
-                      const original = reserveAction(session.session_id, `${session.profile === "android-fixture" ? "fixture" : "dynamic"}.${action}`);
+                      const original = reserveAction(
+                        session.session_id,
+                        `${session.profile === "android-fixture" ? "fixture" : "dynamic"}.${action}`,
+                      );
                       setOperation(original.operationId);
                       setUncertainAction(original);
-                      const value = await request<{ operation_id: string; method: string }>(`sessions/${original.sessionId}/submit`, {
-                        operation_id: original.operationId,
-                        method: original.method,
-                        params: {},
-                      });
+                      const value = await request<{ operation_id: string; method: string }>(
+                        `sessions/${original.sessionId}/submit`,
+                        {
+                          operation_id: original.operationId,
+                          method: original.method,
+                          params: {},
+                        },
+                      );
                       if (value.operation_id !== original.operationId || value.method !== original.method)
                         throw new Error("Action acknowledgement identity mismatch; recover the original action.");
                       acknowledgeAction(original.operationId);
@@ -541,11 +555,14 @@ export default function AnalysisPage() {
                 onClick={() =>
                   void perform(async () => {
                     const original = uncertainAction;
-                    const value = await request<{ operation_id: string; method: string }>(`sessions/${original.sessionId}/submit`, {
-                      operation_id: original.operationId,
-                      method: original.method,
-                      params: {},
-                    });
+                    const value = await request<{ operation_id: string; method: string }>(
+                      `sessions/${original.sessionId}/submit`,
+                      {
+                        operation_id: original.operationId,
+                        method: original.method,
+                        params: {},
+                      },
+                    );
                     if (value.operation_id !== original.operationId || value.method !== original.method)
                       throw new Error("Action acknowledgement identity mismatch; no new action was sent.");
                     acknowledgeAction(original.operationId);

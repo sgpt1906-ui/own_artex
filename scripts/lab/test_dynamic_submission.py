@@ -153,6 +153,22 @@ class SubmittedDynamicContracts(unittest.TestCase):
         self.controller.plans.cancel(plan['plan_id'],plan['revision'])
         self.assertEqual(self.controller.plans.get(baseline['plan_id'])['state'],'cancelled')
         self.assertEqual(self.store.session(baseline['session_id'])['state'],'cancelled')
+    def test_evidence_quota_cannot_block_bounded_terminal_stop_journal(self):
+        self.admit();sid=self.reserve();self.controller.submit(sid,identity(),'dynamic.prepare',{})
+        before=self.store.durability()['local_sequence']
+        with patch.object(self.store,'_capacity',side_effect=ValueError('quota exceeded')):
+            cancelled=self.store.transition(sid,'cancelled',0)
+        self.assertEqual(cancelled['state'],'cancelled')
+        self.assertGreater(self.store.durability()['local_sequence'],before)
+        self.assertEqual(self.store.db.execute('SELECT state FROM operations WHERE session=?',(sid,)).fetchone()[0],'cancelled')
+    def test_parent_stop_precedes_auxiliary_report_failure(self):
+        self.admit();plan=self.controller.plans.create(identity(),'android-offline',self.sample)
+        plan=self.controller.plans.advance(plan['plan_id'])
+        with patch.object(self.controller.findings,'report',side_effect=ValueError('injected report failure')):
+            with self.assertRaises(ValueError):self.controller.plans.cancel(plan['plan_id'],plan['revision'])
+        self.assertEqual(self.store.session(plan['session_id'])['state'],'cancelled')
+        baseline=self.controller.plans.get(plan['static_baseline_plan_id'])
+        self.assertEqual(self.store.session(baseline['session_id'])['state'],'cancelled')
     def test_plan_keyset_walk_can_reach_children_newer_than_first_page(self):
         self.admit()
         parents=[self.controller.plans.create(identity(),'android-offline',self.sample) for _ in range(101)]

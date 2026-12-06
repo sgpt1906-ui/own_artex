@@ -9,10 +9,14 @@ import vm from "node:vm";
 const base = new URL("../src/app/(main)/analysis/", import.meta.url);
 const sources = Object.fromEntries(
   await Promise.all(
-    ["browser-recovery-key", "session-reservation", "agent-launch-journal", "plan-reservation", "action-reservation", "recipe-reservation"].map(async (name) => [
-      name,
-      await readFile(new URL(`${name}.ts`, base), "utf8"),
-    ]),
+    [
+      "browser-recovery-key",
+      "session-reservation",
+      "agent-launch-journal",
+      "plan-reservation",
+      "action-reservation",
+      "recipe-reservation",
+    ].map(async (name) => [name, await readFile(new URL(`${name}.ts`, base), "utf8")]),
   ),
 );
 
@@ -163,7 +167,6 @@ test("launch journal stores references, not objective/sample/token material", ()
     "version",
   ]);
 });
-
 
 test("plan reservation survives reload without changing its exact target", () => {
   const tab = browser();

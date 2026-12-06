@@ -79,9 +79,15 @@ CREATE TABLE IF NOT EXISTS operations(id TEXT PRIMARY KEY, session TEXT NOT NULL
         if len(files)>=self.max_objects or used+extra>self.max_bytes:
             raise ValueError('evidence storage pressure')
 
-    def _event(self,sid,kind,body):
+    def _event(self,sid,kind,body,*,emergency=False):
         raw = encoded(body).decode()
-        self._capacity(len(raw)+4096)
+        if emergency:
+            # Quota backpressure must not prevent a bounded terminal stop from
+            # being journaled. SQLite/disk errors still propagate; no durability
+            # is claimed without the same-transaction event sequence.
+            if kind!='session.state' or set(body)!={'previous','state'} or body['state'] not in ('cancelled','failed'):
+                raise ValueError('fixed terminal emergency event required')
+        else:self._capacity(len(raw)+4096)
         cursor = self.db.execute('INSERT INTO events(session,kind,body,created) VALUES (?,?,?,?)',
                                  (sid,kind,raw,int(time.time())))
         return cursor.lastrowid
@@ -149,7 +155,7 @@ CREATE TABLE IF NOT EXISTS operations(id TEXT PRIMARY KEY, session TEXT NOT NULL
             if changed != 1: raise ValueError('state conflict')
             if state in ('cancelled','failed'):
                 self.db.execute("UPDATE operations SET state='cancelled',updated=? WHERE session=? AND state='queued'",(int(time.time()),sid))
-            self._event(sid,'session.state',{'previous':current['state'],'state':state})
+            self._event(sid,'session.state',{'previous':current['state'],'state':state},emergency=state in ('cancelled','failed'))
         return self.session(sid)
 
     def event(self,sid,kind,body):

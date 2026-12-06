@@ -152,12 +152,19 @@ class Plans:
             plan=self.get(plan_id)
             if plan['revision']!=revision:raise ValueError('plan revision conflict')
             if plan['state'] in ('finished','failed','cancelled','lost'):return plan
+            session=self.store.session(plan['session_id'])
+            parent_stop_requested=False
+            # Revoke acceptance of new parent actions before auxiliary report
+            # assembly or sibling cancellation can fail under storage pressure.
+            if session['state'] not in ('finished','failed','cancelled','lost'):
+                session=self.store.transition(session['session_id'],'cancelled',session['revision'])
+                parent_stop_requested=True
             baseline_id=plan.get('static_baseline_plan_id')
             if baseline_id:
                 baseline=self.store.db.execute('SELECT revision,state FROM analysis_plans WHERE id=?',(baseline_id,)).fetchone()
                 if baseline and baseline[1] not in ('finished','failed','cancelled','lost'):
-                    self.cancel(baseline_id,baseline[0])
-            session=self.store.session(plan['session_id'])
+                    try:self.cancel(baseline_id,baseline[0])
+                    except Exception:print('Linked static cancellation/report unresolved; parent session already stopped accepting actions',flush=True)
             if plan_static_tools.cancel(self.controller,plan):
                 if session['state'] not in ('finished','failed','cancelled','lost'):
                     self.store.transition(session['session_id'],'cancelled',session['revision'])
@@ -165,7 +172,7 @@ class Plans:
             if session['state']=='finished':
                 return self._finish(plan,'session_completed_before_plan_cancellation')
             if session['state'] in ('failed','cancelled','lost'):
-                return self._halt(plan,session['state'],'session_completed_before_plan_cancellation')
+                return self._halt(plan,session['state'],'operator_or_agent_cancelled; cleanup_not_implied' if parent_stop_requested else 'session_completed_before_plan_cancellation')
             if session['state'] not in ('finished','failed','cancelled','lost'):
                 self.store.transition(session['session_id'],'cancelled',session['revision'])
             return self._halt(plan,'cancelled','operator_or_agent_cancelled; cleanup_not_implied')

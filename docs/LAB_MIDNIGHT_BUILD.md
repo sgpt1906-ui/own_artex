@@ -80,3 +80,31 @@ Resource-boundary source review also found that deduplicating only uploads could
 Latest source refinements: recipe invocation references now survive same-tab reload under the authenticated account namespace, retaining the same target/version/batch even after acknowledgement; this closes a reload-induced fresh-macro replay risk introduced by dynamic recipes. Model capability output now describes each submitted profile's fixed argument keys, navigation keys, network/boundary limits, static prerequisite and bounded file export without equating admission with readiness. Both the Windows launcher and actual child independently query non-elevated medium token integrity before ingress. Dynamic allocator private policy/state/lock readers enforce bounded owned no-follow files. Main activation now requests private gateway ingress before starting the dynamic allocator. CI source was extended to include the authored independent-peer contracts and source-gate regression cases, but nothing has been pushed or executed.
 
 Read-only inspection of previous CI 47660827359 confirms the failed job is `go`, step `go test -race`; its existing annotation still contains only exit code 1. No failing package/test identity was available from those annotations. The new annotation wrapper has not been run and is not a repair or proof that the old race failure is resolved.
+
+Local source checkpoint commit: `43072cb` (50 files, 2,309 insertions / 139 deletions), not pushed and not verified. Subsequent cancellation review found that an auxiliary linked-static report failure could otherwise delay the parent's cancellation. Parent session cancellation now precedes sibling/report work. Bounded cancelled/failed session-state events bypass ordinary evidence quota backpressure while remaining in the same SQLite transaction and event-sequence journal; actual database/disk failures still propagate. Thus a quota rejection cannot silently prevent the normal stop journal or falsely leave durability high-water unchanged. Additional inert contract source covers report-failure ordering and terminal-stop journaling under quota rejection; still no tests run.
+
+## Explicit source-build phase end — verification may begin
+
+The planned implementation phase has now ended for the supported static + offline Android APK + direct unisolated Windows EXE paths. The end-to-end source inventory is the controller/admission/scoped worker protocol, same-sample static prerequisite, trusted allocator, two hosted child workflows, profile/session bootstrap, Android/Windows adapters, private live screenshots/logs/files, fixed model tools and reusable recipes, browser identity recovery, evidence-linked reports, cancellation/reconciliation, encrypted persistence/restore integration and independent-peer diagnostics. The last source-only fix prioritized parent stop and its durable terminal journal over auxiliary report assembly.
+
+No test, syntax checker, compiler, application, worker, emulator, hosted dispatch, push or deployment ran before this checkpoint. Verification starts only after it. Subsequent code changes should be verification-driven repairs, not claims that earlier unverified code already worked.
+
+This checkpoint is **not full task completion, activation, containment proof or production release**. Dynamic admission stays default-off absent reviewed exact-source policies, distinct configured tailnet identities/ACLs and explicit Windows-host risk acceptance. Android full-network behavior is not implemented by the offline profile; host/provider controls can limit Windows execution/network access. Actual hosted token/desktop/emulator behavior, private UI reachability, previous CI race failure, model tool-call outcomes, encrypted restore and complete uploaded-file end-to-end behavior still need verification. No merge/deployment is authorized merely by this phase marker.
+
+## Post-build verification results (current worktree)
+
+Verification started only after the explicit phase-end checkpoint above.
+
+- Python lab suite: **277 passed** (run twice after the final cancellation changes).
+- Independent-peer mocked contracts: **5 passed**; workflow/source guards: **9 passed**; private Serve policy: **8 passed**.
+- Snapshot manager clean-restore/corruption/fresh-guard/retention/stop-signal/private broker-ledger checks: **PASS**.
+- New Python worker/protocol modules compile: **PASS**.
+- TypeScript `tsc --noEmit`: **PASS**.
+- Dedicated evidence/recovery/crypto frontend tests: **18 passed**; full discovered frontend tests with alias registration: **277 passed** (18 are included, not additional independent coverage).
+- Next static build: **PASS, 34 pages**. This does not validate the Go-hosted API routes, phone browser or private Serve access.
+- Biome CI: exit **0**, with **149 warnings / 659 informational diagnostics**, not a warning-free result.
+- `git diff --check`: **PASS**.
+
+A formatter command initially expanded to the whole web tree because its Git pathspec was evaluated from the web subdirectory. All 57 formatter-only changes outside the intended web change set were immediately reverted; only intended analysis/recovery formatting remains. No unrelated web behavior changes were retained.
+
+The local sandbox currently has no Go, Docker or PostgreSQL executable on PATH, so no local Go race/Postgres/container/Android/Windows runtime proof is claimed. Hosted CI is the next verification step. No dynamic profile has been enabled, no submitted payload executed, no independent peer probe dispatched and no production image deployed by these results.
