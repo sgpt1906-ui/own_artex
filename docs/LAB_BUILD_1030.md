@@ -41,8 +41,10 @@ licensing or hosting-policy gates in ARTEX_LAB_PLAN.md.
 - `lab-private-session.yml` + `cross_runner_fixture.py`: explicitly opt-in two-runner
   private Tailscale/Android fixture harness. Identity derivation stays inside trusted
   bootstrap steps; no secrets in workflow inputs/outputs/artifacts. Neither job
-  receives ARTEX_LAB_PAT or Drive credentials. Operator must review/configure the
-  fixture tag ACL and set LAB_PRIVATE_FIXTURE_ENABLED before dispatch.
+  receives ARTEX_LAB_PAT. A separate trusted controller persistence step receives
+  Drive/age secrets only after the session service exits. Operator must review
+  fixture tag ACLs. Explicit dispatch confirmation or the narrowly scoped current
+  development-branch push trigger enables the harmless proof.
 - `windows_guest.py`: unprivileged, KVM-only, offline QEMU launch primitive with
   reviewed local media manifest, hash checking, per-session overlay, private UNIX
   control/display sockets and no native/TCG fallback. Not connected to controller;
@@ -91,5 +93,52 @@ are configured and verified. This fixture workflow does not configure tailnet AC
 
 ## Verification results
 
-Pending combined verification after build pass. No results are implied by the
-presence of test files or the manual workflow.
+Build-complete exception entered before 10:30 IST; combined checks are now running.
+As of 10:10 IST December 6 (UTC+05:30):
+
+- 155 Python tests pass locally; latest frontend production build, TypeScript and
+  changed-page Biome checks pass. These are not Windows containment proof.
+- Hosted 47606640403: full source Go and stable-Go checks passed. Later changes
+  have their own pending head CI; earlier green runs are not substituted for it.
+- Hosted 47608814923: actual ARTEX dedicated-agent registration/executor MCP,
+  UID-separated containers, actual static host queue consumer, and real encrypted
+  local transport/restore passed together.
+- Hosted 47608212464: real private two-runner Android control/evidence passed.
+- Hosted 47608361423: real private Android session plus actual encrypted Drive
+  upload/download/fresh restore/byte comparison passed. Dedicated child directory,
+  append-only bundle creation, no existing main snapshot modification.
+- Hosted 47608968719: atomic fixed-action macro, terminal wait, actual Android
+  UI transition, private events/screenshots/logs, encrypted Drive roundtrip passed.
+- Independent public Funnel 47607887307 still fails public TLS; certificate
+  request reports a server-error category. Root cause is not established.
+- The 3300-second offline pipeline soak is still running; no completed endurance
+  claim until its final report exists. It does not contact GitHub/Drive/LLMs.
+
+New opt-in primitives: `evidence_sync.py` serializes trusted uploader instances,
+backs off errors, checks local/remote storage headroom, suppresses unchanged
+_evidence-only_ bundles and attempts graceful final checkpoint. Checkpoints are
+full bundles, not efficient incremental object chains. Quarantined samples disable
+idle suppression because sample writes do not yet carry a global journal cursor.
+No automatic production uploader installation or Drive retention deletion exists.
+`guest_monitor.py` provides only allowlisted private UNIX QMP status, PPM screen,
+powerdown and quit operations; tested with a fake QMP peer, not Windows.
+
+### Trusted periodic persistence (not an agent command)
+
+Run outside guest/controller containers, as the owner of the existing private
+state. Supply a private rclone config in `RCLONE_CONFIG` and a 0600 public age
+recipient file. No age decryption identity is needed by the ongoing uploader.
+Example paths below are operator-chosen local configuration, not secret values:
+
+```sh
+RCLONE_CONFIG=/private/rclone.conf python3 scripts/lab/evidence_sync.py \
+  --state-dir /private/analysis-state \
+  --remote 'configured-drive:dedicated-analysis-evidence' \
+  --recipient-file /private/age-recipient --interval 60
+```
+
+Do not run two different persistence mechanisms against the same journal cursor.
+The periodic process lock prevents duplicates of this daemon, not independent
+manual publishers. Provider hard termination can lose evidence newer than the
+last verified remote cursor. A full account/disk fails closed without marking
+local evidence durable. Retention/cleanup is deliberately not automated.

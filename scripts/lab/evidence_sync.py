@@ -41,11 +41,13 @@ def synchronize(state,remote,recipient,stop,interval=60,publisher=publish,clock=
 
 
 def publish_changed(state,remote,recipient):
-    """Avoid idle full bundles; sample import must have a journal event first."""
+    """Avoid idle evidence-only bundles; quarantine writes are not journaled yet."""
     store=EvidenceStore(Path(state)/'evidence')
     try:
         cursor=store.durability()
-        if cursor['bundle_id'] and not cursor['evidence_at_risk']:
+        samples=Path(state)/'samples'
+        has_samples=samples.exists() and any(not p.name.startswith('.') for p in samples.iterdir())
+        if cursor['bundle_id'] and not cursor['evidence_at_risk'] and not has_samples:
             return {'bundle_id':cursor['bundle_id'],'sequence':cursor['remote_sequence'],'unchanged':True}
     finally: store.db.close()
     return publish(state,remote,recipient)

@@ -43,3 +43,11 @@ class UnchangedCheckpointTests(unittest.TestCase):
             with patch('evidence_sync.publish',return_value={'sequence':0}) as upload:
                 self.assertEqual(publish_changed(directory,'remote:fixture','recipient'),{'sequence':0})
                 upload.assert_called_once()
+
+    def test_quarantined_sample_prevents_idle_skip(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root=Path(directory); store=EvidenceStore(root/'evidence')
+            store.acknowledge(0,str(uuid.uuid4()));store.db.close()
+            (root/'samples'/'fixture').mkdir(parents=True)
+            with patch('evidence_sync.publish',return_value={'sequence':0}) as upload:
+                publish_changed(root,'remote:fixture','recipient');upload.assert_called_once()
