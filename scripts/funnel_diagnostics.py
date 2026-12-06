@@ -80,7 +80,19 @@ def log_summary(raw):
     text = raw.lower()
     return {'log_mentions_rate_limit':any(value in text for value in ('rate limit','too many certificates','retry-after')),
             'log_mentions_certificate_failure':any(value in text for value in ('error getting cert','failed to get cert','acme: error','getcert failed')),
-            'log_mentions_derp_error':any(value in text for value in ('derphttp.client.connect','derp connection failed','derphttp: failed'))}
+            'log_mentions_derp_error':any(value in text for value in ('derphttp.client.connect','derp connection failed','derphttp: failed')),
+            **{'log_category_'+key:any(value in text for value in values) for key,values in {
+                'tls_timeout':('tls handshake timeout',),
+                'trust_failure':('x509:','certificate signed by unknown authority'),
+                'connection_reset':('connection reset by peer',),
+                'unexpected_eof':('unexpected eof',),
+                'io_timeout':('i/o timeout',),
+                'deadline':('context deadline exceeded',),
+                'dns_failure':('no such host',),
+                'proxy_failure':('proxyconnect',),
+                'websocket':('websocket',),
+                'funnel_ingress':('funnel connection','ingress connection'),
+            }.items()}}
 
 
 def local_context(env):
