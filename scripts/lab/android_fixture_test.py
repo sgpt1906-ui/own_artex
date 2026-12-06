@@ -28,21 +28,21 @@ def command(*args, timeout=120):
     return result.stdout
 
 
-def build():
+def build(source=SOURCE,output=OUTPUT):
     sdk = Path(os.environ['ANDROID_HOME'])
     platforms = sdk / 'platforms/android-35/android.jar'
     tools = sorted((sdk/'build-tools').iterdir(), key=lambda path: [int(p) if p.isdigit() else 0 for p in path.name.split('.')])[-1]
-    classes, dex = OUTPUT/'classes', OUTPUT/'dex'
+    classes, dex = output/'classes', output/'dex'
     classes.mkdir(parents=True, exist_ok=True)
     dex.mkdir(parents=True, exist_ok=True)
-    unsigned, aligned, apk = OUTPUT/'unsigned.apk', OUTPUT/'aligned.apk', OUTPUT/'fixture.apk'
-    command('javac', '-source', '8', '-target', '8', '-classpath', platforms, '-d', classes, SOURCE/'MainActivity.java')
+    unsigned, aligned, apk = output/'unsigned.apk', output/'aligned.apk', output/'fixture.apk'
+    command('javac', '-source', '8', '-target', '8', '-classpath', platforms, '-d', classes, source/'MainActivity.java')
     command(tools/'d8', '--lib', platforms, '--min-api', '26', '--output', dex, *classes.rglob('*.class'))
-    command(tools/'aapt2', 'link', '-I', platforms, '--manifest', SOURCE/'AndroidManifest.xml', '-o', unsigned)
+    command(tools/'aapt2', 'link', '-I', platforms, '--manifest', source/'AndroidManifest.xml', '-o', unsigned)
     with zipfile.ZipFile(unsigned, 'a') as archive:
         archive.write(dex/'classes.dex', 'classes.dex')
     command(tools/'zipalign', '-f', '4', unsigned, aligned)
-    key = OUTPUT/'fixture.keystore'
+    key = output/'fixture.keystore'
     if not key.exists():
         # Public throwaway TEST signing password; never used for real applications.
         command('keytool', '-genkeypair', '-keystore', key, '-storepass', 'android', '-keypass', 'android',

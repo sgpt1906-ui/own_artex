@@ -43,7 +43,7 @@ class Plans:
 
     def create(self,plan_id,profile,sample_id):
         opaque(plan_id)
-        dynamic=profile in ('android-offline','windows-host')
+        dynamic=profile in ('android-offline','android-network','windows-host')
         if profile not in ('static','android-fixture') and not (dynamic and self.controller.dynamic.available(profile)):
             raise ValueError('plan capability unavailable')
         if profile=='static' or dynamic:self.controller.samples.item(opaque(sample_id))
@@ -125,7 +125,7 @@ class Plans:
             if policy:
                 if policy[0]!=static_assessment.POLICY:raise ValueError('assessment policy unavailable')
                 static_assessment.assessment(self.controller,plan)
-        if plan['profile'] in ('android-offline','windows-host'):
+        if plan['profile'] in ('android-offline','android-network','windows-host'):
             import dynamic_assessment
             dynamic_assessment.assemble(self.controller,plan)
         self.controller.findings.report(plan['session_id'],derived(plan['plan_id'],'final-report'))
@@ -202,7 +202,7 @@ class Plans:
             if plan['profile']=='static':
                 if plan['state']=='queued':return self._state(plan,'waiting_static','trusted_static_consumer_required')
                 return plan
-            if plan['profile'] in ('android-offline','windows-host'):
+            if plan['profile'] in ('android-offline','android-network','windows-host'):
                 baseline_id=plan.get('static_baseline_plan_id')
                 if not baseline_id:raise ValueError('submitted dynamic plan static prerequisite unavailable')
                 # Separate idempotent reservation: a crash between reservations

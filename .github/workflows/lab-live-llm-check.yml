@@ -2,6 +2,12 @@ name: Real LLM owned-evidence integration (manual opt-in)
 on:
   workflow_dispatch:
     inputs:
+      provider:
+        type: choice
+        options: [configured, github-models]
+        default: configured
+        required: true
+        description: Use existing configured keys or the session-lived models:read token
       confirm_generated_evidence_only:
         description: Use configured Numes key for one bounded generated-text investigation; no user state or samples
         type: boolean
@@ -13,6 +19,7 @@ on:
 permissions:
   contents: read
   packages: read
+  models: read
 jobs:
   verify:
     if: github.repository == 'sgpt1906-ui/own_artex' && github.actor == github.repository_owner && inputs.confirm_generated_evidence_only == true
@@ -34,10 +41,12 @@ jobs:
           docker build -f Dockerfile.lab-analysis -t artex-lab-analysis:test .
       - name: One real configured model turn with generated evidence and private tools
         env:
+          ARTEX_LIVE_PROVIDER: ${{ inputs.provider }}
+          GITHUB_MODELS_TOKEN: ${{ inputs.provider == 'github-models' && github.token || '' }}
           NUMES_API_KEY: ${{ secrets.NUMES_API_KEY }}
           EXTRA_API_KEYS_JSON: ${{ secrets.EXTRA_API_KEYS_JSON }}
           ARTEX_LIVE_LLM_FIXTURE: 'true'
         run: |
-          sudo --preserve-env=NUMES_API_KEY,EXTRA_API_KEYS_JSON,ARTEX_LIVE_LLM_FIXTURE python3 scripts/lab/analysis_runtime_test.py
+          sudo --preserve-env=GITHUB_MODELS_TOKEN,ARTEX_LIVE_PROVIDER,NUMES_API_KEY,EXTRA_API_KEYS_JSON,ARTEX_LIVE_LLM_FIXTURE python3 scripts/lab/analysis_runtime_test.py
 # No user snapshot restore, PAT, Drive, tailnet, submitted files or published
 # transcripts/artifacts. Provider key is never passed into the analysis controller.

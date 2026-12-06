@@ -26,7 +26,7 @@ class DynamicRemote:
         if not isinstance(value,dict) or set(value)!={'origin','session_id','token','profile','source_sha','boundary_review'}:
             raise ValueError('exact dynamic worker configuration required')
         self.sid=opaque(value['session_id']);self.profile=value['profile'];self.token=value['token']
-        if self.profile not in ('android-offline','windows-host') or not isinstance(self.token,str) or not 40<=len(self.token)<=256 or any(c.isspace() for c in self.token):
+        if self.profile not in ('android-offline','android-network','windows-host') or not isinstance(self.token,str) or not 40<=len(self.token)<=256 or any(c.isspace() for c in self.token):
             raise ValueError('scoped dynamic profile/token required')
         for key,size in (('source_sha',40),('boundary_review',64)):
             if not isinstance(value[key],str) or len(value[key])!=size or any(c not in '0123456789abcdef' for c in value[key]):raise ValueError('fixed reviewed worker source required')

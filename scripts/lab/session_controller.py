@@ -66,7 +66,7 @@ class Controller:
     def capabilities(self):
         services=trusted_service_status(self.evidence)
         allocation=services.get('allocator',{}).get('host_service_active',False)
-        return {'experimental':True,'unknown_file_execution':bool(self.dynamic.enabled_profiles),
+        return {'experimental':True,'analysis_agent_key':'binary_mobile_performance' if self.dynamic.operator_policy=='disposable-performance' else 'binary_mobile','execution_operator_policy':self.dynamic.operator_policy,'unknown_file_execution':bool(self.dynamic.enabled_profiles),
                 'dynamic_admission_profiles':sorted(self.dynamic.enabled_profiles),'dynamic_admission_is_readiness':False,
                 'submitted_profile_contracts':self.dynamic.capabilities(),'profiles':['static','android-fixture',*sorted(self.dynamic.enabled_profiles)],
                 'transport':'private network required','automatic_dispatch':allocation,

@@ -47,13 +47,23 @@ export function AnalysisAgentLaunch({ profile, sampleId, sessionId, targetReady 
     try {
       // Never retry a non-idempotent conversation creation or LLM turn after
       // an uncertain network response. The Chat page provides reconciliation.
+      const capabilityResponse = await apiFetch("/lab/capabilities", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: "{}",
+      });
+      if (!capabilityResponse.ok) throw new Error("Analysis capabilities unavailable; no conversation was created.");
+      const capabilities = (await capabilityResponse.json()) as { analysis_agent_key?: unknown };
+      const agentKey = capabilities.analysis_agent_key ?? "binary_mobile";
+      if (agentKey !== "binary_mobile" && agentKey !== "binary_mobile_performance")
+        throw new Error("Unsupported analysis agent identity; no conversation was created.");
       const record = beginLaunchRecord();
       uncertain.current = true;
       const created = await apiFetch("/conversations", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
-          agent_key: "binary_mobile",
+          agent_key: agentKey,
           title: "Private binary/mobile analysis",
           llm_profile_id: null,
           target_gate: true,
@@ -64,7 +74,7 @@ export function AnalysisAgentLaunch({ profile, sampleId, sessionId, targetReady 
         // user deliberately reconciles it. apiFetch may itself throw on auth.
 
         throw new Error(
-          `Dedicated analysis conversation unavailable (${created.status}). The binary_mobile agent and configured LLM are required.`,
+          `Dedicated analysis conversation unavailable (${created.status}). The selected analysis agent and configured LLM are required.`,
         );
       }
       const value = (await created.json()) as { id: number };

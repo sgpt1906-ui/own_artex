@@ -18,11 +18,12 @@ PHASE="admission"
 def exercise(bootstrap,auth,app,controller):
     global PHASE
     PHASE="provider-profile"
-    key=os.environ.pop('NUMES_API_KEY','').strip()
+    use_github=os.environ.get('ARTEX_LIVE_PROVIDER')=='github-models'
+    key=os.environ.pop('GITHUB_MODELS_TOKEN' if use_github else 'NUMES_API_KEY','').strip()
     if not key:raise ValueError('configured provider key required for explicit live fixture')
-    profile=json.loads((Path(__file__).parents[2]/'config/numes-optimized-profile.json').read_text())
+    profile=json.loads((Path(__file__).parents[2]/('config/github-models-profile.json' if use_github else 'config/numes-optimized-profile.json')).read_text())
     profile.update({'name':'Disposable owned-evidence live fixture','max_tokens':2048,
-                    'rate_per_second':1,'rate_per_minute':2,
+                    'rate_per_second':1,'rate_per_minute':6 if use_github else 2,
                     'retry':{'connect':{'attempts':2,'interval_ms':65000},'empty':{'attempts':1,'interval_ms':0},'stream':{'attempts':1,'interval_ms':0}}})
     # Pinned Norma v0.4.13 doStream retries establishment errors only, before
     # consuming assistant/tool stream data. Empty/stream retries stay disabled.
@@ -32,7 +33,7 @@ def exercise(bootstrap,auth,app,controller):
     # ARTEX does, rather than retrying a rate-limited turn under a new identity.
     extra=os.environ.pop('EXTRA_API_KEYS_JSON','').strip()
     if len(extra)>65536:raise ValueError('bounded configured provider pool required')
-    entries=json.loads(extra) if extra else []
+    entries=json.loads(extra) if extra and not use_github else []
     if not isinstance(entries,list) or len(entries)>32:raise ValueError('configured provider pool shape')
     for index,item in enumerate(entries):
         if isinstance(item,str):item={'api_key':item}

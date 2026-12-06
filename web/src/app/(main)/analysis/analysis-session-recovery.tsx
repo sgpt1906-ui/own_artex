@@ -154,6 +154,7 @@ export function AnalysisSessionRecovery({ onSelectSession }: { onSelectSession: 
             <option value="">Any</option>
             <option value="static">Static</option>
             <option value="android-offline">Submitted APK · offline</option>
+            <option value="android-network">Submitted APK · network enabled</option>
             <option value="windows-host">Submitted EXE · direct host</option>
             <option value="android-fixture">Android fixture</option>
             <option value="windows-fixture">Historical Windows fixture</option>

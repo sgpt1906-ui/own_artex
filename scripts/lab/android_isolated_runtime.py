@@ -59,7 +59,7 @@ def bounded(args,timeout=60,maximum=8*1024**2,input=None):
                 process.wait(timeout=10)
 
 
-def bubblewrap(sdk,work,code,policy,payload,java_home):
+def bubblewrap(sdk,work,code,policy,payload,java_home,network=False):
     if os.getuid()==0:raise ValueError('unprivileged namespace launcher required')
     paths=[Path(value) for value in (sdk,work,code,policy,payload,java_home)]
     for path in paths:
@@ -84,6 +84,10 @@ def bubblewrap(sdk,work,code,policy,payload,java_home):
           '--setenv','JAVA_HOME','/opt/java',
           '--setenv','PATH','/opt/java/bin:/opt/android-sdk/platform-tools:/opt/android-sdk/emulator:/usr/bin:/bin',
           '--setenv','LANG','C.UTF-8','--setenv','TMPDIR','/tmp','--chdir','/work']
+    if network:
+        args[2:2]=['--share-net']
+        for source in ('/etc/resolv.conf','/etc/hosts'):
+            if Path(source).is_file():args.extend(['--ro-bind',source,source])
     for library in ('/lib','/lib64','/bin','/sbin'):
         if Path(library).exists():args.extend(['--ro-bind',library,library])
     args.extend(['python3','-I','-B','/opt/artex-lab/android_isolated_runtime.py','engine'])
@@ -92,7 +96,7 @@ def bubblewrap(sdk,work,code,policy,payload,java_home):
 
 class OfflineAndroid:
     def __init__(self,policy):
-        if not isinstance(policy,dict) or set(policy)!={'version','enabled','package','api_level','image','payload_sha256','source_sha','boundary_review'}:
+        if not isinstance(policy,dict) or set(policy) not in ({'version','enabled','package','api_level','image','payload_sha256','source_sha','boundary_review'}, {'version','enabled','package','api_level','image','payload_sha256','source_sha','boundary_review','network_mode'}):
             raise ValueError('explicit reviewed offline Android policy required')
         if policy['version']!=1 or policy['enabled'] is not True:raise ValueError('offline Android profile disabled')
         self.package=None if policy['package']=='auto' else package_name(policy['package'])
@@ -102,6 +106,8 @@ class OfflineAndroid:
         if type(policy['api_level']) is not int or not 29<=policy['api_level']<=36:raise ValueError('reviewed emulator API required')
         expected='system-images;android-'+str(policy['api_level'])+';default;x86_64'
         if policy['image']!=expected:raise ValueError('fixed no-Google emulator image required')
+        self.network=policy.get('network_mode','offline')=='host'
+        if policy.get('network_mode','offline') not in ('offline','host'):raise ValueError('explicit Android network mode required')
         self.policy=policy;self.emulator=None;self.log=None;self.prepared=False
         self.stop_event=threading.Event();self.monitor_thread=None
         self.root=Path('/work');self.files=self.root/'evidence';self.files.mkdir(mode=0o700,exist_ok=True)
@@ -114,7 +120,7 @@ class OfflineAndroid:
         # These are runtime containment requirements, not an executed claim.
         # A namespace with any non-loopback network interface is rejected.
         interfaces={name for _,name in socket.if_nameindex()}
-        if interfaces!={'lo'}:raise ValueError('offline namespace must contain only loopback networking')
+        if not self.network and interfaces!={'lo'}:raise ValueError('offline namespace must contain only loopback networking')
         for forbidden in ('/run/secrets','/var/run/docker.sock','/app/keys','/root/.config/rclone'):
             if Path(forbidden).exists():raise ValueError('forbidden host authority visible in Android namespace')
         payload=Path('/input/payload.apk');digest=hashlib.sha256()
@@ -198,7 +204,7 @@ class OfflineAndroid:
                 for raw in iter(lambda:source.read(1024**2),b''):digest.update(raw)
                 source.seek(offset);chunk=source.read(65536)
             return {'file_id':identity,'offset':offset,'length':length,'sha256':digest.hexdigest(),'base64':base64.b64encode(chunk).decode(),'untrusted':True}
-        if method=='android.status':return {'ready':self.prepared,'network_mode':'offline-namespace','containment_verified':False}
+        if method=='android.status':return {'ready':self.prepared,'network_mode':'host' if self.network else 'offline-namespace','containment_verified':False}
         if method=='android.prepare':
             if self.package is None:
                 # Decode package identity only INSIDE the offline namespace.
@@ -286,7 +292,7 @@ def engine():
     def stop_signal(*_):raise SystemExit('Offline Android allocation stopping; cleanup not attested')
     for number in (signal.SIGTERM,signal.SIGINT):signal.signal(number,stop_signal)
     try:
-        runtime.start();print(json.dumps({'ready':True,'profile':'android-offline-unverified','sample_execution_enabled_by_controller':False}),flush=True)
+        runtime.start();print(json.dumps({'ready':True,'profile':'android-network-unverified' if runtime.network else 'android-offline-unverified','sample_execution_enabled_by_controller':False}),flush=True)
         while True:
             raw=sys.stdin.buffer.readline(MAX_FRAME+1)
             if not raw:break

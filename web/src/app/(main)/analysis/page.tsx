@@ -255,7 +255,7 @@ export default function AnalysisPage() {
       if (!previous) throw new Error("No pending same-tab reservation is available; browse existing sessions instead.");
       body = previous;
     } else {
-      if (!["static", "android-fixture", "android-offline", "windows-host"].includes(profile))
+      if (!["static", "android-fixture", "android-offline", "android-network", "windows-host"].includes(profile))
         throw new Error("Unsupported session profile.");
       body = reserveIdentity({
         task_id: task,
@@ -314,6 +314,7 @@ export default function AnalysisPage() {
             <option value="static">Static triage</option>
             <option value="android-fixture">Harmless Android fixture</option>
             <option value="android-offline">Submitted APK · offline emulator · policy required</option>
+            <option value="android-network">Submitted APK · network-enabled emulator · policy required</option>
             <option value="windows-host">Submitted EXE · unisolated Windows host · policy required</option>
           </select>
         </label>
@@ -458,7 +459,7 @@ export default function AnalysisPage() {
           )}
           <LiveEvidenceScreen sessionId={selected} events={events} />
           <LiveEvidenceLog sessionId={selected} events={events} />
-          {session && ["android-offline", "windows-host"].includes(session.profile) && (
+          {session && ["android-offline", "android-network", "windows-host"].includes(session.profile) && (
             <p className="rounded border border-amber-500/60 p-3 text-xs">
               {session.profile === "windows-host"
                 ? "Direct Windows-host execution is NOT malware isolation. A filtered token and disposable runner do not prevent same-account host tampering."
@@ -506,45 +507,46 @@ export default function AnalysisPage() {
               </button>
             </div>
           )}
-          {session && ["android-fixture", "android-offline", "windows-host"].includes(session.profile) && (
-            <div className="flex flex-wrap gap-2">
-              {(session.profile === "android-fixture"
-                ? actions
-                : ["prepare", "launch", "observe", "screen", "logs", "stop"]
-              ).map((action) => (
-                <button
-                  type="button"
-                  key={action}
-                  disabled={busy || uncertainAction !== null}
-                  className="rounded border px-3 py-2 text-xs capitalize disabled:opacity-40"
-                  onClick={() =>
-                    void perform(async () => {
-                      const original = reserveAction(
-                        session.session_id,
-                        `${session.profile === "android-fixture" ? "fixture" : "dynamic"}.${action}`,
-                      );
-                      setOperation(original.operationId);
-                      setUncertainAction(original);
-                      const value = await request<{ operation_id: string; method: string }>(
-                        `sessions/${original.sessionId}/submit`,
-                        {
-                          operation_id: original.operationId,
-                          method: original.method,
-                          params: {},
-                        },
-                      );
-                      if (value.operation_id !== original.operationId || value.method !== original.method)
-                        throw new Error("Action acknowledgement identity mismatch; recover the original action.");
-                      acknowledgeAction(original.operationId);
-                      setUncertainAction(null);
-                    })
-                  }
-                >
-                  {action}
-                </button>
-              ))}
-            </div>
-          )}
+          {session &&
+            ["android-fixture", "android-offline", "android-network", "windows-host"].includes(session.profile) && (
+              <div className="flex flex-wrap gap-2">
+                {(session.profile === "android-fixture"
+                  ? actions
+                  : ["prepare", "launch", "observe", "screen", "logs", "stop"]
+                ).map((action) => (
+                  <button
+                    type="button"
+                    key={action}
+                    disabled={busy || uncertainAction !== null}
+                    className="rounded border px-3 py-2 text-xs capitalize disabled:opacity-40"
+                    onClick={() =>
+                      void perform(async () => {
+                        const original = reserveAction(
+                          session.session_id,
+                          `${session.profile === "android-fixture" ? "fixture" : "dynamic"}.${action}`,
+                        );
+                        setOperation(original.operationId);
+                        setUncertainAction(original);
+                        const value = await request<{ operation_id: string; method: string }>(
+                          `sessions/${original.sessionId}/submit`,
+                          {
+                            operation_id: original.operationId,
+                            method: original.method,
+                            params: {},
+                          },
+                        );
+                        if (value.operation_id !== original.operationId || value.method !== original.method)
+                          throw new Error("Action acknowledgement identity mismatch; recover the original action.");
+                        acknowledgeAction(original.operationId);
+                        setUncertainAction(null);
+                      })
+                    }
+                  >
+                    {action}
+                  </button>
+                ))}
+              </div>
+            )}
           {uncertainAction && (
             <div className="space-y-2 rounded border border-amber-500/60 p-3 text-xs">
               <p>

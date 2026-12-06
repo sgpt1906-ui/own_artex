@@ -6,7 +6,7 @@ const KEY = "artex.analysis.pending-plan.v1";
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
 export type PendingPlan = {
   plan_id: string;
-  profile: "static" | "android-fixture" | "android-offline" | "windows-host";
+  profile: "static" | "android-fixture" | "android-offline" | "android-network" | "windows-host";
   sample_id: string | null;
 };
 
@@ -21,7 +21,7 @@ export function pendingPlan(): PendingPlan | null {
     Object.keys(value).sort().join(",") !== "plan_id,profile,sample_id" ||
     typeof value.plan_id !== "string" ||
     !UUID.test(value.plan_id) ||
-    !["static", "android-fixture", "android-offline", "windows-host"].includes(value.profile) ||
+    !["static", "android-fixture", "android-offline", "android-network", "windows-host"].includes(value.profile) ||
     (value.profile !== "android-fixture"
       ? typeof value.sample_id !== "string" || !UUID.test(value.sample_id)
       : value.sample_id !== null)
@@ -32,7 +32,7 @@ export function pendingPlan(): PendingPlan | null {
 
 export function reservePlan(profile: string, sample: string | null): PendingPlan {
   if (
-    !["static", "android-fixture", "android-offline", "windows-host"].includes(profile) ||
+    !["static", "android-fixture", "android-offline", "android-network", "windows-host"].includes(profile) ||
     (profile !== "android-fixture" ? typeof sample !== "string" || !UUID.test(sample) : sample !== null)
   )
     throw new Error("A supported profile and its appropriate sample identity are required.");

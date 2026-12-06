@@ -15,7 +15,7 @@ import time
 from evidence_store import encoded
 from quarantine import opaque
 
-PROFILES = frozenset(('android-offline', 'windows-host'))
+PROFILES = frozenset(('android-offline', 'android-network', 'windows-host'))
 ACTIONS = {
     'dynamic.prepare': set(), 'dynamic.launch': set(), 'dynamic.observe': set(),
     'dynamic.screen': set(), 'dynamic.logs': set(), 'dynamic.stop': set(),
@@ -38,16 +38,16 @@ def arguments(method, params, profile):
         raise ValueError('fixed dynamic action and exact arguments required')
     if profile not in PROFILES:
         raise ValueError('dynamic profile unavailable')
-    if profile == 'android-offline' and method in ('dynamic.files', 'dynamic.file'):
+    if profile in ('android-offline','android-network') and method in ('dynamic.files', 'dynamic.file'):
         raise ValueError('Android arbitrary file export is not enabled')
-    if method == 'dynamic.tap' and any(type(params[k]) is not int or not (0 if profile=='android-offline' else -10000) <= params[k] <= 10000 for k in ('x', 'y')):
+    if method == 'dynamic.tap' and any(type(params[k]) is not int or not (0 if profile in ('android-offline','android-network') else -10000) <= params[k] <= 10000 for k in ('x', 'y')):
         raise ValueError('bounded integer coordinates required')
     if method == 'dynamic.text' and (not isinstance(params['text'], str) or len(params['text'].encode()) > 4096 or '\x00' in params['text']):
         raise ValueError('bounded literal text required')
     if method == 'dynamic.key' and params['key'] not in ('ENTER','TAB','BACK','HOME','ESC','SPACE','UP','DOWN','LEFT','RIGHT','BACKSPACE'):
         raise ValueError('fixed navigation key required')
     if method=='dynamic.key':
-        allowed=('ENTER','TAB','BACK','HOME','UP','DOWN','LEFT','RIGHT','BACKSPACE') if profile=='android-offline' else ('ENTER','TAB','ESC','SPACE','UP','DOWN','LEFT','RIGHT','BACKSPACE')
+        allowed=('ENTER','TAB','BACK','HOME','UP','DOWN','LEFT','RIGHT','BACKSPACE') if profile in ('android-offline','android-network') else ('ENTER','TAB','ESC','SPACE','UP','DOWN','LEFT','RIGHT','BACKSPACE')
         if params['key'] not in allowed:raise ValueError('navigation key unavailable for selected platform')
     if method == 'dynamic.file':
         path = params['relative_path']
@@ -63,6 +63,7 @@ class DynamicSessions:
         self.store = controller.evidence
         self.enabled_profiles = frozenset()
         self.source_sha = None
+        self.operator_policy = 'strict-reviewed'
         with self.store.lock, self.store.db:
             self.store.db.execute('''CREATE TABLE IF NOT EXISTS dynamic_worker_keys(
  session TEXT PRIMARY KEY,profile TEXT NOT NULL,digest TEXT NOT NULL,expires INTEGER NOT NULL,revoked INTEGER NOT NULL DEFAULT 0)''')
@@ -81,7 +82,7 @@ class DynamicSessions:
         if len(raw) > 8192:
             raise ValueError('dynamic policy capacity')
         value = json.loads(raw)
-        if (not isinstance(value, dict) or set(value) != {'version','source_sha','reviewed_source_sha','profiles','windows_host_risk_accepted'}
+        if (not isinstance(value, dict) or set(value) not in ({'version','source_sha','reviewed_source_sha','profiles','windows_host_risk_accepted'}, {'version','source_sha','reviewed_source_sha','profiles','windows_host_risk_accepted','operator_policy'})
                 or value['version'] != 1 or not isinstance(value['source_sha'], str)
                 or len(value['source_sha']) != 40 or any(c not in '0123456789abcdef' for c in value['source_sha'])
                 or value['reviewed_source_sha'] != value['source_sha']
@@ -92,6 +93,8 @@ class DynamicSessions:
             raise ValueError('exact reviewed dynamic policy required')
         if 'windows-host' in value['profiles'] and value['windows_host_risk_accepted'] is not True:
             raise ValueError('direct Windows host risk acceptance required')
+        if value.get('operator_policy','strict-reviewed') not in ('strict-reviewed','disposable-performance'):raise ValueError('fixed operator policy required')
+        self.operator_policy=value.get('operator_policy','strict-reviewed')
         self.enabled_profiles = frozenset(value['profiles'])
         self.source_sha = value['source_sha']
 
@@ -104,9 +107,9 @@ class DynamicSessions:
             methods=[method for method in ACTIONS if profile=='windows-host' or method not in ('dynamic.files','dynamic.file')]
             result[profile]={
                 'admitted':self.available(profile),'admission_is_readiness':False,
-                'execution_boundary':'direct unisolated ordinary-user Windows host' if profile=='windows-host' else 'offline Android emulator namespace; per-run boundary proof required',
+                'execution_boundary':'direct unisolated ordinary-user Windows host' if profile=='windows-host' else ('network-enabled Android emulator on disposable host' if profile=='android-network' else 'offline Android emulator namespace; per-run boundary proof required'),
                 'containment_verified':False,'independent_evidence_integrity_verified':False,
-                'network':'host/provider controls apply; unrestricted access not promised' if profile=='windows-host' else 'offline; network-dependent behavior unexamined',
+                'network':'host/provider controls apply; unrestricted access not promised' if profile=='windows-host' else ('host network; GitHub/provider controls still apply; no arbitrary reachability promise' if profile=='android-network' else 'offline; network-dependent behavior unexamined'),
                 'fixed_methods':{method:sorted(ACTIONS[method]) for method in methods},
                 'navigation_keys':['ENTER','TAB','ESC','SPACE','UP','DOWN','LEFT','RIGHT','BACKSPACE'] if profile=='windows-host' else ['ENTER','TAB','BACK','HOME','UP','DOWN','LEFT','RIGHT','BACKSPACE'],
                 'input_text_max_utf8_bytes':4096,'input_coordinates_require_current_observation':True,
@@ -249,7 +252,7 @@ class DynamicSessions:
     def reconcile(self, stale_seconds=180):
         now=int(time.time()); store=self.store
         with store.lock,store.db:
-            rows=store.db.execute("SELECT id,updated FROM sessions WHERE profile IN ('android-offline','windows-host') AND state IN ('starting','ready','active')").fetchall()
+            rows=store.db.execute("SELECT id,updated FROM sessions WHERE profile IN ('android-offline','android-network','windows-host') AND state IN ('starting','ready','active')").fetchall()
             for sid,updated in rows:
                 heartbeat=store.db.execute("SELECT max(created) FROM events WHERE session=? AND kind='heartbeat'",(sid,)).fetchone()[0]
                 if now-max(updated,heartbeat or updated)<=stale_seconds:continue

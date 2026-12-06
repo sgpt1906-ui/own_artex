@@ -22,7 +22,7 @@ from quarantine import opaque
 
 def prepare(directory,sid,profile):
     opaque(sid)
-    if profile not in ('android-offline','windows-host'):raise ValueError('fixed worker profile required')
+    if profile not in ('android-offline','android-network','windows-host'):raise ValueError('fixed worker profile required')
     master=os.environ.pop('ARTEX_DYNAMIC_WORKER_MASTER','')
     origin=os.environ.pop('ARTEX_ALLOCATED_CONTROLLER_ORIGIN','')
     sha=os.environ.get('GITHUB_SHA','');review=os.environ.get('ARTEX_DYNAMIC_BOUNDARY_REVIEW','')
@@ -57,7 +57,7 @@ def prepare(directory,sid,profile):
 
 def main():
     parser=argparse.ArgumentParser();parser.add_argument('--directory',required=True);parser.add_argument('--session-id',required=True)
-    parser.add_argument('--profile',choices=('android-offline','windows-host'),required=True)
+    parser.add_argument('--profile',choices=('android-offline','android-network','windows-host'),required=True)
     args=parser.parse_args();os.umask(0o077);prepare(args.directory,args.session_id,args.profile)
     print('Private profile/session-only worker configuration written; origin and authority withheld')
 

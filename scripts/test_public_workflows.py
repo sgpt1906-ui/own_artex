@@ -71,12 +71,13 @@ class WorkflowSecurity(unittest.TestCase):
         self.assertIs(triggers['workflow_dispatch']['inputs']['enable_analysis_experimental']['default'],False)
         self.assertEqual(triggers['workflow_dispatch']['inputs']['analysis_worker_mode']['default'],'none')
         self.assertEqual(triggers['workflow_dispatch']['inputs']['analysis_dynamic_mode']['default'],'none')
-        self.assertEqual(triggers['workflow_dispatch']['inputs']['analysis_dynamic_mode']['options'],['none','android','windows','both'])
+        self.assertEqual(triggers['workflow_dispatch']['inputs']['analysis_dynamic_mode']['options'],['none','android','windows','both','android-network','network-both'])
         allocation = token_steps[1]['run']
         self.assertIn('prepare_analysis_allocators.py',allocation)
         self.assertNotIn('GITHUB_ENV',allocation)
         self.assertNotIn('docker run',allocation)
-        self.assertNotIn('docker compose',allocation)
+        self.assertIn('exec -T tailscale tailscale ip -4',allocation)
+        self.assertNotIn('docker compose run',allocation)
         restore = next(i for i,step in enumerate(steps) if step.get('name','').startswith('Restore encrypted'))
         bootstrap = steps.index(token_steps[0])
         start = next(i for i,step in enumerate(steps) if step.get('name','').startswith('Start ARTEX privately'))
@@ -85,6 +86,27 @@ class WorkflowSecurity(unittest.TestCase):
         for step in steps:
             if 'ARTEX_LAB_PAT' in step.get('run',''):
                 self.assertNotIn('GITHUB_ENV',step['run'].split('prepare_session.py')[0])
+
+    def test_performance_mode_is_explicit_owner_source_gated_and_worker_scoped(self):
+        data=yaml.safe_load((ROOT/'.github/workflows/run-artex.yml').read_text())
+        triggers=data.get('on',data.get(True))
+        self.assertIs(triggers['workflow_dispatch']['inputs']['performance_host_mode']['default'],False)
+        self.assertIn('inputs.performance_host_mode == true',data['jobs']['run-artex']['if'])
+        self.assertIn('models',data['permissions']);self.assertEqual(data['permissions']['models'],'read')
+        worker=yaml.safe_load((ROOT/'.github/workflows/lab-performance-worker.yml').read_text())
+        self.assertEqual(worker['permissions'],{'contents':'read'})
+        self.assertEqual(set(worker['jobs']),{'android','windows'})
+        for job in worker['jobs'].values():
+            for guard in ('github.actor == github.repository_owner','github.sha == inputs.expected_sha','inputs.confirm_performance_host == true','inputs.confirm_submitted_execution == true'):
+                self.assertIn(guard,job['if'])
+            self.assertNotIn('env',job)
+            for step in job['steps']:
+                self.assertNotIn('ARTEX_LAB_PAT',str(step));self.assertNotIn('ARTEX_DRIVE',str(step))
+                self.assertNotIn('upload-artifact',step.get('uses',''))
+            enrollment=next(i for i,step in enumerate(job['steps']) if 'ARTEX_PERFORMANCE_BOOTSTRAP_SEED' in step.get('env',{}))
+            runtime=next(i for i,step in enumerate(job['steps']) if 'remote_dynamic_worker.py' in step.get('run','') or 'windows_restricted_worker.py' in step.get('run',''))
+            self.assertLess(enrollment,runtime)
+            self.assertNotIn('env',job['steps'][runtime])
 
     def test_submitted_workers_are_manual_exact_source_owner_gated_without_artifact_upload(self):
         for name,flag in (('lab-dynamic-android','ARTEX_DYNAMIC_ANDROID_ENABLED'),('lab-dynamic-windows','ARTEX_DYNAMIC_WINDOWS_ENABLED')):

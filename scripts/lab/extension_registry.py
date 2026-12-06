@@ -23,7 +23,7 @@ def validate(kind,body):
     if kind=='recipe':
         if not isinstance(body,dict) or set(body)!={'description','profile','steps'}:
             raise ValueError('invalid declarative recipe')
-        if body['profile'] not in ('android-fixture','static','android-offline','windows-host'): raise ValueError('unsupported recipe execution profile')
+        if body['profile'] not in ('android-fixture','static','android-offline','android-network','windows-host'): raise ValueError('unsupported recipe execution profile')
         description=body['description'];steps=body['steps']
         if body['profile']=='android-fixture':actions=FIXTURE_ACTIONS
         elif body['profile']=='static':actions=frozenset(('static.pefile','static.lief','static.yara','static.disassemble'))

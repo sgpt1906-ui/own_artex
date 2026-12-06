@@ -19,7 +19,7 @@ class SessionRequests:
 
     def reserve(self,request_id,task_id,profile,sample_id):
         opaque(request_id);opaque(task_id)
-        dynamic=profile in ('android-offline','windows-host')
+        dynamic=profile in ('android-offline','android-network','windows-host')
         if profile not in ('static','android-fixture') and not (dynamic and self.controller.dynamic.available(profile)):
             raise ValueError('available session profile required')
         if profile=='static' or dynamic:self.controller.samples.item(opaque(sample_id))

@@ -349,6 +349,7 @@ export function AnalysisWorkbench({ profile, sampleId, sessionId, onSelectSessio
                 >
                   <option value="android-fixture">Harmless Android fixture actions</option>
                   <option value="android-offline">Policy-admitted offline APK fixed actions</option>
+                  <option value="android-network">Policy-admitted network-enabled APK fixed actions</option>
                   <option value="windows-host">Policy-admitted direct Windows fixed actions</option>
                   <option value="static">Reviewed static toolbox actions</option>
                 </select>

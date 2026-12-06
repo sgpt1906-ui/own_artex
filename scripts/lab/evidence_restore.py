@@ -47,7 +47,7 @@ def validate_core(db,max_objects):
             opaque(plan_id);opaque(baseline_id)
             parent=db.execute('SELECT profile,sample FROM analysis_plans WHERE id=?',(plan_id,)).fetchone()
             baseline=db.execute('SELECT profile,sample FROM analysis_plans WHERE id=?',(baseline_id,)).fetchone()
-            if (not parent or parent[0] not in ('android-offline','windows-host')
+            if (not parent or parent[0] not in ('android-offline','android-network','windows-host')
                     or baseline_id!=derived(plan_id,'static-baseline') or type(created) is not int or created<0
                     or (baseline and baseline!=('static',parent[1]))):
                 raise ValueError('restored static prerequisite identity mismatch')
@@ -61,7 +61,7 @@ def validate_core(db,max_objects):
         for sid,profile,state,run_id,created,updated,cancel_state in db.execute('SELECT session,profile,state,run_id,created,updated,cancel_state FROM dynamic_allocations'):
             opaque(sid)
             parent=db.execute('SELECT profile FROM sessions WHERE id=?',(sid,)).fetchone()
-            if (profile not in ('android-offline','windows-host') or parent!=(profile,)
+            if (profile not in ('android-offline','android-network','windows-host') or parent!=(profile,)
                     or state not in ('dispatching','dispatched','uncertain','running','completed','rejected','restored_blocked')
                     or cancel_state not in ('none','requesting','accepted','rejected','uncertain')
                     or (run_id is not None and (type(run_id) is not int or run_id<1))
@@ -86,7 +86,7 @@ def validate_core(db,max_objects):
     for sid,task,sample,profile,state,created,updated,revision in db.execute('SELECT * FROM sessions'):
         opaque(sid);opaque(task)
         if sample is not None:opaque(sample)
-        if profile not in ('static','android-fixture','windows-fixture','android-offline','windows-host') or state not in STATES:
+        if profile not in ('static','android-fixture','windows-fixture','android-offline','android-network','windows-host') or state not in STATES:
             raise ValueError('invalid restored session state')
         if any(type(value) is not int or value<0 for value in (created,updated,revision)):
             raise ValueError('invalid restored session counters')

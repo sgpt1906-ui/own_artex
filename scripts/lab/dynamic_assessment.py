@@ -12,7 +12,7 @@ from quarantine import opaque
 def assemble(controller,plan):
     from analysis_plans import derived
     sid=opaque(plan['session_id']);store=controller.evidence
-    if plan['profile'] not in ('android-offline','windows-host'):
+    if plan['profile'] not in ('android-offline','android-network','windows-host'):
         raise ValueError('submitted dynamic plan required')
     with store.lock:
         rows=store.db.execute('SELECT id,method,state,result FROM operations WHERE session=? ORDER BY created,rowid LIMIT 1001',(sid,)).fetchall()
@@ -39,8 +39,8 @@ def assemble(controller,plan):
             'This is not a VM or malware sandbox. Same-account host tampering, evidence manipulation and lateral access '
             'must be considered; scoped authority and a job object do not establish malware isolation.'
             if plan['profile']=='windows-host' else
-            'The Android path requests an offline emulator filesystem/network namespace with no Google image. '
-            'A completed action is not independent containment attestation. Network-dependent APK behavior is unexamined; '
+            ('The Android path uses a network-enabled emulator on a disposable hosted allocation with no Google image. Host/provider network limits apply. ' if plan['profile']=='android-network' else 'The Android path requests an offline emulator filesystem/network namespace with no Google image. ')+
+            'A completed action does not establish exhaustive APK behavior or independent evidence collection; '
             'hostile emulator/SDK escape and evidence manipulation are not ruled out.')
     controller.findings.put(sid,derived(plan['plan_id'],'dynamic-scope'),{
         'category':'limitation','certainty':'unverified','title':'Submitted-file dynamic scope and trust limits',

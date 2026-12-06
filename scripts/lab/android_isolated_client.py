@@ -26,18 +26,18 @@ class AndroidOutcomeAmbiguous(Exception):pass
 class AndroidObservationUnavailable(ValueError):pass
 
 class IsolatedAndroid:
-    def __init__(self,sdk,work,code,policy,payload,java_home,startup_diagnostic=None,stop_event=None):
+    def __init__(self,sdk,work,code,policy,payload,java_home,startup_diagnostic=None,stop_event=None,network=False):
         self.stop_event=stop_event
         if stop_event is not None and stop_event.is_set():raise ValueError('Android startup cancelled before engine launch')
         self.log=tempfile.TemporaryFile()
-        self.process=subprocess.Popen(bubblewrap(sdk,work,code,policy,payload,java_home),
+        self.process=subprocess.Popen(bubblewrap(sdk,work,code,policy,payload,java_home,network=network),
             stdin=subprocess.PIPE,stdout=subprocess.PIPE,stderr=self.log,start_new_session=True,bufsize=0,
             env={'PATH':'/usr/bin:/bin','LANG':'C.UTF-8'})
         self.buffer=bytearray();self.lock=threading.Lock();self.ready=False
         try:
             os.set_blocking(self.process.stdin.fileno(),False)
             result=decode(self._read(750),MAX_FRAME)
-            if result.get('ready') is not True or result.get('profile')!='android-offline-unverified':
+            if result.get('ready') is not True or result.get('profile')!=('android-network-unverified' if network else 'android-offline-unverified'):
                 raise ValueError('isolated Android startup rejected')
             self.ready=True
         except Exception:

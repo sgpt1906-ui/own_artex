@@ -3,6 +3,16 @@ name: Run ARTEX Session (6h)
 on:
   workflow_dispatch:
     inputs:
+      performance_host_mode:
+        description: "Owner accepts disposable unisolated/shared-tag workers; derive session credentials from existing bootstrap, no new repository secrets/vars"
+        type: boolean
+        required: false
+        default: false
+      github_models_fallback:
+        description: "Add a session-lived GitHub Models provider using models:read token; quotas/availability still apply"
+        type: boolean
+        required: false
+        default: false
       session_minutes:
         description: "Max runtime in minutes before auto-save & shutdown (max 345 to finish safely before GitHub's 360m cutoff)"
         required: false
@@ -56,7 +66,7 @@ on:
         type: choice
         required: false
         default: none
-        options: [none, android, windows, both]
+        options: [none, android, windows, both, android-network, network-both]
       analysis_static_plan_tools:
         description: "UNVERIFIED deterministic supplemental parser selection for new static plans; requires a separately configured toolbox worker"
         type: boolean
@@ -80,6 +90,7 @@ on:
 permissions:
   contents: read
   packages: read
+  models: read
 
 # Single-writer global lock: never run two live sessions against the same Drive state.
 concurrency:
@@ -88,7 +99,7 @@ concurrency:
 
 jobs:
   run-artex:
-    if: github.repository == 'sgpt1906-ui/own_artex' && github.actor == github.repository_owner && github.ref == 'refs/heads/main'
+    if: github.repository == 'sgpt1906-ui/own_artex' && github.actor == github.repository_owner && (github.ref == 'refs/heads/main' || (github.ref == 'refs/heads/arena/e83b5908-own-artex' && inputs.performance_host_mode == true))
     name: ARTEX Live Session
     runs-on: ubuntu-24.04
     timeout-minutes: 360
@@ -97,6 +108,7 @@ jobs:
       ARTEX_DRIVE_REMOTE: ${{ vars.ARTEX_DRIVE_REMOTE || 'gdrive:own_artex_state' }}
       ARTEX_DRIVE_RETENTION: ${{ vars.ARTEX_DRIVE_RETENTION || '24' }}
       TS_HOSTNAME: ${{ vars.TS_HOSTNAME || 'artex' }}
+      ARTEX_PERFORMANCE_MODE: ${{ inputs.performance_host_mode }}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
@@ -113,6 +125,10 @@ jobs:
           TS_OAUTH_CLIENT_SECRET: ${{ secrets.TS_OAUTH_CLIENT_SECRET }}
           SESSION_MINUTES: ${{ inputs.session_minutes }}
           CKPT_MINUTES: ${{ inputs.checkpoint_interval_minutes }}
+          ENABLE_ANALYSIS: ${{ inputs.enable_analysis_experimental }}
+          WORKER_MODE: ${{ inputs.analysis_worker_mode }}
+          DYNAMIC_MODE: ${{ inputs.analysis_dynamic_mode }}
+          TAILSCALE_MODE: ${{ inputs.tailscale_mode }}
         run: |
           python3 - <<'PY'
           import base64, os, re, sys
@@ -158,6 +174,13 @@ jobs:
           c_min = os.environ["CKPT_MINUTES"]
           if not c_min.isdigit() or not (1 <= int(c_min) <= 120):
               fail("inputs", f"checkpoint_interval_minutes must be an integer 1..120 (got {c_min!r}).")
+          if os.environ.get('ARTEX_PERFORMANCE_MODE')=='true':
+              if (os.environ.get('ENABLE_ANALYSIS')!='true' or os.environ.get('WORKER_MODE')!='none'
+                      or os.environ.get('DYNAMIC_MODE') not in ('android','windows','both','android-network','network-both')
+                      or os.environ.get('TAILSCALE_MODE')!='serve-http'):
+                  fail('performance policy','Select analysis enabled, worker mode none, a dynamic profile, and explicit serve-http. Local static triage remains enabled.')
+              if not os.environ.get('TS_OAUTH_CLIENT_SECRET') or not os.environ.get('TS_OAUTH_CLIENT_ID'):
+                  fail('performance policy','Existing OAuth enrollment authority is required; it never enters payload processes.')
           print("Secrets & inputs validated OK")
           PY
 
@@ -197,6 +220,10 @@ jobs:
             echo "ARTEX_LAB_CONTROL_IMAGE=ghcr.io/${owner}/own_artex-lab-control:${tag}"
           } >> "$GITHUB_ENV"
 
+          if [ "$ARTEX_PERFORMANCE_MODE" = true ]; then
+            TS_HOSTNAME="artex-p${GITHUB_RUN_ID}"
+            echo "TS_HOSTNAME=$TS_HOSTNAME" >> "$GITHUB_ENV"
+          fi
           pg_pw="$(openssl rand -hex 24)"
           runner_tok="$(openssl rand -hex 24)"
           echo "::add-mask::$pg_pw"
@@ -278,6 +305,13 @@ jobs:
         run: |
           docker compose -f "$ARTEX_COMPOSE_FILE" --profile build-only --profile tailscale pull
 
+      - name: Build current-source performance application without publishing
+        if: inputs.performance_host_mode
+        run: |
+          docker build --target build --build-arg ARTEX_REVISION="$GITHUB_SHA" -t artex-source-build:test .
+          docker build -f Dockerfile.lab-current-app --build-arg ARTEX_REVISION="$GITHUB_SHA" -t artex-performance-app:session .
+          echo "ARTEX_IMAGE=artex-performance-app:session" >> "$GITHUB_ENV"
+
       - name: Restore encrypted state from Google Drive (before starting ARTEX)
         env:
           ARTEX_SNAPSHOT_AGE_RECIPIENT: ${{ secrets.ARTEX_SNAPSHOT_AGE_RECIPIENT }}
@@ -345,7 +379,7 @@ jobs:
           ARTEX_WINDOWS_HOST_RISK_ACCEPTED: ${{ vars.ARTEX_WINDOWS_HOST_RISK_ACCEPTED }}
         run: |
           set -euo pipefail
-          if [ "$REVIEWED_ANALYSIS_SHA" != "$GITHUB_SHA" ]; then
+          if [ "$ARTEX_PERFORMANCE_MODE" != true ] && [ "$REVIEWED_ANALYSIS_SHA" != "$GITHUB_SHA" ]; then
             echo "Experimental analysis is unreviewed for this immutable source revision; refusing activation."
             exit 1
           fi
@@ -368,7 +402,7 @@ jobs:
           esac
           case "$ANALYSIS_DYNAMIC_MODE" in
             none|'') ;;
-            android|windows|both)
+            android|windows|both|android-network|network-both)
               analysis_overlay_flags+=(--dynamic-mode "$ANALYSIS_DYNAMIC_MODE")
               if [ "$ANALYSIS_WORKER_MODE" = none ] || [ -z "$ANALYSIS_WORKER_MODE" ]; then
                 analysis_overlay_flags+=(--worker-gateway dynamic)
@@ -379,7 +413,7 @@ jobs:
             *) echo "Unsupported dynamic worker mode"; exit 1 ;;
           esac
           if [ "$ANALYSIS_STATIC_PLAN_TOOLS" = "true" ]; then analysis_overlay_flags+=(--enable-static-plan-tools); fi
-          sudo --preserve-env=ARTEX_DRIVE_RCLONE_CONFIG,ARTEX_SNAPSHOT_AGE_RECIPIENT,ARTEX_IMAGE,ARTEX_RUNNER_IMAGE,ARTEX_WORKER_IMAGE,ARTEX_EGRESS_PROXY_IMAGE,ARTEX_LAB_CONTROL_IMAGE,GITHUB_SHA,ARTEX_DYNAMIC_REVIEWED_SHA,ARTEX_WORKER_INGRESS_REVIEWED_SHA,ARTEX_WORKER_ACL_REVIEWED,ARTEX_WINDOWS_HOST_RISK_ACCEPTED             python3 scripts/lab/prepare_analysis_overlay.py             --runtime-dir /tmp/artex-analysis-runtime --state-dir "$analysis_state"             --workspace /tmp/artex-analysis-inbox --base-compose "$ARTEX_COMPOSE_FILE"             --output /tmp/artex-compose-analysis.json --enable-plan-engine "${analysis_overlay_flags[@]}"
+          sudo --preserve-env=ARTEX_PERFORMANCE_MODE,GITHUB_ACTOR,GITHUB_REPOSITORY,ARTEX_DRIVE_RCLONE_CONFIG,ARTEX_SNAPSHOT_AGE_RECIPIENT,ARTEX_IMAGE,ARTEX_RUNNER_IMAGE,ARTEX_WORKER_IMAGE,ARTEX_EGRESS_PROXY_IMAGE,ARTEX_LAB_CONTROL_IMAGE,GITHUB_SHA,ARTEX_DYNAMIC_REVIEWED_SHA,ARTEX_WORKER_INGRESS_REVIEWED_SHA,ARTEX_WORKER_ACL_REVIEWED,ARTEX_WINDOWS_HOST_RISK_ACCEPTED             python3 scripts/lab/prepare_analysis_overlay.py             --runtime-dir /tmp/artex-analysis-runtime --state-dir "$analysis_state"             --workspace /tmp/artex-analysis-inbox --base-compose "$ARTEX_COMPOSE_FILE"             --output /tmp/artex-compose-analysis.json --enable-plan-engine "${analysis_overlay_flags[@]}"
           docker build -f Dockerfile.lab-analysis -t artex-lab-analysis:session .
           docker build -f Dockerfile.lab-static -t artex-lab-static:test .
           echo "ARTEX_COMPOSE_FILE=/tmp/artex-compose-analysis.json" >> "$GITHUB_ENV"
@@ -389,6 +423,7 @@ jobs:
       - name: Start ARTEX privately and bootstrap auth + LLM pool
         env:
           ARTEX_ADMIN_PASSWORD: ${{ secrets.ARTEX_ADMIN_PASSWORD }}
+          GITHUB_MODELS_TOKEN: ${{ inputs.github_models_fallback && github.token || '' }}
           NUMES_API_KEY: ${{ secrets.NUMES_API_KEY }}
           EXTRA_API_KEYS_JSON: ${{ secrets.EXTRA_API_KEYS_JSON }}
           APPLY_NUMES_CONFIG: ${{ inputs.apply_numes_config }}
@@ -458,6 +493,7 @@ jobs:
       - name: Configure independently reviewed private worker allocation
         if: inputs.enable_analysis_experimental && ((inputs.analysis_worker_mode != 'none' && inputs.analysis_worker_mode != '') || (inputs.analysis_dynamic_mode != 'none' && inputs.analysis_dynamic_mode != ''))
         env:
+          ARTEX_PERFORMANCE_BOOTSTRAP_SEED: ${{ inputs.performance_host_mode && secrets.TS_OAUTH_CLIENT_SECRET || '' }}
           ANALYSIS_WORKER_MODE: ${{ inputs.analysis_worker_mode }}
           ANALYSIS_DYNAMIC_MODE: ${{ inputs.analysis_dynamic_mode }}
           ARTEX_DYNAMIC_REVIEWED_SHA: ${{ vars.ARTEX_DYNAMIC_REVIEWED_SHA }}
@@ -473,7 +509,11 @@ jobs:
           ARTEX_STATIC_WORKER_DERIVATION_KEY: ${{ secrets.ARTEX_STATIC_WORKER_DERIVATION_KEY }}
         run: |
           set -euo pipefail
-          sudo --preserve-env=ARTEX_LAB_PAT,ARTEX_WORKER_DERIVATION_KEY,ARTEX_STATIC_WORKER_DERIVATION_KEY,ARTEX_WORKER_INGRESS_REVIEWED_SHA,ARTEX_WORKER_ACL_REVIEWED,ARTEX_ALLOCATED_CONTROLLER_ORIGIN,ARTEX_STATIC_TOOLBOX_IMAGE,GITHUB_SHA,GITHUB_REPOSITORY,GITHUB_REF_NAME,ARTEX_DYNAMIC_REVIEWED_SHA,ARTEX_WINDOWS_HOST_RISK_ACCEPTED,ARTEX_ANDROID_WORKER_DERIVATION_KEY,ARTEX_WINDOWS_WORKER_DERIVATION_KEY \
+          if [ "$ARTEX_PERFORMANCE_MODE" = true ]; then
+            private_ip="$(docker compose -f "$ARTEX_COMPOSE_FILE" exec -T tailscale tailscale ip -4)"
+            export ARTEX_ALLOCATED_CONTROLLER_ORIGIN="http://${private_ip}:8793"
+          fi
+          sudo --preserve-env=ARTEX_PERFORMANCE_MODE,ARTEX_PERFORMANCE_BOOTSTRAP_SEED,GITHUB_ACTOR,GITHUB_RUN_ID,ARTEX_LAB_PAT,ARTEX_WORKER_DERIVATION_KEY,ARTEX_STATIC_WORKER_DERIVATION_KEY,ARTEX_WORKER_INGRESS_REVIEWED_SHA,ARTEX_WORKER_ACL_REVIEWED,ARTEX_ALLOCATED_CONTROLLER_ORIGIN,ARTEX_STATIC_TOOLBOX_IMAGE,GITHUB_SHA,GITHUB_REPOSITORY,GITHUB_REF_NAME,ARTEX_DYNAMIC_REVIEWED_SHA,ARTEX_WINDOWS_HOST_RISK_ACCEPTED,ARTEX_ANDROID_WORKER_DERIVATION_KEY,ARTEX_WINDOWS_WORKER_DERIVATION_KEY \
             python3 scripts/lab/prepare_analysis_allocators.py --runtime-dir /tmp/artex-analysis-runtime --mode "${ANALYSIS_WORKER_MODE:-none}" --dynamic-mode "${ANALYSIS_DYNAMIC_MODE:-none}"
           bash scripts/lab/configure_worker_ingress.sh enable
           if [ "${ANALYSIS_DYNAMIC_MODE:-none}" != none ]; then

@@ -41,7 +41,7 @@ def register(request,token,agents=('pentest','planner','worker')):
             except Exception: pass
         raise ValueError('analysis discovery failed; no bindings added') from None
     for agent in agents:
-        if agent not in ('pentest','planner','worker','binary_mobile'): raise ValueError('unknown target agent')
+        if agent not in ('pentest','planner','worker','binary_mobile','binary_mobile_performance'): raise ValueError('unknown target agent')
         path='/api/agents/'+agent+'/visibility'
         current=api('GET',path)
         mcps=current.get('mcp') or []; skills=current.get('skill') or []

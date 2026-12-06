@@ -31,9 +31,9 @@ class Runtime:
     def __init__(self,remote,root,description,sdk=None,java_home=None,stop=None):
         self.remote=remote;self.root=root;self.description=description;self.stop=stop or threading.Event()
         self.sdk=sdk;self.java_home=java_home;self.runtime=None
-        self.prepared=None;self.process_id=None;self.launched=False
+        self.prepared=None;self.process_id=None;self.launched=False;self.phase='idle'
         self.live_bytes=0;self.live_captures=0;self.live_hashes={};self.next_live=0
-        self.payload=root/('payload.apk' if remote.profile=='android-offline' else 'payload.exe')
+        self.payload=root/('payload.apk' if remote.profile in ('android-offline','android-network') else 'payload.exe')
 
     def publish(self,kind,raw):
         metadata=self.remote.request('blob',raw=raw,kind=kind)
@@ -57,7 +57,7 @@ class Runtime:
         self.next_live=time.monotonic()+30;self.live_captures+=1
         for kind in ('screenshot','log'):
             if self.stop.is_set():return
-            if self.remote.profile=='android-offline':
+            if self.remote.profile in ('android-offline','android-network'):
                 method='android.screen' if kind=='screenshot' else 'android.logs'
                 metadata=self.runtime.call(method,{})
             else:
@@ -75,6 +75,7 @@ class Runtime:
 
     def execute(self,operation):
         if self.stop.is_set():raise ValueError('session stop observed; no new action')
+        self.phase='validate'
         method=operation['method'];params=operation['params'];opid=opaque(operation['operation_id']);captured=[]
         # Validate fixed semantics independently of the controller. A compromised
         # control response must not turn into an arbitrary host command.
@@ -82,8 +83,9 @@ class Runtime:
         arguments(method,params,self.remote.profile)
         if method=='dynamic.prepare':
             if self.runtime is not None:raise ValueError('runtime already prepared; no duplicate ingress')
+            self.phase='download-sample'
             self.remote.download_sample(self.description['sample'],self.payload)
-            if self.remote.profile=='android-offline':
+            if self.remote.profile in ('android-offline','android-network'):
                 from android_isolated_client import IsolatedAndroid
                 code=self.root/'code';code.mkdir(mode=0o700)
                 for name in ('android_isolated_runtime.py','guest_protocol.py','preflight.py'):
@@ -95,24 +97,31 @@ class Runtime:
                 policy.write_text(json.dumps({'version':1,'enabled':True,'package':'auto','api_level':35,
                     'image':'system-images;android-35;default;x86_64',
                     'payload_sha256':self.description['sample']['sha256'],'source_sha':self.remote.source_sha,
-                    'boundary_review':self.remote.boundary_review}));policy.chmod(0o600)
-                self.runtime=IsolatedAndroid(self.sdk,str(work),str(code),str(policy),str(self.payload),self.java_home,stop_event=self.stop)
+                    'boundary_review':self.remote.boundary_review,**({'network_mode':'host'} if self.remote.profile=='android-network' else {})}));policy.chmod(0o600)
+                self.phase='android-boot'
+                def startup_diagnostic(value):
+                    print('::notice title=Android worker startup::'+json.dumps(value,sort_keys=True),flush=True)
+                self.runtime=IsolatedAndroid(self.sdk,str(work),str(code),str(policy),str(self.payload),self.java_home,startup_diagnostic=startup_diagnostic,stop_event=self.stop,network=self.remote.profile=='android-network')
                 if self.stop.is_set():raise ValueError('stop observed after emulator boot; APK not installed')
+                self.phase='android-install'
                 result=self.runtime.call('android.prepare',{},opid)
                 if result.get('installed') is not True or result.get('executed') is not False:
                     raise ValueError('APK installation not acknowledged')
                 self.prepared=True
             else:
                 from windows_host_transport import WindowsHostProcess
+                self.phase='windows-agent'
                 self.runtime=WindowsHostProcess(self.root/'agent',self.remote.sid,accept_unisolated_host=True,stop_event=self.stop)
                 count=(self.description['sample']['length']+65535)//65536+2
                 operations=[identity(opid,'transfer:'+str(index)) for index in range(count)]
                 if self.stop.is_set():raise ValueError('stop observed before EXE staging')
+                self.phase='windows-stage'
                 result=self.runtime.stage_sample(self.payload,self.description['sample']['sha256'],operations)
                 self.prepared=opaque(result['sample_id'])
             return {'prepared':True,'sample_execution_observed':False},[]
+        self.phase='fixed-action'
         if self.runtime is None or self.prepared is None:raise ValueError('explicit preparation required')
-        if self.remote.profile=='android-offline':
+        if self.remote.profile in ('android-offline','android-network'):
             mapping={'dynamic.launch':'android.launch','dynamic.observe':'android.observe','dynamic.screen':'android.screen',
                      'dynamic.logs':'android.logs','dynamic.stop':'android.force_stop','dynamic.tap':'android.tap',
                      'dynamic.text':'android.text','dynamic.key':'android.key'}
@@ -217,7 +226,7 @@ def run(args):
     runtime=None
     with tempfile.TemporaryDirectory(prefix='artex-dynamic-') as temporary:
         root=Path(temporary).resolve()
-        profile='android-preflight' if remote.profile=='android-offline' else 'windows-preflight'
+        profile='android-preflight' if remote.profile in ('android-offline','android-network') else 'windows-preflight'
         if requirements(profile,probe(root)):raise ValueError('actual hosted allocation requirements not met before sample ingress')
         description=remote.request('describe')
         if description.get('stop'):return 0
@@ -252,7 +261,8 @@ def run(args):
                     state='succeeded'
                 except Exception:
                     result={'error_category':'runtime_action_or_evidence_unavailable','automatic_replay':False,
-                            'containment_verified':False}
+                            'containment_verified':False,'failure_stage':runtime.phase}
+                    print('::error title=Dynamic worker action::'+json.dumps({'method':operation['method'],'failure_stage':runtime.phase,'automatic_replay':False},sort_keys=True),flush=True)
                 # Never resend completion after a lost acknowledgement. The
                 # persistent controller operation remains the source of truth.
                 remote.request('complete',{'operation_id':opid,'state':state,'result':result})

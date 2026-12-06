@@ -1,0 +1,81 @@
+"""Build-authored contracts; no hosted workflows, processes or payload execution."""
+import json
+import os
+from pathlib import Path
+import tempfile
+import unittest
+from unittest.mock import patch
+import uuid
+
+from performance_policy import enabled,master,boundary,controller_origin
+from dynamic_sessions import arguments,worker_token
+from dynamic_scheduler import DynamicAllocator,policy_file
+from session_controller import Controller
+
+ENV={'ARTEX_PERFORMANCE_MODE':'true','GITHUB_REPOSITORY':'sgpt1906-ui/own_artex','GITHUB_ACTOR':'sgpt1906-ui','GITHUB_SHA':'a'*40,'GITHUB_RUN_ID':'123'}
+
+class PerformancePolicyContracts(unittest.TestCase):
+    def test_default_is_strict_and_owner_acceptance_is_required(self):
+        with patch.dict(os.environ,{},clear=True):self.assertFalse(enabled())
+        with patch.dict(os.environ,ENV,clear=True):self.assertTrue(enabled())
+        for variable,value in (('GITHUB_ACTOR','other'),('GITHUB_REPOSITORY','other/repo'),('GITHUB_SHA','main')):
+            with patch.dict(os.environ,{**ENV,variable:value},clear=True):
+                with self.assertRaises(ValueError):enabled()
+    def test_roots_never_equal_profile_keys_and_all_roles_are_separated(self):
+        seed='GENERATED-TEST-BOOTSTRAP-ONLY'*2
+        values={master(seed,profile,run,sha) for profile in ('android-offline','android-network','windows-host') for run in ('123','124') for sha in ('a'*40,'b'*40)}
+        self.assertEqual(len(values),12);self.assertNotIn(seed,values)
+        for value in values:self.assertEqual(len(value),64)
+        sid=str(uuid.uuid4());key=master(seed,'windows-host','123','a'*40)
+        self.assertNotEqual(worker_token(key,sid,'windows-host'),key)
+        self.assertEqual(len(boundary('a'*40)),64)
+    def test_origin_is_fixed_to_parent_tailnet_node_and_port(self):
+        status={'Self':{'DNSName':'worker.owned.ts.net.'}}
+        with patch('performance_policy.socket.gethostbyname',return_value='100.64.1.2') as resolver:
+            self.assertEqual(controller_origin('123',status),'http://100.64.1.2:8793')
+            resolver.assert_called_once_with('artex-p123-http.owned.ts.net')
+        for value in ('127.0.0.1','8.8.8.8','::1'):
+            with patch('performance_policy.socket.gethostbyname',return_value=value):
+                with self.assertRaises(ValueError):controller_origin('123',status)
+
+class NetworkAndroidContracts(unittest.TestCase):
+    def setUp(self):
+        self.temp=tempfile.TemporaryDirectory();self.root=Path(self.temp.name)
+        self.workspace=self.root/'workspace';self.workspace.mkdir()
+        (self.workspace/'inert').write_bytes(b'FIXED NONEXECUTABLE TEST BYTES')
+        self.controller=Controller(self.root/'state',self.workspace)
+        self.sample=self.controller.samples.import_file(self.workspace,'inert')['sample_id']
+    def tearDown(self):self.controller.evidence.db.close();self.temp.cleanup()
+    def test_network_profile_is_separate_admitted_and_has_honest_contract(self):
+        self.assertFalse(self.controller.dynamic.available('android-network'))
+        path=self.root/'policy';path.write_text(json.dumps({'version':1,'source_sha':'a'*40,'reviewed_source_sha':'a'*40,'profiles':['android-network'],'windows_host_risk_accepted':False}));path.chmod(0o600)
+        self.controller.dynamic.configure(path)
+        contract=self.controller.dynamic.capabilities()['android-network']
+        self.assertTrue(contract['admitted']);self.assertIn('host network',contract['network'])
+        self.assertFalse(self.controller.dynamic.available('android-offline'))
+        self.assertNotIn('dynamic.files',contract['fixed_methods'])
+        for method,params in (('dynamic.file',{'relative_path':'a'}),('dynamic.tap',{'x':-1,'y':0}),('dynamic.key',{'key':'ESC'})):
+            with self.assertRaises(ValueError):arguments(method,params,'android-network')
+        plan=self.controller.plans.create(str(uuid.uuid4()),'android-network',self.sample)
+        self.assertTrue(plan['static_baseline_plan_id'])
+    def test_performance_allocator_uses_explicit_workflow_and_only_public_run_references(self):
+        class GitHub:
+            repository='sgpt1906-ui/own_artex'
+        policy={'version':1,'enabled':True,'repository':GitHub.repository,'ref':'arena/e83b5908-own-artex','expected_sha':'a'*40,'profiles':['android-network'],'worker_ttl_seconds':3600,'performance_parent_run_id':'123'}
+        path=self.root/'allocator-policy';path.write_text(json.dumps(policy));path.chmod(0o600)
+        self.assertEqual(policy_file(path),policy)
+        allocator=DynamicAllocator(self.controller.evidence,GitHub(),{'android-network':'b'*64},policy)
+        sid=str(uuid.uuid4());values=allocator.dispatch_inputs(sid,'android-network')
+        self.assertEqual(allocator.workflow('android-network'),'lab-performance-worker.yml')
+        self.assertEqual(values['controller_run_id'],'123');self.assertEqual(values['confirm_performance_host'],'true')
+        self.assertNotIn('b'*64,json.dumps(values));self.assertNotIn('token',json.dumps(values))
+        del policy['performance_parent_run_id'];path.write_text(json.dumps(policy))
+        with self.assertRaises(ValueError):policy_file(path)
+    def test_network_namespace_is_explicit_and_offline_is_unchanged_in_source(self):
+        source=Path(__file__).with_name('android_isolated_runtime.py').read_text()
+        self.assertIn("if not self.network and interfaces!={'lo'}",source)
+        self.assertIn("args[2:2]=['--share-net']",source)
+        self.assertIn("if network:",source)
+        self.assertIn("policy.get('network_mode','offline')",source)
+
+if __name__=='__main__':unittest.main()

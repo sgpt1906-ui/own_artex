@@ -37,7 +37,7 @@ def policy_file(path):
         raw=source.read(8193)
     if len(raw)>8192:raise ValueError('bounded dynamic allocator policy required')
     value=json.loads(raw)
-    if (not isinstance(value,dict) or set(value)!={'version','enabled','repository','ref','expected_sha','profiles','worker_ttl_seconds'}
+    if (not isinstance(value,dict) or set(value) not in ({'version','enabled','repository','ref','expected_sha','profiles','worker_ttl_seconds'}, {'version','enabled','repository','ref','expected_sha','profiles','worker_ttl_seconds','performance_parent_run_id'})
             or value['version']!=1 or value['enabled'] is not True
             or not re.fullmatch(r'[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+',value['repository'])
             or not re.fullmatch(r'[A-Za-z0-9][A-Za-z0-9._/-]{0,127}',value['ref']) or '..' in value['ref']
@@ -46,6 +46,8 @@ def policy_file(path):
             or any(profile not in PROFILES for profile in value['profiles'])
             or type(value['worker_ttl_seconds']) is not int or not 300<=value['worker_ttl_seconds']<=21600):
         raise ValueError('exact reviewed dynamic allocator policy required')
+    if 'performance_parent_run_id' in value and not re.fullmatch(r'[1-9][0-9]{0,19}',str(value['performance_parent_run_id'])):raise ValueError('performance parent run identity required')
+    if 'android-network' in value['profiles'] and 'performance_parent_run_id' not in value:raise ValueError('network Android requires explicit performance policy')
     return value
 
 
@@ -64,6 +66,15 @@ class DynamicAllocator:
             store.db.execute("UPDATE dynamic_allocations SET state='uncertain' WHERE state='dispatching'")
             store.db.execute("UPDATE dynamic_allocations SET cancel_state='uncertain' WHERE cancel_state='requesting'")
 
+    def workflow(self,profile):
+        return 'lab-performance-worker.yml' if 'performance_parent_run_id' in self.policy else WORKFLOWS[profile]
+
+    def dispatch_inputs(self,sid,profile):
+        values={'session_id':sid,'expected_sha':self.policy['expected_sha'],'confirm_submitted_execution':'true'}
+        if 'performance_parent_run_id' in self.policy:
+            values.update({'profile':profile,'controller_run_id':str(self.policy['performance_parent_run_id']),'confirm_performance_host':'true'})
+        return values
+
     def reserve(self,sid):
         opaque(sid);store=self.store
         with store.lock,store.db:
@@ -79,12 +90,12 @@ class DynamicAllocator:
             store.db.execute('INSERT INTO dynamic_allocations(session,profile,state,created,updated) VALUES (?,?,?,?,?)',(sid,profile,'dispatching',now,now))
             store.db.execute('INSERT INTO dynamic_worker_keys VALUES (?,?,?,?,0)',
                 (sid,profile,hashlib.sha256(credential.encode()).hexdigest(),now+self.policy['worker_ttl_seconds']))
-            store._event(sid,'allocation.reserved',{'profile':profile,'workflow':WORKFLOWS[profile],
+            store._event(sid,'allocation.reserved',{'profile':profile,'workflow':self.workflow(profile),
                 'containment_verified':False,'automatic_retry':False})
         state='dispatched'
         try:
-            status,_=self.github._request('POST','/actions/workflows/'+WORKFLOWS[profile]+'/dispatches',{
-                'ref':self.policy['ref'],'inputs':{'session_id':sid,'expected_sha':self.policy['expected_sha'],'confirm_submitted_execution':'true'}})
+            status,_=self.github._request('POST','/actions/workflows/'+self.workflow(profile)+'/dispatches',{
+                'ref':self.policy['ref'],'inputs':self.dispatch_inputs(sid,profile)})
             if status!=204:state='uncertain'
         except Rejected:state='rejected'
         except Exception:state='uncertain'
@@ -98,7 +109,7 @@ class DynamicAllocator:
         return {'state':state,'run_id':None}
 
     def runs(self,profile):
-        status,value=self.github._request('GET','/actions/workflows/'+WORKFLOWS[profile]+'/runs?event=workflow_dispatch&per_page=100')
+        status,value=self.github._request('GET','/actions/workflows/'+self.workflow(profile)+'/runs?event=workflow_dispatch&per_page=100')
         if status!=200 or not isinstance(value,dict) or not isinstance(value.get('workflow_runs'),list) or len(value['workflow_runs'])>100:
             raise ValueError('bounded dynamic Actions inventory unavailable')
         return value['workflow_runs']
@@ -112,7 +123,7 @@ class DynamicAllocator:
         matches=[run for run in runs if isinstance(run,dict)
             and run.get('display_title')=='Allocated private dynamic '+profile+' '+sid
             and run.get('head_sha')==self.policy['expected_sha'] and run.get('event')=='workflow_dispatch'
-            and run.get('path')=='.github/workflows/'+WORKFLOWS[profile] and isinstance(run.get('actor'),dict)
+            and run.get('path')=='.github/workflows/'+self.workflow(profile) and isinstance(run.get('actor'),dict)
             and run['actor'].get('login','').lower()==self.github.repository.split('/')[0].lower()]
         if len(matches)>1:raise ValueError('duplicate dynamic allocations require reconciliation')
         if not matches:

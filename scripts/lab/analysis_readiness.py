@@ -16,7 +16,7 @@ def snapshot(controller,services):
     return {
         'schema_version':1,'observed_at':int(time.time()),
         'source':'controller configuration and ephemeral host-service leases',
-        'full_project_ready':False,'submitted_file_execution_available':False,
+        'full_project_ready':False,'submitted_file_execution_available':bool(admitted) and lease('dynamic-allocator'),
         'operator_activation_available_from_caller':False,'submitted_execution_admitted_profiles':admitted,
         'admission_is_runtime_verification':False,
         'paths':[
@@ -30,8 +30,8 @@ def snapshot(controller,services):
              'execution':False,'notes':'A finished plan is not a complete malware-analysis verdict. Ambiguous actions are not replayed.'},
             {'id':'android-fixture','scope':'repository-owned harmless fixture only; no submitted sample','state':'allocator_lease_fresh' if fixture else 'allocator_lease_not_observed',
              'execution':False,'notes':'Worker allocation, emulator readiness, fixture outcome and cleanup are separate observations.'},
-            {'id':'android-submitted','scope':'submitted APK dynamic analysis','state':'admitted_unverified' if 'android-offline' in admitted else 'disabled_unverified','execution':False,
-             'notes':'Offline submitted-APK requests require explicit trusted policy, separate worker allocation and current per-run evidence. Admission is not readiness or containment proof.'},
+            {'id':'android-submitted','scope':'submitted APK dynamic analysis','state':'admitted_unverified' if any(profile in admitted for profile in ('android-offline','android-network')) else 'disabled_unverified','execution':False,
+             'notes':'Submitted-APK requests use the selected offline or network-enabled profile and require trusted policy, live allocation and per-run evidence. Admission is not readiness or containment proof.'},
             {'id':'windows-submitted','scope':'submitted EXE dynamic analysis (owner prefers disposable Windows runner)','state':'admitted_unverified' if 'windows-host' in admitted else 'disabled_unverified','execution':False,
              'notes':'Explicit direct Windows-host mode uses a filtered ordinary-user process, not a VM or sandbox. Same-account host tampering remains possible. Admission is not proof of successful worker provisioning or scoped access.'},
             {'id':'private-serve','scope':'password-protected private Serve (HTTPS or explicit tailnet HTTP)','state':'not_observed_by_controller','execution':False,
@@ -45,7 +45,7 @@ def snapshot(controller,services):
             {'id':'windows-worker','owner':'trusted operator and execution-boundary review','caller_fixable':False,
              'detail':'Submitted-EXE control/evidence authority, ordinary-user policy and tamper/cleanup boundaries are not proven. An owned runner fixture does not establish a general worker.'},
                         {'id':'allocation-boundary','owner':'trusted operator','caller_fixable':False,
-             'detail':'Narrow identities/ACLs and end-to-end private worker allocation require separate reviewed proof.'},
+             'detail':'Select strict independently reviewed identities/ACLs or explicit disposable-performance shared-tag policy; neither a lease nor admission proves an actual execution.'},
         ],
         'durability':controller.evidence.durability(),
         'scope':'explanation only; no permission grant, readiness promotion, cleanup or containment attestation',

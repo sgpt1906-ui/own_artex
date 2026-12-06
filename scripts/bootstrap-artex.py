@@ -262,9 +262,17 @@ def main() -> int:
             upsert_profile(token, prof, key_val, activate=False)
         print(f"Seeded {len(extra_items)} additional profile entry/entries")
 
+    github_models_token = os.environ.pop("GITHUB_MODELS_TOKEN", "").strip()
+    if github_models_token:
+        fallback = json.loads((ROOT / "config/github-models-profile.json").read_text())
+        upsert_profile(token, fallback, github_models_token, activate=not bool(profiles) and not bool(numes_key))
+        del github_models_token
+        request("PUT", "/api/settings", {"llm_pool_enabled": True, "llm_pool_bind_fallback": True}, token=token)
+        print("Session-lived GitHub Models fallback configured; quota and token expiry still apply")
+
     if args.install_analysis_agent:
         from lab.install_analysis_agent import install as install_analysis_agent
-        installed = install_analysis_agent(request, token)
+        installed = install_analysis_agent(request, token, agent_key='binary_mobile_performance' if os.environ.get('ARTEX_PERFORMANCE_MODE')=='true' else 'binary_mobile')
         print(f"Dedicated analysis agent configured (created={installed['created']}, unknown_file_execution=False)")
 
     if args.refresh_analysis_tools:

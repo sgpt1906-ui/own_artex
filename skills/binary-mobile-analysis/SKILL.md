@@ -140,3 +140,17 @@ a finding may persist even if report assembly fails. Preserve the finding ID,
 identical body and report ID across uncertain replies. A successful receipt
 checks that the snapshot contains the exact finding digest; it never promotes
 analysis completeness or scope. Existing report snapshots are not rewritten.
+
+
+## Explicit performance-host operation
+
+The owner may choose `performance_host_mode` at trusted workflow startup. This
+accepts disposable ordinary-user Windows execution and existing shared tailnet
+tag enrollment instead of requiring independent malware-isolation/ACL review.
+It does not grant the model infrastructure credentials. `android-network` is a
+separate network-enabled emulator profile; `android-offline` stays offline.
+Use current capabilities and per-operation evidence, not historical default-off
+text. A connected emulator is not proof a particular network destination works.
+Session/report identities and ambiguous-outcome protections remain applicable.
+Prefer private `serve-http` when the certificate service is unavailable; do not
+retry broken HTTPS indefinitely or silently disable TLS verification.

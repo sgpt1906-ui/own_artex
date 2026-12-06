@@ -95,7 +95,7 @@ CREATE TABLE IF NOT EXISTS operations(id TEXT PRIMARY KEY, session TEXT NOT NULL
     def create(self,task_id,profile,sample_id=None,session_id=None):
         opaque(task_id)
         if sample_id is not None: opaque(sample_id)
-        if profile not in ('static','android-fixture','windows-fixture','android-offline','windows-host'):
+        if profile not in ('static','android-fixture','windows-fixture','android-offline','android-network','windows-host'):
             raise ValueError('profile unavailable')
         sid = opaque(session_id) if session_id is not None else str(uuid.uuid4()); now = int(time.time())
         with self.lock,self.db:
@@ -125,7 +125,7 @@ CREATE TABLE IF NOT EXISTS operations(id TEXT PRIMARY KEY, session TEXT NOT NULL
         """Stable newest-first keyset discovery; never offsets into a moving list."""
         if task_id is not None:opaque(task_id)
         if sample_id is not None:opaque(sample_id)
-        if profile is not None and profile not in ('static','android-fixture','windows-fixture','android-offline','windows-host'):
+        if profile is not None and profile not in ('static','android-fixture','windows-fixture','android-offline','android-network','windows-host'):
             raise ValueError('fixed session profile required')
         clauses=[];params=[]
         for field,value in (('task_id',task_id),('sample_id',sample_id),('profile',profile)):
