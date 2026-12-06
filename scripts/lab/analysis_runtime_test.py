@@ -87,9 +87,26 @@ print('PASS: actual ARTEX executor private MCP import, static session and eviden
             result=command('docker','exec','--user','10001:10001','--workdir','/app/lab','-i',app,'python3','-B','-',input=source.encode())
             print(result.stdout.decode().strip())
             if os.environ.get('ARTEX_BROWSER_FIXTURE')=='true':
+                PHASE='seed-current-source-browser-evidence'
+                seed="""import hashlib,io,json,struct,uuid,zlib
+from evidence_store import EvidenceStore
+store=EvidenceStore('/state/evidence')
+sid=store.create(str(uuid.uuid4()),'static')['session_id']
+def put(kind,raw):
+    return store.put_blob(sid,kind,io.BytesIO(raw),len(raw),hashlib.sha256(raw).hexdigest())
+def chunk(kind,raw):
+    return struct.pack('>I',len(raw))+kind+raw+struct.pack('>I',zlib.crc32(kind+raw)&0xffffffff)
+png=b'\\x89PNG\\r\\n\\x1a\\n'+chunk(b'IHDR',struct.pack('>IIBBBBB',2,2,8,2,0,0,0))+chunk(b'IDAT',zlib.compress((b'\\x00'+b'\\x20\\x80\\xc0'*2)*2))+chunk(b'IEND',b'')
+put('screenshot',png)
+put('log',b'OWNED_BROWSER_LOG: fixed generated observation, not executable behavior. <script>untrusted</script>')
+file=put('file',b'OWNED_BROWSER_FILE: inert export bytes, never executed.')
+print(json.dumps({'session_id':sid,'file_blob_id':file['blob_id'],'file_sha256':file['sha256']}))
+store.db.close()
+"""
+                evidence=json.loads(command('docker','exec','-i',controller,'python3','-B','-',input=seed.encode()).stdout)
                 PHASE='current-source-browser'
                 browser=command('docker','exec','--user','10001:10001','-i',app,'node',
-                    '/app/lab/analysis_browser_fixture.cjs',input=json.dumps({'token':auth}).encode(),timeout=180)
+                    '/app/lab/analysis_browser_fixture.cjs',input=json.dumps({'token':auth,'evidence':evidence}).encode(),timeout=180)
                 print('::notice title=Current-source browser fixture::'+browser.stdout.decode().strip(),flush=True)
             if os.environ.get('ARTEX_LIVE_LLM_FIXTURE')=='true':
                 PHASE='live-owned-evidence-model-tools-report'
