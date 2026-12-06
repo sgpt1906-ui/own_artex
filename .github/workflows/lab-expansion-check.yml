@@ -53,3 +53,6 @@ jobs:
             if ($null -eq $ast) { throw 'PowerShell AST unavailable' }
           }
           Write-Output 'PASS: source syntax only; ordinary-user guest runtime and containment remain unverified'
+      - name: Exercise only atomic journal and validation functions with generated fixtures
+        shell: pwsh
+        run: ./scripts/lab/windows_journal_contract_test.ps1
