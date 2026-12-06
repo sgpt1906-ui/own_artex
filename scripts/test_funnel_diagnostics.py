@@ -25,6 +25,12 @@ class FunnelTests(unittest.TestCase):
     def test_malformed_status(self):
         for raw in ('[]','not json','null'):
             self.assertFalse(funnel.config_summary(raw)['funnel_status_readable'])
+    def test_log_summary_redacts_everything_but_fixed_categories(self):
+        result = funnel.log_summary('private.example.ts.net secret-token error getting cert rate limit')
+        self.assertTrue(result['log_mentions_rate_limit'])
+        self.assertTrue(result['log_mentions_certificate_failure'])
+        self.assertNotIn('secret-token',json.dumps(result))
+        self.assertNotIn('private.example',json.dumps(result))
     def test_missing_addresses(self):
         self.assertEqual(funnel.tcp([],4),'no_address')
         self.assertEqual(funnel.addresses('not-an-ip\n'),[])
