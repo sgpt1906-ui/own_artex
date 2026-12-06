@@ -29,7 +29,15 @@ def github_inference_probe(key,profile):
         status=exc.code;raw=exc.read(16384)
     except (OSError,ValueError):pass
     text=raw.decode(errors='replace').lower()
+    try:parsed=json.loads(raw)
+    except (ValueError,UnicodeError):parsed={}
+    if not isinstance(parsed,dict):parsed={}
+    choices=parsed.get('choices',[])
+    if not isinstance(choices,list):choices=[]
     print('::notice title=Owned GitHub provider probe::'+json.dumps({
+        'body_bytes':len(raw),'has_error_envelope':'error' in parsed or 'errors' in parsed,
+        'chat_choices':len(choices),'content_present':any(isinstance(choice,dict) and isinstance(choice.get('message'),dict) and bool(choice['message'].get('content')) for choice in choices),
+        'rate_limit_envelope':any(marker in text for marker in ('rate limit','rate_limit','ratelimit','too many requests')),
         'http_status':status,'tiny_inference_ready':status==200 and 'owned_provider_ready' in text,
         'daily_quota':any(marker in text for marker in ('per day','daily','86400')),
         'minute_quota':any(marker in text for marker in ('per minute','tokensperminute','requestsperminute')),

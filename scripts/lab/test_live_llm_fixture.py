@@ -60,4 +60,24 @@ class LiveFixtureContract(unittest.TestCase):
             with self.assertRaises(ValueError):live_llm_fixture.exercise(bootstrap,'dummy-auth','owned-app','owned-controller')
         self.assertEqual(self.calls,[]);self.assertEqual(self.profiles,[])
 
+class GitHubProbeContract(unittest.TestCase):
+    def test_probe_is_single_small_nonstream_request_and_releases_only_classification(self):
+        import io,contextlib
+        from unittest.mock import MagicMock
+        response=MagicMock();response.status=200
+        response.read.return_value=json.dumps({'error':{'code':'RateLimitReached','message':'GENERATED-PRIVATE-DIAGNOSE per day rate limit'}}).encode()
+        response.__enter__.return_value=response
+        output=io.StringIO()
+        with patch('urllib.request.urlopen',return_value=response) as send,contextlib.redirect_stdout(output):
+            live_llm_fixture.github_inference_probe('GENERATED-PROBE-KEY',{'model':'openai/gpt-4.1-mini'})
+        self.assertEqual(send.call_count,1)
+        request=send.call_args.args[0];body=json.loads(request.data)
+        self.assertEqual(request.full_url,'https://models.github.ai/inference/chat/completions')
+        self.assertIs(body['stream'],False);self.assertEqual(body['max_tokens'],32)
+        text=output.getvalue()
+        self.assertNotIn('GENERATED-PROBE-KEY',text);self.assertNotIn('GENERATED-PRIVATE-DIAGNOSE',text)
+        self.assertIn('"daily_quota": true',text);self.assertIn('"has_error_envelope": true',text)
+        self.assertIn('"rate_limit_envelope": true',text)
+        self.assertIn('"tiny_inference_ready": false',text)
+
 if __name__=='__main__':unittest.main()
