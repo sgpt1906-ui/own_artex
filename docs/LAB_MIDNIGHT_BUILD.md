@@ -2,6 +2,12 @@
 
 Deadline: 7 December 00:00 IST / 6 December 18:30 UTC.
 
+## Latest verification
+
+See [the concise current verification ledger](LAB_VERIFICATION_2026-12-06.md).
+The chronological sections below preserve earlier failures and pending states;
+only explicitly newer observations supersede them.
+
 ## Phase discipline
 
 Historical build-only instruction (the explicit phase-end and later verification results are recorded below): BUILD was active. Do not run tests, smoke checks, fixture workflows, application startup, builds that execute verification, or push changes that start hosted tests until the implementation phase has explicitly ended. Source inspection and editing are permitted. No prior test result counts as verification of changes in this window.
@@ -23,9 +29,9 @@ Historical build-only instruction (the explicit phase-end and later verification
 - Latest code CI 47660827359 failed pinned-Go race tests. Earlier green revisions are not a substitute. Raw hosted log retrieval has failed in this environment.
 - PR 33 is open. Submitted EXE/APK profiles are not registered as available. Real-model persisted-result proof failed.
 
-## Verification boundary
+## Historical pre-verification boundary
 
-No test has been run for this build window. Updating this document is not build completion or feature verification.
+At the start of this build window no tests had been run. The explicit build-phase end and subsequent verification results are recorded below; this historical paragraph is not the current verification status.
 
 ## Build ledger (unverified source changes)
 
