@@ -32,11 +32,27 @@ class IsolatedAndroid:
             env={'PATH':'/usr/bin:/bin','LANG':'C.UTF-8'})
         self.buffer=bytearray();self.lock=threading.Lock();self.ready=False
         try:
+            os.set_blocking(self.process.stdin.fileno(),False)
             result=decode(self._read(750),MAX_FRAME)
             if result.get('ready') is not True or result.get('profile')!='android-offline-unverified':
                 raise ValueError('isolated Android startup rejected')
             self.ready=True
         except Exception:self.close();raise ValueError('isolated Android unavailable; no fallback started') from None
+
+    def _write(self,frame,timeout=15):
+        # A stalled guest must not block the trusted host indefinitely, and an
+        # unbuffered pipe write is not guaranteed to consume the whole frame.
+        deadline=time.monotonic()+timeout;offset=0
+        with selectors.DefaultSelector() as selector:
+            descriptor=self.process.stdin.fileno();selector.register(descriptor,selectors.EVENT_WRITE)
+            while offset<len(frame):
+                remaining=deadline-time.monotonic()
+                if remaining<=0:raise ValueError('isolated Android write deadline')
+                if not selector.select(min(remaining,1)):continue
+                try:written=os.write(descriptor,frame[offset:offset+65536])
+                except BlockingIOError:continue
+                if written<=0:raise ValueError('isolated Android pipe unavailable')
+                offset+=written
 
     def _read(self,timeout):
         deadline=time.monotonic()+timeout
@@ -68,7 +84,7 @@ class IsolatedAndroid:
         sent=False
         with self.lock:
             try:
-                sent=True;self.process.stdin.write(frame);self.process.stdin.flush()
+                sent=True;self._write(frame)
                 response=decode(self._read(180),MAX_FRAME)
                 if not isinstance(response,dict) or response.get('id')!=identity or response.get('ok') is not True or not isinstance(response.get('result'),dict):
                     raise ValueError('Android operation unavailable or conflicting')
