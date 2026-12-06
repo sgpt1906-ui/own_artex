@@ -432,6 +432,8 @@ jobs:
           ENABLE_ANALYSIS_EXPERIMENTAL: ${{ inputs.enable_analysis_experimental }}
         run: |
           set -euo pipefail
+          boot_phase=compose-start
+          trap 'rc=$?; echo "::error title=Session startup::phase=${boot_phase} exit=${rc}"; exit "$rc"' ERR
           docker compose -f "$ARTEX_COMPOSE_FILE" up -d artex-runner artex
 
           boot_flags=()
@@ -444,6 +446,7 @@ jobs:
           if [ "$ENABLE_ANALYSIS_EXPERIMENTAL" = "true" ]; then
             boot_flags+=(--install-analysis-agent --refresh-analysis-tools)
           fi
+          boot_phase=trusted-application-bootstrap
           python3 scripts/bootstrap-artex.py \
             --base-url "http://127.0.0.1:8787" \
             --container-name "$(docker compose -f "$ARTEX_COMPOSE_FILE" ps -q artex)" \
@@ -598,14 +601,16 @@ jobs:
               for analysis_service in dynamic-allocator fixture-allocator static-allocator static-daemon; do
                 sudo python3 scripts/lab/stop_host_service.py --runtime-dir /tmp/artex-analysis-runtime --service "$analysis_service" --seconds 45
                 stopped_rc=$?
-                if [ "$stopped_rc" -ne 0 ]; then analysis_stop_rc="$stopped_rc"; fi
+                if [ "$stopped_rc" -ne 0 ]; then analysis_stop_rc="$stopped_rc"; echo "::error title=Analysis final quiesce::service=$analysis_service status=$stopped_rc"; fi
               done
               sudo -u '#10002' -g '#10002' -- env -i PATH=/usr/bin:/bin HOME=/tmp/artex-analysis-runtime LANG=C.UTF-8 \
                 python3 /tmp/artex-analysis-runtime/host-code/quiesce_analysis.py --runtime-dir /tmp/artex-analysis-runtime --state-dir /tmp/artex-analysis-state
               quiesce_rc=$?
+              if [ "$quiesce_rc" -ne 0 ]; then echo "::error title=Analysis final quiesce::journal_status=$quiesce_rc"; fi
               if [ "$quiesce_rc" -ne 0 ]; then analysis_stop_rc="$quiesce_rc"; fi
               sudo -u '#10002' -g '#10002' -- env -i PATH=/usr/bin:/bin HOME=/tmp/artex-analysis-runtime/uploader LANG=C.UTF-8 RCLONE_CONFIG=/tmp/artex-analysis-runtime/uploader/rclone.conf                 python3 /tmp/artex-analysis-runtime/host-code/analysis_persistence.py save                 --state-dir "/tmp/artex-analysis-state" --remote "$ARTEX_DRIVE_REMOTE"                 --recipient-file /tmp/artex-analysis-runtime/uploader/recipient
               analysis_save_rc=$?
+              if [ "$analysis_save_rc" -ne 0 ]; then echo "::error title=Analysis final persistence::save_status=$analysis_save_rc"; fi
               if [ "$analysis_stop_rc" -ne 0 ]; then analysis_save_rc="$analysis_stop_rc"; fi
             else
               analysis_save_rc=0
@@ -620,6 +625,7 @@ jobs:
               --work-dir "$PWD" \
               --retention "$ARTEX_DRIVE_RETENTION"
             save_rc=$?
+            if [ "$save_rc" -ne 0 ]; then echo "::error title=Main final persistence::save_status=$save_rc"; fi
             if [ "$analysis_save_rc" -ne 0 ]; then save_rc="$analysis_save_rc"; fi
 
             python3 scripts/snapshot_manager.py control clear-stop \

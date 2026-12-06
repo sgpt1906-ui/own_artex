@@ -29,11 +29,15 @@ import urllib.error
 import urllib.request
 
 ROOT = Path(__file__).resolve().parents[1]
+PHASE = 'startup'
+LAST_REQUEST = None
 BASE = os.environ.get("ARTEX_LOCAL_URL", "http://127.0.0.1:8787").rstrip("/")
 COMPOSE_FILE = os.environ.get("ARTEX_COMPOSE_FILE", "docker-compose.deploy.yml")
 
 
 def request(method: str, path: str, body=None, token: str | None = None, timeout: int = 30):
+    global LAST_REQUEST
+    LAST_REQUEST = (method, path)
     headers = {"Content-Type": "application/json"}
     if token:
         headers["Authorization"] = f"Bearer {token}"
@@ -140,8 +144,12 @@ def main() -> int:
     if not password:
         raise RuntimeError("ARTEX_ADMIN_PASSWORD is required")
 
+    global PHASE
+    PHASE='application-readiness'
     wait_for_ready()
+    PHASE='unauthenticated-policy'
     verify_unauthenticated_blocked()
+    PHASE='owner-login'
     token, fresh_init = ensure_auth(password, container_name=args.container_name)
 
     _, existing = request("GET", "/api/llm/profiles", token=token)
@@ -270,11 +278,13 @@ def main() -> int:
         request("PUT", "/api/settings", {"llm_pool_enabled": True, "llm_pool_bind_fallback": True}, token=token)
         print("Session-lived GitHub Models fallback configured; quota and token expiry still apply")
 
+    PHASE='dedicated-analysis-agent'
     if args.install_analysis_agent:
         from lab.install_analysis_agent import install as install_analysis_agent
         installed = install_analysis_agent(request, token, agent_key='binary_mobile_performance' if os.environ.get('ARTEX_PERFORMANCE_MODE')=='true' else 'binary_mobile')
         print(f"Dedicated analysis agent configured (created={installed['created']}, unknown_file_execution=False)")
 
+    PHASE='analysis-tool-refresh'
     if args.refresh_analysis_tools:
         from lab.register_analysis import refresh_existing as refresh_analysis_tools
         refreshed = refresh_analysis_tools(request, token)
@@ -300,5 +310,12 @@ if __name__ == "__main__":
     try:
         raise SystemExit(main())
     except Exception as exc:
-        print(f"ERROR: {exc}", file=sys.stderr)
+        text=str(exc)
+        match=re.search(r'HTTP ([0-9]{3})',text)
+        diagnosis={'phase':PHASE,'category':type(exc).__name__,'http_status':int(match.group(1)) if match else None,
+            'owner_config_conflict':any(marker in text.lower() for marker in ('owner review','owner-disabled','conflicting','ambiguous')),
+            'catalog_mismatch':'discovery mismatch' in text.lower(),'provisioning_incomplete':'bootstrap incomplete' in text.lower()}
+        if LAST_REQUEST and re.fullmatch(r'/api/[a-zA-Z0-9_/-]+',LAST_REQUEST[1]):diagnosis['last_api_method']=LAST_REQUEST[0];diagnosis['last_api_path']=LAST_REQUEST[1]
+        print('::error title=Trusted application bootstrap::'+json.dumps(diagnosis,sort_keys=True),file=sys.stderr)
+        print('ERROR: trusted bootstrap failed; private details withheld', file=sys.stderr)
         raise SystemExit(1)
