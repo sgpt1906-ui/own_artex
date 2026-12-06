@@ -1,6 +1,6 @@
 # Submitted EXE/APK workers — source contract, not deployment proof
 
-Status: **BUILD IN PROGRESS / UNVERIFIED**. Nothing in this document establishes successful hosted execution, browser access, containment or production availability. Do not activate workflows or run the authored tests until the complete build phase has ended.
+Status: **SOURCE BUILD PHASE ENDED; RUNTIME VERIFICATION IN PROGRESS**. The source/unit/integration checkpoint on `d7d8a2f` passed all four hosted verification workflows, including Go race tests. This does not establish submitted execution, browser access, containment or production availability. The new actual medium-token Windows runtime probe failed on `398409a`; bounded diagnostic follow-up is in progress. Admission remains default-off.
 
 ## End-to-end design
 
@@ -60,7 +60,7 @@ The main workflow resolves a dynamic-only or all-worker gateway as appropriate, 
 
 ## Verification work still required after BUILD COMPLETE
 
-Authored `test_dynamic_submission.py` covers admission, scoped derivation, uncertain dispatch, fixed arguments, macro identity, claims, cross-session artifact rejection, baseline prerequisite/reporting, gateway routes and shutdown revocation. These tests have **not been run** in this build phase. Neither mocked tests nor compilation can establish hosted worker behavior.
+Authored `test_dynamic_submission.py` covers admission, scoped derivation, uncertain dispatch, fixed arguments, macro identity, claims, cross-session artifact rejection, baseline prerequisite/reporting, gateway routes and shutdown revocation. These contracts passed as part of the **277-test Python lab suite** after the explicit source-build phase ended. Neither mocked tests nor compilation can establish hosted worker behavior.
 
 Post-build verification must include source/type/workflow checks, regression suites, actual ordinary-token Windows bootstrap, hosted offline-APK ingress, per-session cross-scope denials, real remote live screenshots/logs/files, cancellation during startup and launch, encrypted checkpoint/restore, provider tool-call outcomes, and independent-peer browser access to the chosen private UI origin. Do not use a green startup job or Tailscale ping as a substitute for the browser/Serve/TLS checks.
 
@@ -74,6 +74,6 @@ The live log viewer follows indexed log artifacts, validates cursor identity and
 
 `lab-private-peer-probe.yml` is dispatch-only and default-off. It requires `ARTEX_PRIVATE_PEER_PROBE_ENABLED=true`, exact `ARTEX_PRIVATE_PEER_PROBE_REVIEWED_SHA`, its own `ARTEX_PRIVATE_PEER_PROBE_TAG`, independent `TS_PROBE_OAUTH_CLIENT_ID` / `TS_PROBE_OAUTH_CLIENT_SECRET`, and secret `ARTEX_PRIVATE_UI_PROBE_ORIGIN`. The secret origin is the normal UI's canonical `https://node.tailnet.ts.net` or explicitly chosen `http://node-http.tailnet.ts.net`, never the worker gateway and never placed in dispatch metadata.
 
-This peer receives no Drive, selected-repository PAT, provider or sample authority. DNS answers must all be tailnet IPv4 addresses; connections use the validated numeric address, while HTTPS retains hostname/certificate validation. It sends only unauthenticated fixed root/readiness GETs, follows no redirects and discards bounded bodies. Output contains coarse failure categories, not URLs, addresses, certificates or response data. An independent peer result helps separate failure layers but **does not prove phone reachability, browser rendering, authentication correctness or an audited ACL**. No probe has been dispatched in this build-only window.
+This peer receives no Drive, selected-repository PAT, provider or sample authority. DNS answers must all be tailnet IPv4 addresses; connections use the validated numeric address, while HTTPS retains hostname/certificate validation. It sends only unauthenticated fixed root/readiness GETs, follows no redirects and discards bounded bodies. Output contains coarse failure categories, not URLs, addresses, certificates or response data. An independent peer result helps separate failure layers but **does not prove phone reachability, browser rendering, authentication correctness or an audited ACL**. No independent UI peer probe has been dispatched; its distinct credentials and review gates remain unconfirmed.
 
 Local artifact retention is also bounded independently of remote upload deduplication: Android and Windows runtimes cache identical kind/SHA artifacts and cap unique local evidence at 4,096 objects / 512 MiB. Per-artifact, free-disk and controller quota checks still apply. A capacity rejection stops collection explicitly; it is not evidence that the sample produced no output.

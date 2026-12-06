@@ -12,6 +12,7 @@ import os
 from pathlib import Path
 import subprocess
 import sys
+import traceback
 
 
 PHASE="startup"
@@ -58,8 +59,11 @@ def launch(config=None,*,self_check=False):
         startup=win32process.STARTUPINFO();startup.lpDesktop='winsta0\\default'
         PHASE="create-job"
         job=win32job.CreateJobObject(None,None)
+        PHASE='query-job'
         limits=win32job.QueryInformationJobObject(job,win32job.JobObjectExtendedLimitInformation)
+        PHASE='job-flags'
         limits['BasicLimitInformation']['LimitFlags'] |= win32job.JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE
+        PHASE='set-job'
         win32job.SetInformationJobObject(job,win32job.JobObjectExtendedLimitInformation,limits)
         # Suspend until the job lifetime boundary is installed: no payload or
         # child process may start in a pre-assignment window.
@@ -100,5 +104,6 @@ if __name__=='__main__':
     except Exception as exc:
         code=getattr(exc,'winerror',None)
         if type(code) is not int:code=0
-        print('::error title=Windows ordinary-token bootstrap::phase='+PHASE+' type='+type(exc).__name__+' winerror='+str(code)+'; no elevated fallback',flush=True)
+        line=traceback.extract_tb(exc.__traceback__)[-1].lineno
+        print('::error title=Windows ordinary-token bootstrap::phase='+PHASE+' type='+type(exc).__name__+' line='+str(line)+' winerror='+str(code)+'; no elevated fallback',flush=True)
         raise SystemExit('Restricted Windows worker bootstrap rejected; no admin, VM or shell fallback') from None
