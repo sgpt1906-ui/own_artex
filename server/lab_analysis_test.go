@@ -95,3 +95,21 @@ func TestAnalysisRejectsRedirectsAndPublicTokenFiles(t *testing.T) {
 		t.Fatal("public token not rejected")
 	}
 }
+
+func TestAnalysisUpstreamAuthFailureDoesNotInvalidateBrowserSession(t *testing.T) {
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { w.WriteHeader(http.StatusUnauthorized) }))
+	defer upstream.Close()
+	file := filepath.Join(t.TempDir(), "token")
+	if err := os.WriteFile(file, []byte(strings.Repeat("x", 64)), 0600); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("ARTEX_ANALYSIS_URL", upstream.URL)
+	t.Setenv("ARTEX_ANALYSIS_TOKEN_FILE", file)
+	request := httptest.NewRequest("POST", "/api/lab/capabilities", strings.NewReader("{}"))
+	request.SetPathValue("action", "capabilities")
+	recorder := httptest.NewRecorder()
+	(&Server{}).analysisRequest(recorder, request)
+	if recorder.Code != 502 {
+		t.Fatalf("upstream credential failure forwarded as browser auth failure: %d", recorder.Code)
+	}
+}

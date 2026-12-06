@@ -108,6 +108,10 @@ func (s *Server) analysisRequest(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	defer response.Body.Close()
+	if response.StatusCode == http.StatusUnauthorized || response.StatusCode == http.StatusForbidden {
+		writeErr(w, 502, "Private analysis controller authorization unavailable")
+		return
+	}
 	if response.StatusCode >= 300 && response.StatusCode < 400 {
 		writeErr(w, 502, "Analysis redirect rejected")
 		return
