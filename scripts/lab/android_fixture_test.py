@@ -62,6 +62,15 @@ def emulator_snapshot(action, name):
         raise RuntimeError('emulator console did not acknowledge snapshot operation')
 
 
+def reconnect_after_snapshot():
+    # A restored adbd can leave the host server waiting on a stale pre-restore
+    # transport. Reset only this dedicated runner's ADB client/server channel;
+    # never replay snapshot load or any guest/sample mutation.
+    command('adb','kill-server',timeout=30)
+    command('adb','start-server',timeout=30)
+    command('adb','wait-for-device',timeout=180)
+
+
 def wait_android_ready(seconds=120):
     # Snapshot restore restarts services asynchronously. Retry READS only, never
     # retry the mutating load operation after an ambiguous timeout.
@@ -145,7 +154,7 @@ def main():
     PHASE='snapshot-load-ack'
     emulator_snapshot('load', 'artex-clean-fixture')
     PHASE='snapshot-adb-reconnect'
-    command('adb', 'wait-for-device')
+    reconnect_after_snapshot()
     PHASE='snapshot-service-readiness'
     wait_android_ready()
     PHASE='snapshot-package-absence'
