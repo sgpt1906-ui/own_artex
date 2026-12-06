@@ -21,13 +21,14 @@ class FakeAPI:
         elif path.startswith('/api/agents/'):
             parts=path.split('/'); key=parts[3]
             if len(parts)==4 and method=='PATCH': self.agents[key].update(body); result={}
+            elif len(parts)==4 and method=='GET': result={'agent':self.agents[key],'prompt':self.prompt.get(key,{}).get('template','')}
             elif parts[4]=='visibility':
                 if method=='PUT': self.visibility[key]=copy.deepcopy(body)
                 result=self.visibility.get(key,{'mcp':[],'skill':[]})
             elif parts[4]=='config': self.config[key]=copy.deepcopy(body); result={}
             elif parts[4]=='prompt':
                 if method=='PUT':self.prompt[key]=copy.deepcopy(body);result={}
-                else:result={'prompt':self.prompt.get(key,{}).get('template','')}
+                else:raise AssertionError('Prompt is read through GET /api/agents/{key}, not GET /prompt')
             else: raise AssertionError('unexpected agent route')
         else: raise AssertionError('unexpected API call')
         return 200,copy.deepcopy(result)

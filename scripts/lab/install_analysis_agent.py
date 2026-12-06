@@ -50,7 +50,7 @@ def install(request,token,agent_key=KEY):
         pending=(KEY=='binary_mobile_performance' and row.get('name')==NAME
                  and row.get('description')==DESCRIPTION+' (provisioning incomplete)')
         if not pending:raise ValueError('existing analysis agent requires owner review')
-        saved=api('GET','/api/agents/'+KEY+'/prompt')
+        saved=api('GET','/api/agents/'+KEY)
         visibility=api('GET','/api/agents/'+KEY+'/visibility')
         if saved.get('prompt')!=PROMPT or visibility!={'mcp':[],'skill':[]}:
             raise ValueError('incomplete analysis agent has owner edits; review required')
