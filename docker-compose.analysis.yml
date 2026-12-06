@@ -1,0 +1,39 @@
+# Explicit opt-in experimental overlay. Never included by the live workflow.
+# Provision private UID-owned state/config before starting. No public ports.
+services:
+  artex:
+    environment:
+      ARTEX_ANALYSIS_URL: http://lab-analysis:8793
+      ARTEX_ANALYSIS_TOKEN_FILE: /run/analysis/server-token
+    volumes:
+      - ${ARTEX_ANALYSIS_SERVER_TOKEN:?private app-root-owned caller token required}:/run/analysis/server-token:ro
+      - ${ARTEX_ANALYSIS_CLIENT_CONFIG:?private executor-owned client config required}:/run/analysis/client.json:ro
+      - ${ARTEX_ANALYSIS_CALLER_TOKEN:?private executor-owned caller token required}:/run/analysis/caller-token:ro
+    networks:
+      - analysis-client
+  lab-analysis:
+    profiles: [analysis-experimental]
+    image: artex-lab-analysis:local
+    build:
+      context: .
+      dockerfile: Dockerfile.lab-analysis
+    user: '10002:10002'
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    pids_limit: 64
+    mem_limit: 384m
+    cpus: 1
+    tmpfs:
+      - /tmp:rw,noexec,nosuid,nodev,size=32m
+    command: [--config, /run/analysis/controller.json, --state-dir, /state, --workspace, /workspace, --bind, 0.0.0.0, --port, '8793']
+    volumes:
+      - ${ARTEX_ANALYSIS_CONTROLLER_CONFIG:?private controller-owned configuration required}:/run/analysis/controller.json:ro
+      - ${ARTEX_ANALYSIS_STATE_DIR:?private controller-owned state required}:/state
+      - ${ARTEX_ANALYSIS_WORKSPACE:?explicit authorized workspace required}:/workspace:ro
+    networks:
+      - analysis-client
+    restart: 'no'
+networks:
+  analysis-client:
+    internal: true

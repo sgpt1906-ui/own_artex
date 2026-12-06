@@ -1,0 +1,78 @@
+name: Private cross-runner Android session (harmless fixture)
+on:
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: lab-private-fixture
+  cancel-in-progress: false
+jobs:
+  controller:
+    if: github.repository == 'sgpt1906-ui/own_artex' && github.actor == github.repository_owner && github.ref == 'refs/heads/main' && vars.LAB_PRIVATE_FIXTURE_ENABLED == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - name: Join private fixture network
+        uses: tailscale/github-action@064b10558093f38325e838ddea35486bdc6b1d5c # v4
+        with:
+          oauth-client-id: ${{ secrets.TS_OAUTH_CLIENT_ID }}
+          oauth-secret: ${{ secrets.TS_OAUTH_CLIENT_SECRET }}
+          tags: ${{ vars.LAB_TAILSCALE_TAG || 'tag:artex-lab-fixture' }}
+          hostname: artex-fc-${{ github.run_id }}-${{ github.run_attempt }}
+      - name: Measure controller allocation before session ingress
+        run: python3 scripts/lab/preflight.py --profile android-preflight
+      - name: Run private session controller and orchestrate harmless fixture
+        env:
+          LAB_BOOTSTRAP_SEED: ${{ secrets.TS_OAUTH_CLIENT_SECRET }}
+        run: python3 scripts/lab/cross_runner_fixture.py controller --path "$RUNNER_TEMP/private-fixture-controller"
+      - name: Remove private session data
+        if: always()
+        run: rm -rf "$RUNNER_TEMP/private-fixture-controller"
+  android:
+    if: github.repository == 'sgpt1906-ui/own_artex' && github.actor == github.repository_owner && github.ref == 'refs/heads/main' && vars.LAB_PRIVATE_FIXTURE_ENABLED == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - name: Join private fixture network
+        uses: tailscale/github-action@064b10558093f38325e838ddea35486bdc6b1d5c # v4
+        with:
+          oauth-client-id: ${{ secrets.TS_OAUTH_CLIENT_ID }}
+          oauth-secret: ${{ secrets.TS_OAUTH_CLIENT_SECRET }}
+          tags: ${{ vars.LAB_TAILSCALE_TAG || 'tag:artex-lab-fixture' }}
+          hostname: artex-fw-${{ github.run_id }}-${{ github.run_attempt }}
+      - name: Provision short-lived session-bound worker identity privately
+        env:
+          LAB_BOOTSTRAP_SEED: ${{ secrets.TS_OAUTH_CLIENT_SECRET }}
+        run: python3 scripts/lab/cross_runner_fixture.py worker-config --path "$RUNNER_TEMP/private-fixture-worker.json"
+      - name: Require KVM and measure this allocation before guest work
+        run: |
+          test -c /dev/kvm
+          sudo chown root:"$(id -gn)" /dev/kvm
+          sudo chmod 0660 /dev/kvm
+          python3 scripts/lab/preflight.py --profile android-preflight
+      - name: Boot clean emulator and serve only fixed harmless fixture actions
+        uses: ReactiveCircus/android-emulator-runner@4c44018e59b437e86cdfc41da381398f93ed8808
+        with:
+          api-level: 35
+          target: default
+          arch: x86_64
+          cores: 2
+          ram-size: 4096M
+          disk-size: 4G
+          emulator-boot-timeout: 600
+          emulator-options: -no-window -gpu swiftshader_indirect -no-snapshot-load -no-snapshot-save -noaudio -no-boot-anim -camera-back none
+          script: python3 scripts/lab/android_session_worker.py --config "$RUNNER_TEMP/private-fixture-worker.json" --seconds 1200
+      - name: Remove private worker configuration and evidence
+        if: always()
+        run: |
+          rm -f "$RUNNER_TEMP/private-fixture-worker.json"
+          rm -rf .lab-state/android-fixture
+# Explicit opt-in only; configure tag ACLs before enabling. No artifacts/caches,
+# samples, PAT or Drive credentials. This fixture does not prove unknown-file
+# containment. Live-session production workflows are unchanged.

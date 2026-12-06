@@ -311,7 +311,7 @@ RUN chmod +x /app/artex /app/start.sh && mkdir -p -m 0700 /app/keys \
 RUN find / -xdev -perm /6000 -type f -exec chmod a-s {} +
 COPY skills/ /app/skills/
 # Agent-facing lab client has only a caller token; GitHub PAT stays in separate broker.
-COPY scripts/lab/client.py scripts/lab/mcp_server.py /app/lab/
+COPY scripts/lab/client.py scripts/lab/mcp_server.py scripts/lab/analysis_mcp.py scripts/lab/quarantine.py /app/lab/
 # Declared last: an ARG is part of the cache key of every RUN after it, and the
 # revision changes on each commit, so declaring it earlier rebuilt the whole stage.
 ARG ARTEX_VERSION=dev

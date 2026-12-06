@@ -811,6 +811,7 @@ func (s *Server) chatAgentRef() *agent.ChatAgent {
 // apiRoutes builds the /api/ mux with every API route and its permission.
 func (s *Server) apiRoutes() *apiMux {
 	mux := newAPIMux()
+	s.registerAnalysisRoutes(mux)
 	s.registerSideRoutes(mux)
 	s.registerSharedBrowserRoutes(mux)
 
