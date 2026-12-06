@@ -202,3 +202,31 @@ Local frontend verification: **277 tests PASS**, TypeScript PASS, Biome CI
 PASS (existing repository warnings remain). Hosted fbae32c CI web, Python,
 shell, vulnerability and Go-stable jobs PASS; the Go race job is still running
 at this checkpoint. Cancelled superseded runs are not counted as passes.
+
+
+### Current-source Chromium PASS (17:57 UTC)
+
+**47681669910 SUCCESS on c2fbb2f**, actual-artex job146183908364 and pipeline
+job146183908553. Real current-source embedded UI and Go binary compiled and ran
+against disposable Postgres/controller. Chromium actually uploaded inert bytes,
+reserved a static session, reloaded/reselected it, cancelled it, rendered a
+full-page PNG and observed **zero uncaught errors**. Rendered PNG SHA-256:
+`108a8e2a97e69bb31bd13f2677334cb5e08488ba379d649b999f210cecd7dbe6`.
+No image/token/storage was published. This proves the local fresh application
+browser path, not phone/private Serve connectivity or remote submitted execution.
+
+**Main CI47680188029 SUCCESS on fbae32c**, including race and Go-stable, web,
+Python, shell and vulnerability checks. It predates analysis_finalize; current
+source CI remains separately under observation.
+
+Extended browser verification b6c6a8e/run47682238811 is pending: generated
+same-session PNG/log/file evidence through the actual HTTP proxy, escaped log
+rendering, PNG decoding and actual Playwright download stream SHA-256 check.
+The generated fixture never executes a sample or claims remote worker liveness.
+Two new seed/proxy regression tests PASS; full local suite refresh pending.
+
+Provider run47681679388 again rate-limited after three actual ExecuteExtraTool
+calls; requested finding absent. The next run47682037900 deliberately narrows
+the proof to reading one fixed evidence blob and persisting its finding/report,
+without redundant capabilities/status calls. This narrower scope is not an
+allocation/readiness/autonomous-analysis proof. Result pending.

@@ -22,7 +22,11 @@ def exercise(bootstrap,auth,app,controller):
     if not key:raise ValueError('configured provider key required for explicit live fixture')
     profile=json.loads((Path(__file__).parents[2]/'config/numes-optimized-profile.json').read_text())
     profile.update({'name':'Disposable owned-evidence live fixture','max_tokens':2048,
-                    'retry':{'connect':{'attempts':1,'interval_ms':0},'empty':{'attempts':1,'interval_ms':0},'stream':{'attempts':1,'interval_ms':0}}})
+                    'rate_per_second':1,'rate_per_minute':2,
+                    'retry':{'connect':{'attempts':2,'interval_ms':65000},'empty':{'attempts':1,'interval_ms':0},'stream':{'attempts':1,'interval_ms':0}}})
+    # Pinned Norma v0.4.13 doStream retries establishment errors only, before
+    # consuming assistant/tool stream data. Empty/stream retries stay disabled.
+    # Respect free-provider pressure instead of rapidly replaying whole turns.
     pid=int(bootstrap.upsert_profile(auth,profile,key,activate=True));del key
     # Use the owner's existing configured failover profiles, exactly as normal
     # ARTEX does, rather than retrying a rate-limited turn under a new identity.
@@ -44,7 +48,7 @@ def exercise(bootstrap,auth,app,controller):
         bootstrap.upsert_profile(auth,backup,backup_key.strip(),activate=False)
     del entries,extra
     bootstrap.request('PUT','/api/settings',{'llm_pool_enabled':True,'llm_pool_bind_fallback':True,'web_search_enabled':False},token=auth)
-    bootstrap.request('PUT','/api/agents/binary_mobile/config',{'interactive_shell':False,'web_search':False,'max_turns':12,'run_seconds':180},token=auth)
+    bootstrap.request('PUT','/api/agents/binary_mobile/config',{'interactive_shell':False,'web_search':False,'max_turns':12,'run_seconds':360},token=auth)
     seed='''import json,uuid,hashlib,io
 from evidence_store import EvidenceStore
 store=EvidenceStore('/state/evidence')
@@ -71,7 +75,7 @@ store.db.close()
     code,_=bootstrap.request('POST',f'/api/conversations/{cid}/messages',{'message':prompt},token=auth,timeout=30)
     if code!=202:raise ValueError('live fixture turn not accepted')
     PHASE='wait-turn-completion'
-    deadline=time.monotonic()+210;finished=False
+    deadline=time.monotonic()+390;finished=False
     while time.monotonic()<deadline:
         _,messages=bootstrap.request('GET',f'/api/conversations/{cid}/messages?since=0',token=auth,timeout=15)
         if messages.get('running') is False:finished=True;break

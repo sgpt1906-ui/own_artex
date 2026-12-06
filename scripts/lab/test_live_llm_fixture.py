@@ -34,6 +34,11 @@ class LiveFixtureContract(unittest.TestCase):
             live_llm_fixture.exercise(bootstrap,'dummy-auth','owned-app','owned-controller')
             self.assertNotIn('NUMES_API_KEY',os.environ)
         self.assertEqual(self.profiles[0][1],'GENERATED-DUMMY-KEY')
+        profile=self.profiles[0][0]
+        self.assertEqual(profile['rate_per_minute'],2)
+        self.assertEqual(profile['retry']['connect'],{'attempts':2,'interval_ms':65000})
+        self.assertEqual(profile['retry']['stream']['attempts'],1)
+        self.assertEqual(profile['retry']['empty']['attempts'],1)
         self.assertNotIn('GENERATED-DUMMY-KEY',str(self.calls))
         self.assertEqual(sum(method=='POST' and path.endswith('/messages') for method,path,_ in self.calls),1)
     def test_existing_backup_keys_stay_out_of_worker_commands_and_prompt(self):
