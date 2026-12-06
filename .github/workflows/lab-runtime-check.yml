@@ -1,0 +1,39 @@
+name: Verify real ARTEX lab MCP registration (disposable state)
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  packages: read
+
+concurrency:
+  group: lab-runtime-check
+  cancel-in-progress: false
+
+jobs:
+  verify:
+    if: github.repository == 'sgpt1906-ui/own_artex' && github.actor == github.repository_owner && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      - name: Unit tests before credentials
+        run: python3 -m unittest discover -s scripts/lab -p 'test_*.py'
+      - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - name: Prepare runtime images before PAT injection
+        run: |
+          docker pull ghcr.io/sgpt1906-ui/own_artex:latest
+          docker pull postgres:16-alpine@sha256:f2f98726820d0342055351c6e9d36e705f5bfffb3dd53ff556325114b08afb6d
+          docker build -f Dockerfile.lab-control -t artex-lab-control:test .
+      - name: Register MCP in fresh ARTEX and verify executor dispatch
+        env:
+          ARTEX_LAB_PAT: ${{ secrets.ARTEX_LAB_PAT }}
+        run: sudo --preserve-env=ARTEX_LAB_PAT python3 scripts/lab/runtime_registration_test.py
+      # No production state, Drive/tailnet/LLM credentials, sample inputs or artifacts.
