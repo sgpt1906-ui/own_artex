@@ -158,7 +158,11 @@ if [ "$MODE" = "funnel" ]; then
   pub_ok=0
   last_code=""
   while [ "$(date +%s)" -lt "$pub_deadline" ]; do
-    last_code="$(curl -s -o /dev/null -w '%{http_code}' --max-time 10 "https://${dns_name}/api/ready" || true)"
+    if last_code="$(curl -s -o /dev/null -w '%{http_code}' --max-time 10 "https://${dns_name}/api/ready")"; then
+      curl_exit=0
+    else
+      curl_exit=$?
+    fi
     if [ "$last_code" = "200" ]; then
       pub_ok=1
       break
@@ -166,7 +170,12 @@ if [ "$MODE" = "funnel" ]; then
     sleep 3
   done
   if [ "$pub_ok" -ne 1 ]; then
-    echo "::error title=tailscale-up::Funnel readiness did not return HTTP 200 within 90s; private URL and status output withheld" >&2
+    [[ "$last_code" =~ ^[0-9]{3}$ ]] || last_code=unknown
+    case "${curl_exit:-unknown}" in
+      0|6|7|28|35|60) ;;
+      *) curl_exit=other ;;
+    esac
+    echo "::error title=tailscale-up::Funnel readiness failed (HTTP=${last_code}, curl_exit=${curl_exit}); private URL and status output withheld" >&2
     exit 1
   fi
 fi
