@@ -16,6 +16,15 @@ case "$MODE" in
   serve|serve-http|funnel) ;;
   *) echo "::error title=tailscale-up::Unsupported exposure mode; no node joined" >&2; exit 1 ;;
 esac
+# Keep deliberately non-TLS access on a distinct node hostname. A browser
+# may have cached HSTS for the previous HTTPS origin; never ask it to bypass
+# HSTS/certificate checks or silently downgrade that origin.
+if [ "$MODE" = serve-http ]; then
+  case "${TS_HOSTNAME:-artex}" in
+    *-http) ;;
+    *) TS_HOSTNAME="${TS_HOSTNAME:-artex}-http"; export TS_HOSTNAME ;;
+  esac
+fi
 HOST_BASE="${TS_HOSTNAME:-artex}"
 
 if [ -n "${TS_OAUTH_CLIENT_ID:-}" ] && [ -n "${TS_OAUTH_CLIENT_SECRET:-}" ]; then
