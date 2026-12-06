@@ -24,10 +24,19 @@ let phase = 'browser-module';
     await page.goto(origin + '/analysis/', { waitUntil: 'networkidle' });
     await page.getByRole('heading', { name: 'Binary & mobile lab', exact: true }).waitFor();
     phase = 'upload';
+    const upload = page.waitForResponse(response => response.url().endsWith('/lab/samples/upload') && response.request().method() === 'PUT');
     await page.getByLabel('Private sample', { exact: false }).setInputFiles({
       name: 'owned-browser-fixture.bin', mimeType: 'application/octet-stream',
       buffer: Buffer.from('FIXED BENIGN BROWSER BYTES; NEVER EXECUTED'),
     });
+    phase = 'upload-response';
+    const imported = await upload;
+    phase = 'upload-http-'+imported.status();
+    if (!imported.ok()) throw Error('Owned upload rejected');
+    const receipt = await imported.json();
+    if (!/^[0-9a-f-]{36}$/.test(receipt.sample_id)) throw Error('Sample receipt identity absent');
+    phase = 'upload-render';
+    await page.getByText('Imported: '+receipt.sample_id, { exact: true }).waitFor();
     phase = 'reserve';
     const create = page.getByRole('button', { name: 'Create session', exact: true });
     await page.waitForFunction(() => [...document.querySelectorAll('button')].some(button => button.textContent.trim() === 'Create session' && !button.disabled));
