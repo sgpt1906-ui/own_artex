@@ -20,6 +20,10 @@ def main():
     global PHASE
     if os.getuid()!=0: raise ValueError('trusted UID-separated fixture bootstrap required')
     os.umask(0o077)
+    private=None
+    if os.environ.get('ARTEX_PRIVATE_BROWSER_HOST')=='true':
+        from private_browser_context import context,own_ip,PORT
+        private=context();private['bind']=own_ip()+':'+str(PORT)+':8787'
     suffix=secrets.token_hex(6)
     network='analysis-runtime-'+suffix; front=network+'-front'
     pg=network+'-pg'; app=network+'-app'; controller=network+'-controller'
@@ -55,6 +59,7 @@ def main():
             PHASE='actual-application'
             command('docker','run','-d','--name',app,'--network',front,'--security-opt','no-new-privileges:true',
                     '--memory','2g','--cpus','2','--pids-limit','256','-p','127.0.0.1::8787','--env-file',root/'app.env',
+                    *(['-p',private['bind']] if private else []),
                     '-v',str(root/'data')+':/app/data','-v',str(root/'keys')+':/app/keys',
                     '-v',str(caller)+':/run/analysis/caller-token:ro','-v',str(client)+':/run/analysis/client.json:ro',
                     '-v',str(Path(__file__).parent.resolve())+':/app/lab:ro',APP_IMAGE)
@@ -64,9 +69,13 @@ def main():
             PHASE='actual-auth'
             spec=importlib.util.spec_from_file_location('bootstrap',Path(__file__).parents[1]/'bootstrap-artex.py')
             bootstrap=importlib.util.module_from_spec(spec); spec.loader.exec_module(bootstrap)
+            if private:
+                bindings=info['NetworkSettings']['Ports']['8787/tcp']
+                if len(bindings)!=2 or sum(row.get('HostIp')==private['bind'].split(':')[0] and row.get('HostPort')=='8799' for row in bindings)!=1:raise ValueError('exact private and loopback bindings required')
+                info={**info,'NetworkSettings':{'Ports':{'8787/tcp':[row for row in bindings if row.get('HostIp')=='127.0.0.1']}}}
             bootstrap.BASE='http://127.0.0.1:'+application_port(info)
             bootstrap.wait_for_ready(); bootstrap.verify_unauthenticated_blocked()
-            auth,fresh=bootstrap.ensure_auth(secrets.token_urlsafe(36),container_name=app); assert fresh
+            auth,fresh=bootstrap.ensure_auth(private['password'] if private else secrets.token_urlsafe(36),container_name=app); assert fresh
             PHASE='dedicated-agent-registration'
             first=install(bootstrap.request,auth); second=install(bootstrap.request,auth)
             assert first['created'] and not second['created']
@@ -91,7 +100,7 @@ print('PASS: actual ARTEX executor private MCP import, static session and eviden
                 seed="""import hashlib,io,json,struct,uuid,zlib
 from evidence_store import EvidenceStore
 store=EvidenceStore('/state/evidence')
-sid=store.create(str(uuid.uuid4()),'static')['session_id']
+sid=store.create(TASK,'static',session_id=SESSION)['session_id']
 def put(kind,raw):
     return store.put_blob(sid,kind,io.BytesIO(raw),len(raw),hashlib.sha256(raw).hexdigest())
 def chunk(kind,raw):
@@ -103,11 +112,24 @@ file=put('file',b'OWNED_BROWSER_FILE: inert export bytes, never executed.')
 print(json.dumps({'session_id':sid,'file_blob_id':file['blob_id'],'file_sha256':file['sha256']}))
 store.db.close()
 """
+                seed=seed.replace('TASK',repr(private['task_id']) if private else 'str(uuid.uuid4())').replace('SESSION',repr(private['session_id']) if private else 'None')
                 evidence=json.loads(command('docker','exec','-i',controller,'python3','-B','-',input=seed.encode()).stdout)
                 PHASE='current-source-browser'
                 browser=command('docker','exec','--user','10001:10001','-i',app,'node',
                     '/app/lab/analysis_browser_fixture.cjs',input=json.dumps({'token':auth,'evidence':evidence}).encode(),timeout=180)
                 print('::notice title=Current-source browser fixture::'+browser.stdout.decode().strip(),flush=True)
+            if private:
+                PHASE='independent-private-browser-peer'
+                # The peer cancels only this generated evidence session after
+                # all real browser/hash checks. Never a production session.
+                deadline=time.monotonic()+600
+                probe="from evidence_store import EvidenceStore;store=EvidenceStore('/state/evidence');print(store.session("+repr(private['session_id'])+")['state']);store.db.close()"
+                while time.monotonic()<deadline:
+                    result=command('docker','exec','-i',controller,'python3','-B','-',input=probe.encode()).stdout.strip()
+                    if result==b'cancelled':break
+                    time.sleep(3)
+                else:raise ValueError('independent owned peer completion not observed')
+                print('PASS: independent private HTTP browser peer acknowledged generated evidence session; not phone, HTTPS, submitted execution or independent ACL-boundary proof')
             if os.environ.get('ARTEX_LIVE_LLM_FIXTURE')=='true':
                 PHASE='live-owned-evidence-model-tools-report'
                 from live_llm_fixture import exercise

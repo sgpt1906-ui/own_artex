@@ -10,7 +10,12 @@ let phase = 'browser-module';
   phase = 'browser-start';
   const input = JSON.parse(fs.readFileSync(0, 'utf8'));
   if (typeof input.token !== 'string' || input.token.length > 8192) throw Error('Disposable authentication required');
-  const origin = 'http://127.0.0.1:8787';
+  const origin = input.origin || 'http://127.0.0.1:8787';
+  if (origin !== 'http://127.0.0.1:8787') {
+    const parsed = new URL(origin);
+    const octets = parsed.hostname.split('.').map(Number);
+    if (parsed.protocol !== 'http:' || parsed.port !== '8799' || parsed.username || parsed.password || parsed.search || parsed.hash || parsed.pathname !== '/' || octets.length !== 4 || octets.some(value => !Number.isInteger(value) || value < 0 || value > 255) || octets[0] !== 100 || octets[1] < 64 || octets[1] > 127) throw Error('Fixed private fixture origin required');
+  }
   const browser = await chromium.launch({ headless: true, args: ['--no-sandbox', '--disable-dev-shm-usage'] });
   try {
     const context = await browser.newContext({ viewport: { width: 1440, height: 1000 }, serviceWorkers: 'block' });
@@ -88,7 +93,12 @@ let phase = 'browser-module';
     phase = 'render';
     const picture = await page.screenshot({ fullPage: true });
     if (errors.length || picture.length < 1024 || !picture.subarray(0,8).equals(Buffer.from([137,80,78,71,13,10,26,10]))) throw Error('Browser rendering/evidence contract failed');
-    console.log(JSON.stringify({ browser: 'chromium', current_ui: true, actual_api: true, upload: true, reserve: true, reload: true, cancel: true, live_log: true, live_screen: true, file_download_hash_verified: true, uncaught_errors: errors.length, screenshot_sha256: crypto.createHash('sha256').update(picture).digest('hex'), scope: 'fresh local owned fixture, not private Serve or phone proof' }));
+    if (input.origin) {
+      phase = 'private-peer-completion';
+      await page.getByRole('button', { name: 'Cancel session', exact: true }).click();
+      await page.getByRole('heading', { name: 'static · cancelled', exact: true }).waitFor();
+    }
+    console.log(JSON.stringify({ browser: 'chromium', current_ui: true, actual_api: true, upload: true, reserve: true, reload: true, cancel: true, live_log: true, live_screen: true, file_download_hash_verified: true, uncaught_errors: errors.length, screenshot_sha256: crypto.createHash('sha256').update(picture).digest('hex'), scope: input.origin ? 'independent peer private HTTP owned fixture; not HTTPS, phone or isolated ACL proof' : 'fresh local owned fixture, not private Serve or phone proof' }));
     await context.close();
   } finally { await browser.close(); }
 })().catch(() => { console.error('::error title=Current-source browser fixture::phase='+phase+' failed; disposable credentials and page output withheld'); process.exitCode = 1; });
