@@ -21,7 +21,7 @@ import time
 import uuid
 
 from evidence_checkpoint import command
-from evidence_catalog import publish_locator,fetch_latest
+from evidence_catalog import publish_locator,fetch_latest,bounded_download
 from evidence_restore import allowed,restore
 from evidence_store import EvidenceStore
 from quarantine import Store,opaque
@@ -208,7 +208,7 @@ def fetch_restore(remote,identity,destination,max_bytes=10*1024**3,max_objects=2
                 total+=item['length']
                 if total>max_bytes or shutil.disk_usage(root).free<3*item['length']+64*1024**2:raise ValueError('incremental restore disk reserve')
                 cipher=root/'object.age';plain=root/'object.bin'
-                command(['rclone','copyto',remote+'/objects/'+remote_id+'.age',str(cipher),'--max-size',str(item['cipher_length'])],timeout=600)
+                bounded_download(remote+'/objects/'+remote_id+'.age',cipher,item['cipher_length'],timeout=600)
                 if cipher.stat().st_size!=item['cipher_length'] or sha(cipher)!=item['cipher_sha256']:raise ValueError('incremental ciphertext integrity mismatch')
                 command(['age','-d','-i',str(identity),'-o',str(plain),str(cipher)],timeout=600)
                 if plain.stat().st_size!=item['length'] or sha(plain)!=item['sha256']:raise ValueError('incremental plaintext integrity mismatch')

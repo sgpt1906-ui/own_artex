@@ -17,6 +17,8 @@ jobs:
           persist-credentials: false
       - name: New capability and boundary regressions
         run: python3 -m unittest discover -s scripts/lab -p 'test_*.py'
+      - name: Real host daemon UID and shutdown contract
+        run: sudo python3 scripts/lab/host_service_contract_test.py
       - name: Build optional restricted static tooling
         run: docker build -f Dockerfile.lab-toolbox -t artex-lab-toolbox:test .
       - name: Real isolated parsers and scoped remote-worker protocol

@@ -15,6 +15,7 @@ import stat
 import threading
 import uuid
 
+from guest_protocol import decode
 from quarantine import opaque
 
 READ_METHODS=frozenset(('guest.hello','guest.status','guest.processes','guest.screen','guest.ui','guest.file.read','guest.files'))
@@ -58,7 +59,7 @@ class WindowsGuest:
                 with connection.makefile('rb') as stream:
                     raw=stream.readline(MAX_FRAME+1)
                 if not raw.endswith(b'\n') or len(raw)>MAX_FRAME:raise ValueError('guest response framing')
-                response=json.loads(raw)
+                response=decode(raw,MAX_FRAME)
                 if not isinstance(response,dict) or response.get('version')!=1 or response.get('id')!=identity:
                     raise ValueError('guest response identity')
                 if response.get('ok') is not True:raise ValueError('guest rejected operation')

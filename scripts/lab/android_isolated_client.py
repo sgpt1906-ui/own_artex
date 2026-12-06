@@ -17,6 +17,7 @@ import time
 import uuid
 
 from android_isolated_runtime import bubblewrap,METHODS,MAX_FRAME
+from guest_protocol import decode
 from quarantine import opaque
 
 READ_ONLY=frozenset(('android.status','android.observe','android.screen','android.logs','android.evidence'))
@@ -31,7 +32,7 @@ class IsolatedAndroid:
             env={'PATH':'/usr/bin:/bin','LANG':'C.UTF-8'})
         self.buffer=bytearray();self.lock=threading.Lock();self.ready=False
         try:
-            result=json.loads(self._read(750))
+            result=decode(self._read(750),MAX_FRAME)
             if result.get('ready') is not True or result.get('profile')!='android-offline-unverified':
                 raise ValueError('isolated Android startup rejected')
             self.ready=True
@@ -68,7 +69,7 @@ class IsolatedAndroid:
         with self.lock:
             try:
                 sent=True;self.process.stdin.write(frame);self.process.stdin.flush()
-                response=json.loads(self._read(180))
+                response=decode(self._read(180),MAX_FRAME)
                 if not isinstance(response,dict) or response.get('id')!=identity or response.get('ok') is not True or not isinstance(response.get('result'),dict):
                     raise ValueError('Android operation unavailable or conflicting')
                 return response['result']

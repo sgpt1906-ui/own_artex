@@ -10,6 +10,52 @@ import json
 from pathlib import Path
 import re
 import shutil
+import os
+import selectors
+import signal
+import subprocess
+import time
+
+
+def bounded_download(remote,destination,maximum,timeout=600):
+    """Stream one exact remote object with enforced local byte/time budgets.
+
+    rclone copyto plus --max-size is not supported for single-file sources in
+    the hosted distro version. Do not silently remove the size limit: cat is
+    pipe-bounded here, with no in-memory whole-object buffering or partial state.
+    """
+    if type(maximum) is not int or not 1<=maximum<=16*1024**3:raise ValueError('bounded download capacity required')
+    destination=Path(destination);process=None;created=False
+    try:
+        fd=os.open(destination,os.O_WRONLY|os.O_CREAT|os.O_EXCL|os.O_NOFOLLOW,0o600);created=True
+        with os.fdopen(fd,'wb') as output:
+            process=subprocess.Popen(['rclone','cat',remote,'--head',str(maximum+1)],stdout=subprocess.PIPE,
+                                     stderr=subprocess.DEVNULL,start_new_session=True)
+            deadline=time.monotonic()+timeout;length=0
+            with selectors.DefaultSelector() as selector:
+                selector.register(process.stdout,selectors.EVENT_READ)
+                while True:
+                    remaining=deadline-time.monotonic()
+                    if remaining<=0:raise ValueError('private download deadline')
+                    if not selector.select(min(remaining,1)):continue
+                    raw=os.read(process.stdout.fileno(),min(65536,maximum-length+1))
+                    if not raw:break
+                    length+=len(raw)
+                    if length>maximum:raise ValueError('private remote object exceeds capacity')
+                    output.write(raw)
+            process.wait(timeout=max(.01,deadline-time.monotonic()))
+            if process.returncode:raise ValueError('private remote object download failed')
+            output.flush();os.fsync(output.fileno())
+    except BaseException:
+        if created:destination.unlink(missing_ok=True)
+        raise
+    finally:
+        if process is not None:
+            if process.poll() is None:
+                try:os.killpg(process.pid,signal.SIGKILL)
+                except ProcessLookupError:pass
+                process.wait(timeout=10)
+            process.stdout.close()
 
 from evidence_checkpoint import command
 from quarantine import opaque
@@ -43,7 +89,7 @@ def publish_locator(remote,recipient,bundle_id,digest,length,sequence,directory)
 
 def fetch_latest(remote,identity,directory):
     directory=Path(directory);head=directory/HEAD;plain=directory/'locator.json'
-    command(['rclone','copyto',remote.rstrip('/')+'/'+HEAD,str(head),'--max-size','64k'],timeout=120)
+    bounded_download(remote.rstrip('/')+'/'+HEAD,head,65536,timeout=120)
     if not head.is_file() or not 1<=head.stat().st_size<=65536: raise ValueError('bounded locator required')
     command(['age','-d','-i',str(identity),'-o',str(plain),str(head)],timeout=60)
     if plain.stat().st_size>8192: raise ValueError('locator capacity')
@@ -51,8 +97,7 @@ def fetch_latest(remote,identity,directory):
     if shutil.disk_usage(directory).free<4*value['length']+64*1024**2:
         raise ValueError('insufficient private download/decrypt/restore disk reserve')
     destination=directory/'bundle.tar.age'
-    command(['rclone','copyto',remote.rstrip('/')+'/'+value['bundle_id']+'.tar.age',str(destination),
-             '--max-size',str(value['length'])],timeout=600)
+    bounded_download(remote.rstrip('/')+'/'+value['bundle_id']+'.tar.age',destination,value['length'],timeout=600)
     if destination.stat().st_size!=value['length']: raise ValueError('downloaded evidence bundle size mismatch')
     digest=hashlib.sha256()
     with destination.open('rb') as source:
