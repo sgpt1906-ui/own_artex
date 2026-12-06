@@ -5,11 +5,16 @@
 param(
  [Parameter(Mandatory=$true)][string]$ConfigPath,
  [ValidateSet('Serial','Stdio')][string]$Transport = 'Serial',
- [ValidateSet('OfflineGuest','DisposableHost')][string]$RuntimeContext = 'OfflineGuest'
+ [ValidateSet('OfflineGuest','DisposableHost')][string]$RuntimeContext = 'OfflineGuest',
+ [switch]$DiagnosticStartup
 )
 if (($Transport -eq 'Stdio') -ne ($RuntimeContext -eq 'DisposableHost')) {throw 'Explicit matching transport and execution context required; no fallback'}
 $ErrorActionPreference = 'Stop'
 Set-StrictMode -Version Latest
+function Write-StartupStage([string]$stage) {
+ if ($DiagnosticStartup) {[Console]::Error.WriteLine('ARTEX_STARTUP:'+ $stage);[Console]::Error.Flush()}
+}
+Write-StartupStage 'assemblies'
 Add-Type -AssemblyName System.Windows.Forms
 Add-Type -AssemblyName System.Drawing
 Add-Type -AssemblyName UIAutomationClient
@@ -39,11 +44,13 @@ public static class ArtexBoundedLog {
  }
 }
 '@
+Write-StartupStage 'config'
 $config = Get-Content -LiteralPath $ConfigPath -Raw | ConvertFrom-Json
 if ($config.version -ne 1 -or $config.token.Length -lt 40 -or $config.session_id -notmatch '^[0-9a-f-]{36}$') { throw 'Invalid guest-only bootstrap' }
 if ((Get-FileHash -LiteralPath $PSCommandPath -Algorithm SHA256).Hash.ToLowerInvariant() -cne $config.agent_sha256) { throw 'Guest agent version differs from session bootstrap' }
 $principal = New-Object Security.Principal.WindowsPrincipal([Security.Principal.WindowsIdentity]::GetCurrent())
 if ($principal.IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)) { throw 'Guest analysis account must not be administrator' }
+Write-StartupStage 'workspace'
 $root = Join-Path $env:LOCALAPPDATA ('ArtexLab\' + $config.session_id)
 New-Item -ItemType Directory -Path $root -Force | Out-Null
 if ((Get-Item -LiteralPath $root).Attributes -band [IO.FileAttributes]::ReparsePoint) { throw 'Private non-reparse guest directory required' }
@@ -374,6 +381,7 @@ function Guest-Method([string]$method,$p) {
  }
 }
 
+Write-StartupStage 'channel'
 $port=$null
 if ($Transport -eq 'Serial') {
  $port=New-Object IO.Ports.SerialPort('COM1',115200,[IO.Ports.Parity]::None,8,[IO.Ports.StopBits]::One)
@@ -388,6 +396,7 @@ if ($Transport -eq 'Serial') {
  $outputStream=[IO.StreamWriter]::new([Console]::OpenStandardOutput(),$encoding,4096,$true)
 }
 try {
+ Write-StartupStage 'read-frame'
  while (-not $script:quit) {
   $builder=New-Object Text.StringBuilder
   while ($true) {
@@ -402,6 +411,7 @@ try {
   if ($script:quit) {break}
   $identity=$null
   try {
+   Write-StartupStage 'dispatch'
    $request=$builder.ToString() | ConvertFrom-Json
    Assert-Keys $request @('version','id','method','params','token')
    if ($request.version -ne 1 -or $request.token -cne $config.token) {throw 'Guest authorization rejected'}
@@ -422,6 +432,7 @@ try {
   } catch {
    $response=@{version=1;id=$identity;ok=$false;error='Guest operation unavailable or ambiguous; do not replay side effects'}
   }
+  Write-StartupStage 'response'
   $raw=ConvertTo-Json -InputObject $response -Depth 24 -Compress
   if ([Text.Encoding]::UTF8.GetByteCount($raw) -gt 1048576) {throw 'Guest response capacity'}
   if ($Transport -eq 'Serial') {$port.WriteLine($raw)} else {$outputStream.WriteLine($raw);$outputStream.Flush()}

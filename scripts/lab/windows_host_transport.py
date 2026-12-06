@@ -92,7 +92,8 @@ class WindowsHostProcess(WindowsGuest):
         try:
             self.process = subprocess.Popen(
                 [str(executable), '-NoLogo', '-NoProfile', '-NonInteractive', '-File', str(source),
-                 '-ConfigPath', str(config), '-Transport', 'Stdio', '-RuntimeContext', 'DisposableHost'],
+                 '-ConfigPath', str(config), '-Transport', 'Stdio', '-RuntimeContext', 'DisposableHost',
+                 *(['-DiagnosticStartup'] if startup_diagnostic is not None else [])],
                 stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=self.log,
                 env=environment, bufsize=0,
             )
@@ -182,7 +183,8 @@ class WindowsHostProcess(WindowsGuest):
                             ('execution_policy','pssecurityexception'),('add_type','add-type'),
                             ('acl_setup','set-acl'),('console_encoding','inputencoding'),
                             ('object_construction','new-object'),('access_denied','access is denied'))}
-                        self.startup_diagnostic({'stderr_present':bool(diagnostic),
+                        stages=[stage for stage in ('assemblies','config','workspace','channel','read-frame','dispatch','response') if 'artex_startup:'+stage in diagnostic]
+                        self.startup_diagnostic({'last_stage':stages[-1] if stages else 'unknown','stderr_present':bool(diagnostic),
                             'process_exited':self.process.poll() is not None,**categories})
                     except Exception:pass
                 try:
