@@ -208,6 +208,12 @@ def save_snapshot(args: argparse.Namespace) -> int:
 
             pg_version = dump_postgres(compose_file, args.pg_user, args.pg_db, db_dump)
             archive_state_dirs(files_tar, allow_live_changes=(args.kind == "periodic"))
+            # Broker-only state is deliberately outside data/ (the application
+            # mount). Snapshot a consistent SQLite copy, never runtime secrets.
+            broker_checkpoint = tmp_dir / "lab-broker.db"
+            run([*maybe_sudo(), sys.executable, str(ROOT / "scripts/lab/ledger.py"),
+                 "backup", "--directory", str(ROOT / ".lab-runtime-state"),
+                 "--file", str(broker_checkpoint)])
 
             manifest = {
                 "format_version": 1,
@@ -222,12 +228,17 @@ def save_snapshot(args: argparse.Namespace) -> int:
                     "files.tar.gz": {"sha256": sha256_file(files_tar), "size": files_tar.stat().st_size},
                 },
             }
+            if broker_checkpoint.exists():
+                manifest['files']['lab-broker.db'] = {
+                    'sha256':sha256_file(broker_checkpoint), 'size':broker_checkpoint.stat().st_size}
             manifest_path.write_text(json.dumps(manifest, indent=2) + "\n")
 
             with tarfile.open(bundle_tar, "w") as tf:
                 tf.add(manifest_path, arcname="manifest.json")
                 tf.add(db_dump, arcname="db.dump")
                 tf.add(files_tar, arcname="files.tar.gz")
+                if broker_checkpoint.exists():
+                    tf.add(broker_checkpoint, arcname="lab-broker.db")
 
             run(["age", "-r", recipient, "-o", str(encrypted_path), str(bundle_tar)])
             enc_sha = sha256_file(encrypted_path)
@@ -321,6 +332,9 @@ def restore_snapshot(args: argparse.Namespace) -> int:
             tf.extractall(extract_dir)
 
         manifest = json.loads((extract_dir / "manifest.json").read_text())
+        allowed_files = {'db.dump', 'files.tar.gz', 'lab-broker.db'}
+        if not {'db.dump', 'files.tar.gz'} <= set(manifest['files']) <= allowed_files:
+            raise RuntimeError('Unexpected snapshot manifest files')
         for fname, meta in manifest["files"].items():
             fpath = extract_dir / fname
             if not fpath.is_file():
@@ -354,6 +368,14 @@ def restore_snapshot(args: argparse.Namespace) -> int:
             run([*maybe_sudo(), "chmod", "700", str(ROOT / "keys")])
             for k in (ROOT / "keys").glob("*.key"):
                 run([*maybe_sudo(), "chmod", "600", str(k)])
+
+        # No credential directory is included. Old snapshots legitimately lack
+        # the optional broker ledger; never merge stale host state into them.
+        run([*maybe_sudo(), "rm", "-rf", str(ROOT / ".lab-runtime-state")])
+        if 'lab-broker.db' in manifest['files']:
+            run([*maybe_sudo(), sys.executable, str(ROOT / "scripts/lab/ledger.py"),
+                 "restore", "--directory", str(ROOT / ".lab-runtime-state"),
+                 "--file", str(extract_dir / "lab-broker.db")])
 
         print(f"RESTORED {latest['snapshot_id']}")
     return 0

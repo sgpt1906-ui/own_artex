@@ -29,6 +29,8 @@ jobs:
         run: docker build -f Dockerfile.lab-control -t artex-lab-control:test .
       - name: Test fixture RPC and cross-container credential isolation
         run: python3 scripts/lab/container_test.py
+      - name: Resolve optional main-session Compose with dummy keys only
+        run: sudo python3 scripts/lab/session_config_test.py
   android-fixture:
     if: github.repository == 'sgpt1906-ui/own_artex' && github.actor == github.repository_owner
     runs-on: ubuntu-24.04

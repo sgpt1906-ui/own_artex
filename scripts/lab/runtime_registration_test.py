@@ -19,6 +19,7 @@ from register_mcp import register
 CONTROL_IMAGE = 'artex-lab-control:test'
 APP_IMAGE = 'ghcr.io/sgpt1906-ui/own_artex:latest'
 POSTGRES_IMAGE = 'postgres:16-alpine@sha256:f2f98726820d0342055351c6e9d36e705f5bfffb3dd53ff556325114b08afb6d'
+PHASE = 'startup'
 
 
 def command(*args, timeout=120, **kwargs):
@@ -26,6 +27,7 @@ def command(*args, timeout=120, **kwargs):
 
 
 def main():
+    global PHASE
     pat = os.environ.pop('ARTEX_LAB_PAT', '')
     if os.geteuid() != 0:
         raise RuntimeError('trusted root bootstrap required')
@@ -48,6 +50,7 @@ def main():
         (root/'client.json').write_text(json.dumps({'broker_url':'http://lab-broker:8791','caller_token_file':'/run/lab/caller-token'}))
         for name in ('policy.json','client.json'): (root/name).chmod(0o444)
         try:
+            PHASE = 'networks-and-postgres'
             command('docker','network','create','--internal',internal); networks.append(internal)
             command('docker','network','create',egress); networks.append(egress)
             command('docker','run','-d','--name',pg,'--network',internal,'--network-alias','fixture-pg',
@@ -66,6 +69,7 @@ def main():
                     'broker.py','--policy','/run/lab/policy.json','--pat-file','/run/lab/pat',
                     '--caller-token-file','/run/lab/caller-token','--state-dir','/state','--bind','0.0.0.0')
             command('docker','network','connect',egress,broker)
+            PHASE = 'application-container'
             command('docker','run','-d','--name',app,'--network',internal,
                     '--security-opt','no-new-privileges:true','--memory','2g','--cpus','2','--pids-limit','256',
                     '-p','127.0.0.1::8787','--env-file',root/'app.env',
@@ -83,10 +87,13 @@ def main():
             spec = importlib.util.spec_from_file_location('bootstrap', path)
             bootstrap = importlib.util.module_from_spec(spec); spec.loader.exec_module(bootstrap)
             bootstrap.BASE = 'http://127.0.0.1:'+port['HostPort']
+            PHASE = 'application-readiness'
             bootstrap.wait_for_ready()
+            PHASE = 'application-auth'
             bootstrap.verify_unauthenticated_blocked()
             token, fresh = bootstrap.ensure_auth(secrets.token_urlsafe(36), container_name=app)
             assert fresh
+            PHASE = 'mcp-registration'
             first = register(bootstrap.request, token)
             second = register(bootstrap.request, token)
             assert first == second and first['tools'] == 4
@@ -94,6 +101,7 @@ def main():
             # This is the real application's executor UID and mounted client, not
             # a model/LLM task. Validate transport/tool calls separately and say so.
             source = Path(__file__).with_name('broker_live_client.py').read_bytes()
+            PHASE = 'executor-preflight-dispatch'
             result = command('docker','exec','--user','10001:10001','--workdir','/app/lab','-i',app,
                              'python3','-B','-', input=source, timeout=700)
             print(result.stdout.decode(), end='')
@@ -109,4 +117,5 @@ def main():
 if __name__ == '__main__':
     try: main()
     except Exception:
-        raise SystemExit('Disposable ARTEX registration test failed (details withheld); no automatic redispatch') from None
+        print('::error title=Disposable ARTEX MCP::Fixed phase '+PHASE+' failed; private details withheld')
+        raise SystemExit('Disposable ARTEX registration test failed; no automatic redispatch') from None

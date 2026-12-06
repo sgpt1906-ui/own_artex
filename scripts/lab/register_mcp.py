@@ -67,6 +67,6 @@ def register(request, token):
         if desired != current:
             api('PUT', path, {'mcp':desired, 'skill':skills})
         verified = api('GET', path)
-        if verified.get('mcp') != desired or (verified.get('skill') or []) != skills:
+        if sorted(verified.get('mcp') or []) != sorted(desired) or (verified.get('skill') or []) != skills:
             raise RegistrationError('Lab MCP binding verification failed')
     return {'registered':True, 'mcp_id':identity, 'tools':4, 'sample_execution':False}
