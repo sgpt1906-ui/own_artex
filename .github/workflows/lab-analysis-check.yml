@@ -1,11 +1,14 @@
 name: Verify integrated private analysis pipeline (harmless fixtures)
 on:
   workflow_dispatch:
+  push:
+    branches: [arena/e83b5908-own-artex]
+    paths: ["scripts/lab/**", "Dockerfile.lab-analysis", ".github/workflows/lab-analysis-check.yml"]
 permissions:
   contents: read
 jobs:
   pipeline:
-    if: github.repository == 'sgpt1906-ui/own_artex' && github.actor == github.repository_owner && github.ref == 'refs/heads/main'
+    if: github.repository == 'sgpt1906-ui/own_artex' && github.actor == github.repository_owner && (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/arena/e83b5908-own-artex')
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     steps:
