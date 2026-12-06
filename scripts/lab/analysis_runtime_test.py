@@ -35,7 +35,7 @@ def main():
         client=root/'client.json'; client.write_text(json.dumps({'origin':'http://analysis-controller:8793','token_file':'/run/analysis/caller-token'})); os.chown(client,10001,10001)
         password=secrets.token_urlsafe(36)
         (root/'pg.env').write_text('POSTGRES_USER=artex\nPOSTGRES_DB=artex\nPOSTGRES_PASSWORD='+password+'\n')
-        (root/'app.env').write_text('ARTEX_PG_HOST=fixture-pg\nARTEX_PG_PORT=5432\nARTEX_PG_USER=artex\nARTEX_PG_DBNAME=artex\nARTEX_PG_SSLMODE=disable\nARTEX_PG_PASSWORD='+password+'\nARTEX_JWT_KEY_DIR=/app/keys\nARTEX_SANDBOX=off\nARTEX_UPDATE_CHECK=0\n')
+        (root/'app.env').write_text('ARTEX_PG_HOST=fixture-pg\nARTEX_PG_PORT=5432\nARTEX_PG_USER=artex\nARTEX_PG_DBNAME=artex\nARTEX_PG_SSLMODE=disable\nARTEX_PG_PASSWORD='+password+'\nARTEX_JWT_KEY_DIR=/app/keys\nARTEX_SANDBOX=off\nARTEX_UPDATE_CHECK=0\nARTEX_ANALYSIS_URL=http://analysis-controller:8793\nARTEX_ANALYSIS_TOKEN_FILE=/run/analysis/caller-token\n')
         networks=[]
         try:
             PHASE='networks-and-database'
