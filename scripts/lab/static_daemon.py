@@ -29,22 +29,24 @@ def process_one(root):
     try: session=evidence.transition(sid,'starting',session['revision'])
     except ValueError:
         evidence.db.close(); return True
+    phase='restricted_worker'
     try:
         if not session['sample_id']: raise ValueError('static session requires sample')
         report=analyze_stored(samples,session['sample_id'])
         session=evidence.transition(sid,'ready',session['revision'])
         session=evidence.transition(sid,'active',session['revision'])
+        phase='save_report'
         saved=samples.save_report(session['sample_id'],report)
         raw=json.dumps(report,sort_keys=True,allow_nan=False).encode()
         blob=evidence.put_blob(sid,'report',io.BytesIO(raw),len(raw),hashlib.sha256(raw).hexdigest())
         evidence.event(sid,'report',{'report':saved,'evidence':blob,'static_only':True,'full_analysis_complete':False})
         session=evidence.transition(sid,'draining',session['revision'])
         evidence.transition(sid,'finished',session['revision'])
-    except Exception:
+    except Exception as exc:
         # Never overwrite an operator cancellation or replay an ambiguous action.
         current=evidence.session(sid)
         if current['state'] not in ('cancelled','failed','finished'):
-            evidence.event(sid,'warning',{'message':'Static worker failed or session changed; partial evidence may exist'})
+            evidence.event(sid,'warning',{'message':'Static worker failed or session changed; partial evidence may exist','failure_phase':phase,'failure_category':type(exc).__name__})
             evidence.transition(sid,'failed',current['revision'])
     finally: evidence.db.close()
     return True

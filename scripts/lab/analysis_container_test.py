@@ -14,7 +14,11 @@ IMAGE='artex-lab-analysis:test'
 
 def docker(*args,timeout=60):
     result=subprocess.run(['docker',*map(str,args)],capture_output=True,timeout=timeout)
-    if result.returncode: raise ValueError('private container fixture command failed')
+    if result.returncode:
+        import re
+        marker=re.search(rb'STATIC_FAILURE:([a-z_]+):([A-Za-z]+)',result.stdout)
+        if marker: raise ValueError('static fixture failure '+marker.group(1).decode()+':'+marker.group(2).decode())
+        raise ValueError('private container fixture command failed')
     return result.stdout
 
 
@@ -74,8 +78,12 @@ print('PASS: private UID-separated caller/controller HTTP, quarantine import, se
             verify='''from analysis_mcp import AnalysisClient
 client=AnalysisClient('/run/client.json')
 sessions=client.call('analysis_sessions',{'task_id':None})['sessions']
-assert len(sessions)==1 and sessions[0]['state']=='finished'
+assert len(sessions)==1
 events=client.call('lab_subscribe',{'session_id':sessions[0]['session_id'],'after':0})['events']
+if sessions[0]['state']!='finished':
+ for row in events:
+  if row['kind']=='warning':print('STATIC_FAILURE:'+row['body'].get('failure_phase','unknown')+':'+row['body'].get('failure_category','Unknown'))
+ raise SystemExit(1)
 assert any(row['kind']=='report' and row['body']['static_only'] for row in events)
 print('PASS: actual static queue consumed, sandbox triage completed and private report returned to caller')
 '''
@@ -94,4 +102,6 @@ print('PASS: actual static queue consumed, sandbox triage completed and private 
 
 if __name__=='__main__':
     try: main()
-    except Exception: raise SystemExit('Analysis container fixture failed; private contents withheld') from None
+    except Exception as exc:
+        detail=str(exc) if isinstance(exc,ValueError) else type(exc).__name__
+        raise SystemExit('Analysis container fixture failed: '+detail+'; private contents withheld') from None

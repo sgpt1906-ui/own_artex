@@ -17,7 +17,10 @@ def command(args,timeout=20):
     return subprocess.run(args,capture_output=True,timeout=timeout)
 
 
+PHASE="startup"
+
 def main():
+    global PHASE
     class Handler(BaseHTTPRequestHandler):
         def log_message(self,*args): pass
         def do_GET(self):
@@ -28,12 +31,15 @@ def main():
     server=ThreadingHTTPServer(('127.0.0.1',0),Handler)
     threading.Thread(target=server.serve_forever,daemon=True).start()
     try:
+        PHASE='private-status'
         status=json.loads(command(['tailscale','status','--json']).stdout)
         host=status.get('Self',{}).get('DNSName','').rstrip('.')
         import re
         if not re.fullmatch(r'[a-zA-Z0-9.-]+\.ts\.net',host): raise ValueError('private node identity unavailable')
-        configured=command(['tailscale','funnel','--bg','http://127.0.0.1:'+str(server.server_port)])
+        PHASE='configure'
+        configured=command(['sudo','tailscale','funnel','--bg','http://127.0.0.1:'+str(server.server_port)])
         if configured.returncode: raise ValueError('host Funnel command rejected')
+        PHASE='public-probe'
         deadline=time.monotonic()+180; success=False; last={'http':'000','exit':'not_probed'}
         while time.monotonic()<deadline:
             dns=command(['dig','+short','@1.1.1.1',host,'A'],timeout=10)
@@ -58,9 +64,9 @@ def main():
         print('::notice title=Host Funnel fixture::'+json.dumps({'public_dns_forced':True,'ready':success,'root_auth_gate_verified':success,**last}))
         if not success: raise ValueError('public host-mode Funnel readiness failed')
     finally:
-        command(['tailscale','funnel','--https=443','off'])
+        command(['sudo','tailscale','funnel','--https=443','off'])
         server.shutdown(); server.server_close()
 
 if __name__=='__main__':
     try: main()
-    except Exception: raise SystemExit('Independent host Funnel fixture failed; private identity withheld') from None
+    except Exception: raise SystemExit('Independent host Funnel fixture failed at '+PHASE+'; private identity withheld') from None
