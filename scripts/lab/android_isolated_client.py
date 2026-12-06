@@ -25,7 +25,7 @@ READ_ONLY=frozenset(('android.status','android.observe','android.screen','androi
 class AndroidOutcomeAmbiguous(Exception):pass
 
 class IsolatedAndroid:
-    def __init__(self,sdk,work,code,policy,payload,java_home):
+    def __init__(self,sdk,work,code,policy,payload,java_home,startup_diagnostic=None):
         self.log=tempfile.TemporaryFile()
         self.process=subprocess.Popen(bubblewrap(sdk,work,code,policy,payload,java_home),
             stdin=subprocess.PIPE,stdout=subprocess.PIPE,stderr=self.log,start_new_session=True,bufsize=0,
@@ -37,7 +37,26 @@ class IsolatedAndroid:
             if result.get('ready') is not True or result.get('profile')!='android-offline-unverified':
                 raise ValueError('isolated Android startup rejected')
             self.ready=True
-        except Exception:self.close();raise ValueError('isolated Android unavailable; no fallback started') from None
+        except Exception:
+            if startup_diagnostic is not None:
+                # Only a trusted-host fixture supplies this callback. Never
+                # release raw engine stderr, paths, identities or environment.
+                self.log.seek(0);text=self.log.read(65536).decode(errors='ignore').lower()
+                markers={
+                    'namespace_permission':('no permissions to create','operation not permitted','permission denied'),
+                    'namespace_error':('bwrap:',),
+                    'missing_runtime_file':('no such file or directory','not found'),
+                    'library_error':('error while loading shared libraries',),
+                    'runtime_command':('android command unavailable',),
+                    'runtime_timeout':('android command deadline','isolated emulator boot unavailable'),
+                    'runtime_emulator_exit':('isolated emulator exited',),
+                    'runtime_policy':('explicit reviewed offline android policy','fixed submitted apk integrity'),
+                    'runtime_offline':('offline namespace must contain',),
+                    'python_import':('modulenotfounderror','importerror'),
+                }
+                try:startup_diagnostic({key:any(marker in text for marker in values) for key,values in markers.items()})
+                except Exception:pass
+            self.close();raise ValueError('isolated Android unavailable; no fallback started') from None
 
     def _write(self,frame,timeout=15):
         # A stalled guest must not block the trusted host indefinitely, and an

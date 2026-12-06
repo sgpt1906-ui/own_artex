@@ -20,7 +20,10 @@ from android_isolated_client import IsolatedAndroid
 from preflight import probe,requirements
 
 
+PHASE="startup"
+
 def main():
+    global PHASE
     parser=argparse.ArgumentParser();parser.add_argument('--sdk',required=True);parser.add_argument('--java-home',required=True)
     args=parser.parse_args();os.umask(0o077)
     if os.getuid()==0:raise ValueError('ordinary hosted-runner user required')
@@ -36,6 +39,7 @@ def main():
             shutil.copyfile(source_path,code/name)
         # The fixture builder has no APK path/URL parameter: only repository Java
         # and manifest sources enter this executable fixture.
+        PHASE="owned-apk-build"
         apk=build().resolve();payload=root/'fixture.apk';shutil.copyfile(apk,payload);payload.chmod(0o400)
         digest=hashlib.sha256(payload.read_bytes()).hexdigest()
         policy=root/'policy.json'
@@ -45,7 +49,10 @@ def main():
             # approval. The source cannot use it to activate controller profiles.
             'boundary_review':hashlib.sha256(b'harmless-namespace-fixture-only-not-promotion').hexdigest()}));policy.chmod(0o600)
         work=root/'work';work.mkdir(mode=0o700)
-        with IsolatedAndroid(str(Path(args.sdk).resolve()),str(work),str(code),str(policy),str(payload),str(Path(args.java_home).resolve())) as runtime:
+        PHASE="offline-runtime-start"
+        def diagnostic(value):print('::notice title=Offline runtime startup::'+json.dumps(value,sort_keys=True),flush=True)
+        with IsolatedAndroid(str(Path(args.sdk).resolve()),str(work),str(code),str(policy),str(payload),str(Path(args.java_home).resolve()),startup_diagnostic=diagnostic) as runtime:
+            PHASE="private-pipe-actions"
             before=runtime.call('android.status',{})
             if before.get('network_mode')!='offline-namespace' or before.get('ready') is not False:
                 raise ValueError('initial namespace status mismatch')
@@ -75,5 +82,5 @@ if __name__=='__main__':
     try:main()
     except Exception as exc:
         # No real authority or user sample is present in this proof candidate.
-        print('::error title=Owned offline Android fixture::'+type(exc).__name__+'; no host fallback or capability promotion performed',flush=True)
+        print('::error title=Owned offline Android fixture::'+PHASE+': '+type(exc).__name__+': '+str(exc)[:160].replace('%','%25').replace('\n','%0A').replace('\r','%0D')+'; no host fallback or capability promotion performed',flush=True)
         raise SystemExit(1) from None

@@ -7,6 +7,7 @@ production Docker sidecar. No insecure TLS, public endpoint or DNS fallback.
 import ipaddress
 import json
 import subprocess
+import tempfile
 import sys
 import threading
 import time
@@ -47,18 +48,35 @@ def main():
         command(['sudo','tailscale','serve','--bg',target])
         validate(json.loads(command(['tailscale','serve','status','--json'])),host,target)
         PHASE='private-tls'
-        deadline=time.monotonic()+120;ready=False
+        deadline=time.monotonic()+120;ready=False;last={}
         while time.monotonic()<deadline:
             # Force the node's private address, preserving HTTPS SNI and normal
             # public-CA certificate verification. Never connect via public DNS.
             args=['curl','--noproxy','*','--resolve',host+':443:'+addresses[0],'-sS','-o','/dev/null','-w','%{http_code}','--max-time','8']
             try:
-                if command(args+['https://'+host+'/api/ready'],12)==b'200':
+                probe=subprocess.run(args+['https://'+host+'/api/ready'],capture_output=True,timeout=12)
+                text=probe.stderr.decode(errors='ignore').lower()
+                last={'curl_exit':probe.returncode if probe.returncode in (0,6,7,28,35,60) else 'other',
+                      'http_200':probe.stdout==b'200','tls_internal_alert':'internal error' in text,
+                      'tls_trust_error':'certificate' in text and ('unable' in text or 'self-signed' in text)}
+                if probe.returncode==0 and probe.stdout==b'200':
                     if command(args+['https://'+host+'/api/tasks'],12)!=b'401':raise ValueError('fixture auth gate failed')
                     ready=True;break
             except (ValueError,subprocess.TimeoutExpired):pass
             time.sleep(2)
-        if not ready:raise ValueError('private TLS not observed')
+        if not ready:
+            with tempfile.TemporaryDirectory(prefix='artex-private-cert-') as directory:
+                try:
+                    cert=subprocess.run(['sudo','tailscale','cert','--cert-file',directory+'/node.crt','--key-file',directory+'/node.key',host],capture_output=True,timeout=20)
+                    text=cert.stderr.decode(errors='ignore').lower()
+                    last.update({'certificate_succeeded':cert.returncode==0,
+                        'certificate_service_error':any(marker in text for marker in ('500 internal','502 bad','503 service')),
+                        'certificate_rate_limit':any(marker in text for marker in ('rate limit','too many certificates','retry-after')),
+                        'certificate_permission_error':any(marker in text for marker in ('access denied','permission denied','not permitted')),
+                        'certificate_https_disabled':any(marker in text for marker in ('https is not enabled','not enabled for your tailnet','does not support getting tls certs'))})
+                except subprocess.TimeoutExpired:last['certificate_timeout']=True
+            print('::notice title=Private Serve TLS diagnosis::'+json.dumps(last,sort_keys=True))
+            raise ValueError('private TLS not observed')
         print('PASS: owned fixture private HTTPS 200 and protected path 401, public Funnel disabled; production UI and peer ACLs not attested')
     finally:
         # Revoke listener even on failed proof; action post-step logs node out.
