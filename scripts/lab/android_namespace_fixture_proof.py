@@ -16,7 +16,7 @@ import time
 import uuid
 
 from android_fixture_test import build,PACKAGE
-from android_isolated_client import IsolatedAndroid
+from android_isolated_client import IsolatedAndroid,AndroidObservationUnavailable
 from preflight import probe,requirements
 
 
@@ -53,27 +53,35 @@ def main():
         def diagnostic(value):print('::notice title=Offline runtime startup::'+json.dumps(value,sort_keys=True),flush=True)
         with IsolatedAndroid(str(Path(args.sdk).resolve()),str(work),str(code),str(policy),str(payload),str(Path(args.java_home).resolve()),startup_diagnostic=diagnostic) as runtime:
             PHASE="private-pipe-actions"
+            PHASE='initial-status'
             before=runtime.call('android.status',{})
             if before.get('network_mode')!='offline-namespace' or before.get('ready') is not False:
                 raise ValueError('initial namespace status mismatch')
+            PHASE='owned-apk-prepare'
             prepared=runtime.call('android.prepare',{},str(uuid.uuid4()))
             if prepared.get('package')!=PACKAGE or prepared.get('installed') is not True or prepared.get('executed') is not False:
                 raise ValueError('fixture installation acknowledgement mismatch')
+            PHASE='owned-apk-launch'
             runtime.call('android.launch',{},str(uuid.uuid4()))
+            PHASE='owned-ui-observation'
             deadline=time.monotonic()+60;observed=False
             while time.monotonic()<deadline:
-                observation=runtime.call('android.observe',{})
+                try:observation=runtime.call('android.observe',{})
+                except AndroidObservationUnavailable:
+                    time.sleep(2);continue
                 labels=' '.join(row.get('text','') for row in observation.get('elements',[]))
                 if 'ARTEX' in labels or 'Counter' in labels or 'counter' in labels:observed=True;break
                 time.sleep(2)
             if not observed:raise ValueError('owned fixture UI was not observed')
             for action in ('android.screen','android.logs'):
+                PHASE='owned-evidence-'+action.rsplit('.',1)[-1]
                 artifact=runtime.call(action,{})
                 raw=runtime.download(artifact['file_id'])
                 if len(raw)!=artifact['length'] or hashlib.sha256(raw).hexdigest()!=artifact['sha256']:
                     raise ValueError('fixture evidence hash mismatch')
                 if action=='android.screen' and not raw.startswith(b'\x89PNG\r\n\x1a\n'):
                     raise ValueError('fixture screenshot format mismatch')
+            PHASE='owned-force-stop'
             stopped=runtime.call('android.force_stop',{},str(uuid.uuid4()))
             if stopped.get('force_stop_requested') is not True:raise ValueError('fixture force-stop acknowledgement unavailable')
         print('PASS: repository-owned fixture exercised through offline namespace pipes with UI and hash-bound screenshot/log reads; not submitted-file containment or production promotion')

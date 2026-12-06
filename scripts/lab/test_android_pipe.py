@@ -1,10 +1,12 @@
 """Real pipe transport checks; no emulator, APK or guest process started."""
 import os
+import json
+import uuid
 import threading
 from types import SimpleNamespace
 import unittest
 
-from android_isolated_client import IsolatedAndroid
+from android_isolated_client import IsolatedAndroid,AndroidObservationUnavailable,AndroidOutcomeAmbiguous
 
 class AndroidPipe(unittest.TestCase):
     def setUp(self):
@@ -30,5 +32,27 @@ class AndroidPipe(unittest.TestCase):
     def test_closed_pipe_is_not_success(self):
         os.close(self.reader);self.reader=None
         with self.assertRaises(BrokenPipeError):self.client._write(b'fixture',timeout=.1)
+
+class AndroidReadRejection(unittest.TestCase):
+    def client(self,wrong_identity=False):
+        client=object.__new__(IsolatedAndroid);client.ready=True;client.lock=threading.Lock();client.closed=False
+        def write(frame):client.request=json.loads(frame)
+        def read(timeout):return json.dumps({'id':str(uuid.uuid4()) if wrong_identity else client.request['id'],'ok':False,'error':'fixed observation unavailable'}).encode()
+        def close():client.closed=True
+        client._write=write;client._read=read;client.close=close
+        return client
+    def test_correlated_read_rejection_keeps_pipe_available(self):
+        client=self.client()
+        for _ in range(2):
+            with self.assertRaises(AndroidObservationUnavailable):client.call('android.observe',{})
+        self.assertTrue(client.ready);self.assertFalse(client.closed)
+    def test_correlated_side_effect_error_remains_ambiguous_and_closes(self):
+        client=self.client()
+        with self.assertRaises(AndroidOutcomeAmbiguous):client.call('android.launch',{})
+        self.assertFalse(client.ready);self.assertTrue(client.closed)
+    def test_wrong_read_identity_still_closes_pipe(self):
+        client=self.client(wrong_identity=True)
+        with self.assertRaises(ValueError):client.call('android.observe',{})
+        self.assertFalse(client.ready);self.assertTrue(client.closed)
 
 if __name__=='__main__':unittest.main()

@@ -23,6 +23,7 @@ from quarantine import opaque
 READ_ONLY=frozenset(('android.status','android.observe','android.screen','android.logs','android.evidence'))
 
 class AndroidOutcomeAmbiguous(Exception):pass
+class AndroidObservationUnavailable(ValueError):pass
 
 class IsolatedAndroid:
     def __init__(self,sdk,work,code,policy,payload,java_home,startup_diagnostic=None):
@@ -115,9 +116,15 @@ class IsolatedAndroid:
             try:
                 sent=True;self._write(frame)
                 response=decode(self._read(180),MAX_FRAME)
+                if isinstance(response,dict) and response.get('id')==identity and response.get('ok') is False and isinstance(response.get('error'),str) and method in READ_ONLY:
+                    # A complete correlated read rejection leaves the pipe in
+                    # sync. The caller may retry an observation, never a side
+                    # effect; malformed/unmatched frames still close it below.
+                    raise AndroidObservationUnavailable('isolated observation not available yet; side effects must not be retried')
                 if not isinstance(response,dict) or response.get('id')!=identity or response.get('ok') is not True or not isinstance(response.get('result'),dict):
                     raise ValueError('Android operation unavailable or conflicting')
                 return response['result']
+            except AndroidObservationUnavailable:raise
             except Exception:
                 # Stop the engine after a broken exchange: unread frames must
                 # never be mistaken for the next command's acknowledgement.
