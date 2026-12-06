@@ -29,6 +29,11 @@ on:
         required: false
         default: true
         type: boolean
+      enable_lab_preflight:
+        description: "Enable the isolated caller-only lab broker and register its four harmless preflight tools (not sample execution)"
+        required: false
+        default: false
+        type: boolean
       image_tag:
         description: "GHCR image tag to run"
         required: false
@@ -156,6 +161,7 @@ jobs:
             echo "ARTEX_RUNNER_IMAGE=ghcr.io/${owner}/own_artex-runner:${tag}"
             echo "ARTEX_WORKER_IMAGE=ghcr.io/${owner}/own_artex-worker:${tag}"
             echo "ARTEX_EGRESS_PROXY_IMAGE=ghcr.io/${owner}/own_artex-egress-proxy:${tag}"
+            echo "ARTEX_LAB_CONTROL_IMAGE=ghcr.io/${owner}/own_artex-lab-control:${tag}"
           } >> "$GITHUB_ENV"
 
           pg_pw="$(openssl rand -hex 24)"
@@ -276,12 +282,27 @@ jobs:
           # Only permit final Drive save during teardown once restore is verified.
           touch /tmp/artex-restore-ok
 
+      - name: Configure isolated lab preflight broker after successful restore
+        if: inputs.enable_lab_preflight
+        env:
+          ARTEX_LAB_PAT: ${{ secrets.ARTEX_LAB_PAT }}
+        run: |
+          set -euo pipefail
+          sudo --preserve-env=ARTEX_LAB_PAT,ARTEX_IMAGE,ARTEX_RUNNER_IMAGE,ARTEX_WORKER_IMAGE,ARTEX_EGRESS_PROXY_IMAGE,ARTEX_LAB_CONTROL_IMAGE \
+            python3 scripts/lab/prepare_session.py \
+            --runtime-dir "$RUNNER_TEMP/artex-lab-runtime" \
+            --output /tmp/artex-compose-lab.json
+          echo "ARTEX_COMPOSE_FILE=/tmp/artex-compose-lab.json" >> "$GITHUB_ENV"
+          docker compose -f /tmp/artex-compose-lab.json pull lab-broker
+          docker compose -f /tmp/artex-compose-lab.json up -d lab-broker
+
       - name: Start ARTEX privately and bootstrap auth + LLM pool
         env:
           ARTEX_ADMIN_PASSWORD: ${{ secrets.ARTEX_ADMIN_PASSWORD }}
           NUMES_API_KEY: ${{ secrets.NUMES_API_KEY }}
           EXTRA_API_KEYS_JSON: ${{ secrets.EXTRA_API_KEYS_JSON }}
           APPLY_NUMES_CONFIG: ${{ inputs.apply_numes_config }}
+          ENABLE_LAB_PREFLIGHT: ${{ inputs.enable_lab_preflight }}
         run: |
           set -euo pipefail
           docker compose -f "$ARTEX_COMPOSE_FILE" up -d artex-runner artex
@@ -289,6 +310,9 @@ jobs:
           boot_flags=()
           if [ "$APPLY_NUMES_CONFIG" = "true" ]; then
             boot_flags+=(--apply-numes)
+          fi
+          if [ "$ENABLE_LAB_PREFLIGHT" = "true" ]; then
+            boot_flags+=(--enable-lab-preflight)
           fi
           python3 scripts/bootstrap-artex.py \
             --base-url "http://127.0.0.1:8787" \
@@ -384,6 +408,9 @@ jobs:
             echo "Stopping artex cleanly before final encrypted snapshot..."
             docker compose -f "$ARTEX_COMPOSE_FILE" stop -t 30 artex || true
             docker compose -f "$ARTEX_COMPOSE_FILE" stop -t 15 artex-runner || true
+            if [ "$ARTEX_COMPOSE_FILE" = /tmp/artex-compose-lab.json ]; then
+              docker compose -f "$ARTEX_COMPOSE_FILE" stop -t 20 lab-broker || true
+            fi
 
             python3 scripts/snapshot_manager.py save \
               --kind final \
@@ -405,4 +432,5 @@ jobs:
 
           docker compose -f "$ARTEX_COMPOSE_FILE" --profile tailscale down --volumes --remove-orphans || true
           rm -rf /tmp/artex-rclone.conf /tmp/artex-age.key /tmp/artex-current-url.txt /tmp/artex-restore-ok .env data keys
+          sudo rm -rf /tmp/artex-compose-lab.json "$RUNNER_TEMP/artex-lab-runtime" .lab-runtime-state
           exit "$save_rc"

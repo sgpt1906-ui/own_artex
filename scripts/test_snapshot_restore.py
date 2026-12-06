@@ -280,7 +280,45 @@ def main() -> int:
         )
         assert "RESTORED" in res_alias.stdout
 
-    print("PASS: snapshot_manager.py passed all clean-restore, corruption, fresh-guard, retention, and stop-signal tests")
+        # 8. Optional broker-only ledger is checkpointed outside the application
+        # data tar, restored privately, and never bundles runtime credentials.
+        import sqlite3
+        ledger = work / '.lab-runtime-state'
+        ledger.mkdir(mode=0o700)
+        with sqlite3.connect(ledger/'broker.db') as connection:
+            connection.execute('CREATE TABLE sessions (id TEXT PRIMARY KEY, profile TEXT NOT NULL, state TEXT NOT NULL, created REAL NOT NULL)')
+            connection.execute('INSERT INTO sessions VALUES (?,?,?,?)',('fixture-ledger','android-preflight','dispatching',0))
+        private = work / '.lab-secrets'
+        private.mkdir(mode=0o700)
+        (private/'pat').write_text('SHOULD_NEVER_ENTER_SNAPSHOT')
+        subprocess.run(
+            [sys.executable,str(script),'save','--kind','periodic','--rclone-config',str(rclone_cfg),'--remote','gdrive:own_artex_state',
+             '--age-recipient','age1mock000000000000000000000','--run-id','ledger','--work-dir',str(work)],
+            env=env,check=True,capture_output=True)
+        pointer = json.loads((remote_store/'own_artex_state/latest.json').read_text())
+        archive = remote_store/'own_artex_state/snapshots'/pointer['filename']
+        self_bundle = tmp_path/'inspect-bundle.tar'
+        subprocess.run(['age','-d','-i',str(age_id),'-o',str(self_bundle),str(archive)],env=env,check=True,capture_output=True)
+        with tarfile.open(self_bundle) as bundle:
+            assert 'lab-broker.db' in bundle.getnames()
+            assert b'SHOULD_NEVER_ENTER_SNAPSHOT' not in self_bundle.read_bytes()
+        shutil.rmtree(ledger)
+        privilege = [] if os.geteuid() == 0 else ['sudo','-n']
+        try:
+            subprocess.run(
+                [sys.executable,str(script),'restore','--rclone-config',str(rclone_cfg),'--remote','gdrive:own_artex_state',
+                 '--age-identity-file',str(age_id),'--work-dir',str(work)],env=env,check=True,capture_output=True)
+            subprocess.run([*privilege,sys.executable,'-c',
+                'import os,sqlite3,sys; from pathlib import Path; p=Path(sys.argv[1]); '
+                'assert p.stat().st_mode & 0o777 == 0o700; '
+                'assert (p/"broker.db").stat().st_uid == 10002; '
+                'c=sqlite3.connect(p/"broker.db"); '
+                'assert c.execute("SELECT state FROM sessions").fetchone()[0] == "dispatching"; c.close()',str(ledger)],
+                check=True,capture_output=True)
+        finally:
+            subprocess.run([*privilege,'rm','-rf',str(ledger)],check=True,capture_output=True)
+
+    print("PASS: snapshot_manager.py passed clean-restore, corruption, fresh-guard, retention, stop-signal and private broker-ledger tests")
     return 0
 
 

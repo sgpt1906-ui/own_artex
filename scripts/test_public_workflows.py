@@ -23,13 +23,15 @@ class WorkflowSecurity(unittest.TestCase):
         self.assertNotIn('tag="${{ inputs.image_tag }}"', text)
         self.assertIn('default: "serve"', text)
     def test_lab_credential_workflows_are_manual_owner_main_only(self):
-        for name in ('lab-access-check', 'lab-dispatch-check', 'lab-broker-check'):
+        for name in ('lab-access-check', 'lab-dispatch-check', 'lab-broker-check', 'lab-runtime-check'):
             path = ROOT / f'.github/workflows/{name}.yml'
             data = yaml.safe_load(path.read_text())
             # PyYAML 1.1 interprets the unquoted YAML key 'on' as True.
             triggers = data.get('on', data.get(True))
             self.assertEqual(set(triggers), {'workflow_dispatch'}, name)
-            self.assertEqual(data['permissions'], {'contents':'read'}, name)
+            expected_permissions = {'contents':'read'}
+            if name == 'lab-runtime-check': expected_permissions['packages'] = 'read'
+            self.assertEqual(data['permissions'], expected_permissions, name)
             for job in data['jobs'].values():
                 self.assertIn('github.actor == github.repository_owner', job['if'], name)
                 self.assertIn("github.repository == 'sgpt1906-ui/own_artex'", job['if'], name)
@@ -54,6 +56,25 @@ class WorkflowSecurity(unittest.TestCase):
             text = path.read_text()
             self.assertIn('.lab-state', text)
             self.assertIn('.lab-secrets', text)
+
+    def test_main_lab_opt_in_is_fail_closed_and_step_scoped(self):
+        data = yaml.safe_load((ROOT / '.github/workflows/run-artex.yml').read_text())
+        triggers = data.get('on',data.get(True))
+        self.assertIs(triggers['workflow_dispatch']['inputs']['enable_lab_preflight']['default'],False)
+        job = data['jobs']['run-artex']
+        self.assertNotIn('ARTEX_LAB_PAT',job.get('env',{}))
+        steps = job['steps']
+        token_steps = [step for step in steps if 'ARTEX_LAB_PAT' in step.get('env',{})]
+        self.assertEqual(len(token_steps),1)
+        self.assertEqual(token_steps[0]['if'],'inputs.enable_lab_preflight')
+        restore = next(i for i,step in enumerate(steps) if step.get('name','').startswith('Restore encrypted'))
+        bootstrap = steps.index(token_steps[0])
+        start = next(i for i,step in enumerate(steps) if step.get('name','').startswith('Start ARTEX privately'))
+        self.assertLess(restore,bootstrap)
+        self.assertLess(bootstrap,start)
+        for step in steps:
+            if 'ARTEX_LAB_PAT' in step.get('run',''):
+                self.assertNotIn('GITHUB_ENV',step['run'].split('prepare_session.py')[0])
 
     def test_ci_read_only(self):
         data = yaml.safe_load((ROOT / '.github/workflows/ci.yml').read_text())

@@ -84,3 +84,6 @@ benchmark-results/
 # Local credential-isolated lab broker state (never publish).
 /.lab-state/
 /.lab-secrets/
+
+# Broker-only ledger; persisted only through encrypted snapshot bundles
+.lab-runtime-state/
