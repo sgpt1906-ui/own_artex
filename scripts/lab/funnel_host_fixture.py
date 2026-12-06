@@ -40,6 +40,14 @@ def main():
         configured=command(['sudo','tailscale','funnel','--bg','http://127.0.0.1:'+str(server.server_port)])
         if configured.returncode: raise ValueError('host Funnel command rejected')
         PHASE='public-probe'
+        caps=status.get('Self',{}).get('Capabilities',[])
+        capmap=status.get('Self',{}).get('CapMap',{})
+        capability_names=[value for value in caps if isinstance(value,str)] if isinstance(caps,list) else []
+        if isinstance(capmap,dict): capability_names+=list(capmap)
+        context={'self_online':status.get('Self',{}).get('Online'),
+                 'funnel_capability':any('funnel' in value.lower() for value in capability_names),
+                 'https_capability':any('https' in value.lower() and '/cap/https' in value.lower() for value in capability_names),
+                 'health_warning_count':len(status.get('Health') or [])}
         deadline=time.monotonic()+180; success=False; last={'http':'000','exit':'not_probed'}
         while time.monotonic()<deadline:
             dns=command(['dig','+short','@1.1.1.1',host,'A'],timeout=10)
@@ -51,17 +59,32 @@ def main():
                 except ValueError: pass
             if addresses:
                 resolve=host+':443:'+addresses[0]
-                response=command(['curl','--noproxy','*','--resolve',resolve,'-s','-o','/dev/null',
+                response=command(['curl','--noproxy','*','--resolve',resolve,'-sS','-o','/dev/null',
                     '-w','%{http_code}','--connect-timeout','5','--max-time','10','https://'+host+'/api/ready'])
                 code=response.stdout.decode(errors='ignore')
-                last={'http':code if code.isdigit() and len(code)==3 else 'unknown','exit':response.returncode}
+                errors=response.stderr.decode(errors='ignore').lower()
+                last={'http':code if code.isdigit() and len(code)==3 else 'unknown','exit':response.returncode,
+                      'tls_error_syscall':'ssl_error_syscall' in errors,
+                      'tls_alert_internal':'internal error' in errors,
+                      'tls_handshake_failure':'handshake failure' in errors,
+                      'tls_unexpected_eof':'unexpected eof' in errors}
                 if response.returncode==0 and code=='200':
-                    root=command(['curl','--noproxy','*','--resolve',resolve,'-s','-o','/dev/null','-w','%{http_code}',
+                    root=command(['curl','--noproxy','*','--resolve',resolve,'-sS','-o','/dev/null','-w','%{http_code}',
                                   '--max-time','10','https://'+host+'/'])
                     if root.returncode!=0 or root.stdout!=b'401': raise ValueError('fixture root authentication gate mismatch')
                     success=True; break
             time.sleep(3)
-        print('::notice title=Host Funnel fixture::'+json.dumps({'public_dns_forced':True,'ready':success,'root_auth_gate_verified':success,**last}))
+        if not success:
+            import tempfile
+            with tempfile.TemporaryDirectory(prefix='artex-cert-probe-') as temporary:
+                try:
+                    cert=command(['sudo','tailscale','cert','--cert-file',temporary+'/node.crt','--key-file',temporary+'/node.key',host],timeout=30)
+                    context['certificate_probe_succeeded']=cert.returncode==0
+                    text=cert.stderr.decode(errors='ignore').lower()
+                    context['certificate_probe_rate_limit']=any(value in text for value in ('rate limit','too many certificates','retry-after'))
+                    context['certificate_probe_permission_denied']=any(value in text for value in ('access denied','permission denied','not permitted'))
+                except subprocess.TimeoutExpired: context['certificate_probe_timeout']=True
+        print('::notice title=Host Funnel fixture::'+json.dumps({'public_dns_forced':True,'ready':success,'root_auth_gate_verified':success,**last,**context}))
         if not success: raise ValueError('public host-mode Funnel readiness failed')
     finally:
         command(['sudo','tailscale','funnel','--https=443','off'])
