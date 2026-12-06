@@ -1,0 +1,20 @@
+name: Verify restricted static triage (harmless fixtures)
+on:
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  verify:
+    if: github.repository == 'sgpt1906-ui/own_artex' && github.actor == github.repository_owner && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - name: Unit tests before building
+        run: python3 -m unittest discover -s scripts/lab -p 'test_*.py'
+      - name: Build dependency-free bounded triage image
+        run: docker build -f Dockerfile.lab-static -t artex-lab-static:test .
+      - name: Verify private ingestion and actual sandbox boundaries
+        run: python3 scripts/lab/static_container_test.py
