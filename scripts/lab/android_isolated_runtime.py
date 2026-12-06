@@ -81,7 +81,7 @@ def bubblewrap(sdk,work,code,policy,payload,java_home):
           '--ro-bind',str(payload),'/input/payload.apk',
           '--setenv','HOME','/work/home','--setenv','ANDROID_SDK_ROOT','/opt/android-sdk',
           '--setenv','ANDROID_HOME','/opt/android-sdk','--setenv','ANDROID_AVD_HOME','/work/avd',
-          '--setenv','JAVA_HOME','/opt/java','--setenv','ADB_SERVER_SOCKET','tcp:127.0.0.1:5037',
+          '--setenv','JAVA_HOME','/opt/java',
           '--setenv','PATH','/opt/java/bin:/opt/android-sdk/platform-tools:/opt/android-sdk/emulator:/usr/bin:/bin',
           '--setenv','LANG','C.UTF-8','--setenv','TMPDIR','/tmp','--chdir','/work']
     for library in ('/lib','/lib64','/bin','/sbin'):
@@ -126,6 +126,10 @@ class OfflineAndroid:
         if len(managers)!=1:raise ValueError('one reviewed offline SDK command-line toolset required')
         bounded([str(managers[0]),'create','avd','--force','--name','artex-offline','--package',self.policy['image'],
                  '--device','pixel_6'],timeout=120,input=b'no\n')
+        # Use ADB's default LOCAL server specification in this offline network
+        # namespace. An explicit tcp:<host>:<port> can select remote-server
+        # mode, which refuses to start the missing local daemon. --clearenv
+        # prevents inheriting a host-side server address.
         # Start the namespace-local ADB server explicitly, before the emulator.
         bounded(['adb','start-server'],timeout=30)
         self.log=(self.root/'emulator.private.log').open('xb')
