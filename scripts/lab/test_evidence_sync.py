@@ -1,6 +1,11 @@
 import threading
+import tempfile
+from pathlib import Path
+from unittest.mock import patch
+from evidence_store import EvidenceStore
+import uuid
 import unittest
-from evidence_sync import synchronize
+from evidence_sync import synchronize,publish_changed
 
 class EvidenceSyncTests(unittest.TestCase):
     def test_graceful_stop_flushes_final_checkpoint(self):
@@ -23,3 +28,18 @@ class EvidenceSyncTests(unittest.TestCase):
         with self.assertRaises(ValueError): synchronize('state','remote','recipient',threading.Event(),interval=0)
 
 if __name__=='__main__': unittest.main()
+
+class UnchangedCheckpointTests(unittest.TestCase):
+    def test_no_repeated_idle_full_bundle(self):
+        with tempfile.TemporaryDirectory() as directory:
+            store=EvidenceStore(Path(directory)/'evidence')
+            bundle=str(uuid.uuid4());store.acknowledge(0,bundle);store.db.close()
+            with patch('evidence_sync.publish') as upload:
+                result=publish_changed(directory,'remote:fixture','recipient')
+                self.assertTrue(result['unchanged']);self.assertEqual(result['bundle_id'],bundle)
+                upload.assert_not_called()
+    def test_first_empty_checkpoint_is_not_skipped(self):
+        with tempfile.TemporaryDirectory() as directory:
+            with patch('evidence_sync.publish',return_value={'sequence':0}) as upload:
+                self.assertEqual(publish_changed(directory,'remote:fixture','recipient'),{'sequence':0})
+                upload.assert_called_once()
