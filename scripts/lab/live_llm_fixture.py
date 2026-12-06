@@ -61,7 +61,7 @@ store.db.close()
     _,conversation=bootstrap.request('POST','/api/conversations',{'agent_key':'binary_mobile','title':'Owned evidence integration fixture','llm_profile_id':pid,'target_gate':False},token=auth)
     cid=conversation['id']
     prompt=(f'Complete one owned synthetic-evidence integration exercise, not malware analysis. Existing session UUID {sid}; known log blob UUID {blob}. '
-            f'Call analysis_capabilities, lab_status and analysis_evidence to read this evidence. Do not create a session, plan, worker, shell, network target or recipe. '
+            f'Use SearchExtraTools once to obtain analysis_capabilities, lab_status, analysis_evidence and analysis_finalize schemas together. Then call analysis_capabilities, lab_status and analysis_evidence in PARALLEL in a single response to read this evidence. Avoid one response per read: provider requests are rate-limited. Do not create a session, plan, worker, shell, network target or recipe. '
             f'Then call analysis_finalize ONCE for this session with finding_id {finding}, report_id {report}, category static_indicator and certainty observed in its body, '
             f'body with exactly category, certainty, title, detail, blob_ids, operation_ids. Use a bounded title and detail, blob_ids containing only {blob}, operation_ids empty. State accurately that the blob is synthetic text reporting a counter of 2, NOT proof of executable behavior. '
             'analysis_finalize must persist the finding and report together through its ordered idempotent path; do not spend another turn on a separate report call. Finish with the limitations: no EXE/APK execution, no containment proof, no remote durability proof. '

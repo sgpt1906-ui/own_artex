@@ -39,7 +39,7 @@ func analysisRoute(method, action string) bool {
 		return false
 	}
 	switch parts[2] {
-	case "status", "events", "transition", "submit", "batch", "operation", "evidence", "artifacts", "extension-put", "extension-invoke", "finding-put", "findings", "report", "reports", "tool-start", "tool-status", "tools", "tool-cancel":
+	case "status", "events", "transition", "submit", "batch", "operation", "evidence", "artifacts", "extension-put", "extension-invoke", "finding-put", "finalize", "findings", "report", "reports", "tool-start", "tool-status", "tools", "tool-cancel":
 		return true
 	}
 	return false

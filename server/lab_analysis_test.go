@@ -11,7 +11,7 @@ import (
 )
 
 func TestAnalysisRouteAllowlist(t *testing.T) {
-	for _, path := range []string{"capabilities", "samples/import", "sessions/create", "sessions/list", "sessions/12345678-1234-4234-8234-123456789012/status"} {
+	for _, path := range []string{"capabilities", "samples/import", "sessions/create", "sessions/list", "sessions/12345678-1234-4234-8234-123456789012/status", "sessions/12345678-1234-4234-8234-123456789012/finalize"} {
 		if !analysisRoute("POST", path) {
 			t.Errorf("rejected allowed path %s", path)
 		}

@@ -168,3 +168,37 @@ Prior actual-ARTEX integration used the published `latest` application image, so
 The top-level UI copy no longer incorrectly says all unknown-file execution is disabled even when a dynamic profile is admitted; it accurately states trusted admission is required and distinguishes offline Android from unisolated Windows.
 
 Dispatched bounded generated-evidence provider/tool verification **47679401429** using the existing opt-in workflow. Only a disposable fixture app receives configured provider authority; no real user state, samples, Drive, PAT or tailnet authority. Outcome pending.
+
+
+### Browser and real-provider diagnostic checkpoint (17:51 UTC)
+
+Current-source compilation passed, but browser runs 47679387411 and
+47680183772 failed. Bounded phase diagnostics then located **HTTP 503 on the
+actual browser upload** in 47680943621/job146181589902. The disposable fixture
+had configured its MCP client but not the separate trusted application HTTP
+proxy. Commit 18d69d1 supplies the actual `ARTEX_ANALYSIS_URL` and private token
+file path to that disposable application; real browser rerun pending. This is
+not evidence that the user's production proxy has the same fault.
+
+Provider run 47679401429 failed with no finding. After exact finding-body
+schema publication, **47680191965 persisted the finding but not its report**,
+with a provider rate-limit marker. Run 47680729002 completed three actual
+ExecuteExtraTool calls and one schema-discovery call before rate limiting;
+its requested finding was absent. No report success is inferred from the
+short-circuit verifier. The added `analysis_finalize` reduces the last write
+step to one ordered idempotent operation, validates exact finding digest
+inclusion in the immutable report, and explicitly reports `atomic:false`.
+Four new actual HTTP/storage/failure/recovery tests bring the local lab suite
+to **286 PASS**. Read tools are requested in parallel, not provider-by-provider
+serial turns. No model execution/report success is claimed yet.
+
+Trusted credential-only bootstrap **47680425150 FAILED** because the existing
+ARTEX_LAB_PAT cannot list Actions secret metadata. It generated no keys and
+changed no gates. The workflow is exact-SHA, owner-only, preserves all existing
+secret values and never exposes its credential to ARTEX, workers, logs or
+artifacts. Missing worker OAuth/tags/review/origin prerequisites remain.
+
+Local frontend verification: **277 tests PASS**, TypeScript PASS, Biome CI
+PASS (existing repository warnings remain). Hosted fbae32c CI web, Python,
+shell, vulnerability and Go-stable jobs PASS; the Go race job is still running
+at this checkpoint. Cancelled superseded runs are not counted as passes.
