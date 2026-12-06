@@ -22,6 +22,7 @@ class TokenBootstrapContracts(unittest.TestCase):
             events.append('job');return handles['job']
         def create_process(*args):
             self.assertFalse(args[5]);self.assertEqual(args[6],3)
+            self.assertEqual(args[7]['PATHEXT'],'.COM;.EXE;.BAT;.CMD')
             self.assertNotIn('ARTEX_LAB_PAT',args[7]);self.assertNotIn('SECRET_SENTINEL',args[2])
             self.assertIn('windows_restricted_probe.py',args[2]);self.assertNotIn('--config',args[2])
             events.append('create-suspended');return handles['process'],handles['thread'],1,2

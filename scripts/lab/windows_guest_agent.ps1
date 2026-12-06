@@ -184,6 +184,7 @@ function Guest-Method([string]$method,$p) {
    # sample's environment. This does not hide other same-account files or
    # establish host containment; DisposableHost remains explicitly unisolated.
    $start.EnvironmentVariables.Clear()
+   $start.EnvironmentVariables['PATHEXT']='.COM;.EXE;.BAT;.CMD'
    foreach ($name in @('SystemRoot','WINDIR','TEMP','TMP','USERPROFILE','LOCALAPPDATA','APPDATA','PATH','OS','COMSPEC','PROCESSOR_ARCHITECTURE')) {
     $value=[Environment]::GetEnvironmentVariable($name)
     if ($null -ne $value) {$start.EnvironmentVariables[$name]=$value}

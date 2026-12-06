@@ -83,6 +83,10 @@ class WindowsHostProcess(WindowsGuest):
         names = ('SystemRoot', 'WINDIR', 'TEMP', 'TMP', 'USERPROFILE', 'LOCALAPPDATA',
                  'APPDATA', 'PATH', 'OS', 'COMSPEC', 'PROCESSOR_ARCHITECTURE')
         environment = {name: os.environ[name] for name in names if name in os.environ}
+        # PowerShell needs executable suffix classification even in a stripped
+        # environment. Without PATHEXT an explicit .exe may be shell-opened
+        # instead of run, leaving LASTEXITCODE unset. Do not inherit user hooks.
+        environment['PATHEXT']='.COM;.EXE;.BAT;.CMD'
         self.log = tempfile.TemporaryFile()
         try:
             self.process = subprocess.Popen(
