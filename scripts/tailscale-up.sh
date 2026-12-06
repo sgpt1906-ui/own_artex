@@ -119,30 +119,31 @@ if bs=="Running" and dns:
 done
 
 if [ -z "$dns_name" ]; then
-  ts_logs="$(docker compose -f "$COMPOSE_FILE" logs --no-color --tail=15 tailscale 2>&1 | tr '\n' ' ' | sed 's/tskey-[A-Za-z0-9_-]*/[REDACTED]/g' || true)"
-  echo "::error title=tailscale-up::Tailscale node did not reach Running state within 120s (BackendState=${last_state:-unknown}): ${ts_logs}" >&2
+  case "$last_state" in
+    Running|NeedsLogin|NeedsMachineAuth|Stopped|Starting|NoState|InUseOther) ;;
+    *) last_state=unknown ;;
+  esac
+  echo "::error title=tailscale-up::Tailscale node did not reach Running state within 120s (BackendState=${last_state:-unknown}); private logs withheld" >&2
   exit 1
 fi
 
 TARGET_URL="${ARTEX_UPSTREAM_URL:-http://172.28.0.20:8787}"
 
 if ! docker compose -f "$COMPOSE_FILE" exec -T tailscale wget -qO- "${TARGET_URL}/api/ready" >/dev/null 2>&1; then
-  echo "::error title=tailscale-up::tailscale sidecar cannot reach ${TARGET_URL}/api/ready over artex_front" >&2
+  echo "::error title=tailscale-up::tailscale sidecar cannot reach the ARTEX readiness endpoint over artex_front" >&2
   exit 1
 fi
 
 case "$MODE" in
   funnel)
-    if ! out="$(docker compose -f "$COMPOSE_FILE" exec -T tailscale tailscale funnel --bg "$TARGET_URL" 2>&1)"; then
-      out_clean="$(printf '%s' "$out" | tr '\n' ' ')"
-      echo "::error title=tailscale-up::tailscale funnel failed (ensure MagicDNS, HTTPS Certs, and ACL nodeAttrs funnel are enabled in Tailscale Admin): ${out_clean}" >&2
+    if ! docker compose -f "$COMPOSE_FILE" exec -T tailscale tailscale funnel --bg "$TARGET_URL" >/dev/null 2>&1; then
+      echo "::error title=tailscale-up::tailscale funnel failed; verify MagicDNS, HTTPS certificates and ACL nodeAttrs funnel in Tailscale Admin (private output withheld)" >&2
       exit 1
     fi
     ;;
   serve)
-    if ! out="$(docker compose -f "$COMPOSE_FILE" exec -T tailscale tailscale serve --bg "$TARGET_URL" 2>&1)"; then
-      out_clean="$(printf '%s' "$out" | tr '\n' ' ')"
-      echo "::error title=tailscale-up::tailscale serve failed: ${out_clean}" >&2
+    if ! docker compose -f "$COMPOSE_FILE" exec -T tailscale tailscale serve --bg "$TARGET_URL" >/dev/null 2>&1; then
+      echo "::error title=tailscale-up::tailscale serve failed (private output withheld)" >&2
       exit 1
     fi
     ;;
@@ -165,8 +166,7 @@ if [ "$MODE" = "funnel" ]; then
     sleep 3
   done
   if [ "$pub_ok" -ne 1 ]; then
-    f_status="$(docker compose -f "$COMPOSE_FILE" exec -T tailscale tailscale funnel status 2>&1 | tr '\n' ' ' || true)"
-    echo "::error title=tailscale-up::Funnel URL https://${dns_name}/api/ready did not return HTTP 200 within 90s (last status=${last_code:-err}; funnel status=${f_status})" >&2
+    echo "::error title=tailscale-up::Funnel readiness did not return HTTP 200 within 90s; private URL and status output withheld" >&2
     exit 1
   fi
 fi
