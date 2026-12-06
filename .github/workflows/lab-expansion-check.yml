@@ -55,4 +55,10 @@ jobs:
           Write-Output 'PASS: source syntax only; ordinary-user guest runtime and containment remain unverified'
       - name: Exercise only atomic journal and validation functions with generated fixtures
         shell: pwsh
-        run: ./scripts/lab/windows_journal_contract_test.ps1
+        run: |
+          try { & ./scripts/lab/windows_journal_contract_test.ps1 }
+          catch {
+            $detail = ($_.Exception.Message + ' at ' + $_.ScriptStackTrace).Replace('%','%25').Replace("`r",'%0D').Replace("`n",'%0A')
+            Write-Output "::error title=Disposable Windows journal regression::$detail"
+            throw
+          }

@@ -9,12 +9,13 @@ import hashlib,io,json,pathlib,random,shutil,sqlite3,sys,tarfile,tempfile,time
 import argparse
 arguments=argparse.ArgumentParser()
 arguments.add_argument('--seconds',type=float,default=15)
+arguments.add_argument('--seed',type=int,default=6062026)
 args=arguments.parse_args()
 if not 0<args.seconds<=1800:raise SystemExit('Choose a test duration from 0 to 1800 seconds')
 from test_expansion import Expansion
 from evidence_restore import restore
 from evidence_store import EvidenceStore
-rng=random.Random(60633);test=Expansion('test_restore_cursor_mismatch_never_installs_state');test.setUp()
+rng=random.Random(args.seed);test=Expansion('test_restore_cursor_mismatch_never_installs_state');test.setUp()
 archive,manifest=test.archive();original=archive.read_bytes();root=test.root
 accepted=rejected=0;deadline=time.monotonic()+args.seconds;start=time.monotonic()
 try:

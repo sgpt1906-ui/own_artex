@@ -8,11 +8,12 @@ import hashlib,io,json,os,pathlib,random,resource,struct,sys,tempfile,time,zipfi
 import argparse
 arguments=argparse.ArgumentParser()
 arguments.add_argument('--seconds',type=float,default=15)
+arguments.add_argument('--seed',type=int,default=6062026)
 args=arguments.parse_args()
 if not 0<args.seconds<=1800:raise SystemExit('Choose a test duration from 0 to 1800 seconds')
 from static_worker import analyze
 from toolbox_container_test import fixture_pe
-rng=random.Random(6062026)
+rng=random.Random(args.seed)
 seeds=[fixture_pe(),b'\x7fELF'+b'\0'*508,b'dex\n035\0'+b'\0'*504,b'PK\x03\x04'+b'\0'*508,b'MZ'+b'\0'*510]
 for name in ['AndroidManifest.xml','classes.dex','lib/x86_64/test.so']:
     b=io.BytesIO()
