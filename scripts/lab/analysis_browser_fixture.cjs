@@ -2,10 +2,12 @@
 // Read the disposable JWT only from stdin; no token in arguments, logs or files.
 const fs = require('node:fs');
 const crypto = require('node:crypto');
-const { chromium } = require('/usr/local/lib/node_modules/playwright');
-
-let phase = 'browser-start';
+let phase = 'browser-module';
 (async () => {
+  // The runtime can use either the NodeSource /usr prefix or /usr/local.
+  // Resolve only installed fixed global modules; never fetch via npx at runtime.
+  const { chromium } = require(require.resolve('playwright', { paths: ['/usr/lib/node_modules', '/usr/local/lib/node_modules'] }));
+  phase = 'browser-start';
   const input = JSON.parse(fs.readFileSync(0, 'utf8'));
   if (typeof input.token !== 'string' || input.token.length > 8192) throw Error('Disposable authentication required');
   const origin = 'http://127.0.0.1:8787';
