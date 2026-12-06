@@ -9,7 +9,7 @@ import threading
 import time
 import uuid
 
-NAMES=frozenset(('allocator','static-base','static-toolbox','static-allocator'))
+NAMES=frozenset(('allocator','static-base','static-toolbox','static-allocator','dynamic-allocator'))
 
 
 def initialize(store):

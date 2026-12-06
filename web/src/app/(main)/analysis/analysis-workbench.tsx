@@ -1,11 +1,11 @@
 "use client";
 
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useState } from "react";
 
-import { analysisUuid } from "@/lib/analysis-crypto";
 import { apiFetch } from "@/lib/api-fetch";
 
 import { acknowledgePlan, pendingPlan, reservePlan } from "./plan-reservation";
+import { reserveRecipe } from "./recipe-reservation";
 
 type Plan = {
   plan_id: string;
@@ -13,6 +13,7 @@ type Plan = {
   sample_id: string | null;
   state: string;
   session_id: string;
+  static_baseline_plan_id?: string | null;
   static_assessment_policy?: string | null;
   revision: number;
   reason: string | null;
@@ -56,7 +57,6 @@ export function AnalysisWorkbench({ profile, sampleId, sessionId, onSelectSessio
   const [preview, setPreview] = useState("");
   const [cursor, setCursor] = useState<string | number>(0);
   const [more, setMore] = useState(false);
-  const pendingInvocations = useRef(new Map<string, string>());
 
   useEffect(() => {
     setCursor(tab === "plans" ? 0 : "");
@@ -102,7 +102,7 @@ export function AnalysisWorkbench({ profile, sampleId, sessionId, onSelectSessio
   }
 
   async function createPlan() {
-    const sample = profile === "static" ? sampleId : null;
+    const sample = profile !== "android-fixture" ? sampleId : null;
     const pending = reservePlan(profile, sample);
     const value = await call<Plan>("plans/create", pending);
     if (
@@ -168,8 +168,9 @@ export function AnalysisWorkbench({ profile, sampleId, sessionId, onSelectSessio
         <span className="rounded border px-2 py-1 text-xs">New build · unverified · opt-in engine</span>
       </div>
       <p className="text-muted-foreground text-sm">
-        Plans use existing static or harmless-fixture capabilities only. Recipes compose fixed actions; skills are
-        untrusted text, not executable plugins. No submitted-file dynamic escalation or host shell is provided.
+        Plans use static, harmless-fixture or explicitly policy-admitted submitted-file capabilities. Submitted plans
+        coordinate a linked static baseline before dynamic actions. Recipes compose fixed actions; skills remain
+        untrusted text, not executable plugins. Static plans never escalate to execution. No host shell is provided.
       </p>
       <div className="flex flex-wrap gap-2">
         {(["plans", "extensions", "samples"] as const).map((item) => (
@@ -211,7 +212,7 @@ export function AnalysisWorkbench({ profile, sampleId, sessionId, onSelectSessio
         <div className="space-y-3">
           <button
             type="button"
-            disabled={busy || (profile === "static" && !sampleId)}
+            disabled={busy || (profile !== "android-fixture" && !sampleId)}
             className="rounded bg-primary px-3 py-2 text-primary-foreground text-sm disabled:opacity-40"
             onClick={() => void perform(createPlan)}
           >
@@ -234,7 +235,7 @@ export function AnalysisWorkbench({ profile, sampleId, sessionId, onSelectSessio
             <article key={plan.plan_id} className="space-y-2 rounded border p-3 text-xs">
               <div className="flex flex-wrap justify-between gap-2">
                 <strong>
-                  {plan.profile} · {plan.state}
+                  {plan.profile} · {plan.state}{plan.static_baseline_plan_id ? ` · linked static plan ${plan.static_baseline_plan_id}` : ""}
                 </strong>
                 <span>revision {plan.revision}</span>
               </div>
@@ -346,6 +347,8 @@ export function AnalysisWorkbench({ profile, sampleId, sessionId, onSelectSessio
                   className="mt-1 w-full rounded border bg-background p-2"
                 >
                   <option value="android-fixture">Harmless Android fixture actions</option>
+                  <option value="android-offline">Policy-admitted offline APK fixed actions</option>
+                  <option value="windows-host">Policy-admitted direct Windows fixed actions</option>
                   <option value="static">Reviewed static toolbox actions</option>
                 </select>
               </label>
@@ -371,7 +374,7 @@ export function AnalysisWorkbench({ profile, sampleId, sessionId, onSelectSessio
             </label>
             <label className="block text-xs">
               {kind === "recipe"
-                ? "One fixed action per line (fixture.* or static.* for the selected profile)"
+                ? "One fixed action per line (fixture.*, static.* or admitted dynamic.* for the exact selected profile)"
                 : "Untrusted markdown text"}
               <textarea
                 value={content}
@@ -427,19 +430,20 @@ export function AnalysisWorkbench({ profile, sampleId, sessionId, onSelectSessio
                     onClick={() =>
                       void perform(async () => {
                         if (!sessionId) return;
-                        const key = `${sessionId}:${extension.name}:${extension.revision}`;
-                        const batchId = pendingInvocations.current.get(key) ?? analysisUuid();
-                        pendingInvocations.current.set(key, batchId);
-                        const result = await call(`sessions/${sessionId}/extension-invoke`, {
+                        const reference = reserveRecipe(sessionId, extension.name, extension.revision);
+                        const result = await call<{ batch_id: string; extension: { name: string; revision: number } }>(`sessions/${reference.sessionId}/extension-invoke`, {
                           name: extension.name,
                           revision: extension.revision,
-                          batch_id: batchId,
+                          batch_id: reference.batchId,
                         });
+                        if (result.batch_id !== reference.batchId || result.extension?.name !== reference.name
+                          || result.extension.revision !== reference.revision)
+                          throw new Error("Recipe acknowledgement identity mismatch; retain the original invocation.");
                         setPreview(JSON.stringify(result, null, 2));
                       })
                     }
                   >
-                    Queue exact recipe (retry-stable)
+                    Queue/recover exact recipe (same target/version identity)
                   </button>
                 )}
               </article>

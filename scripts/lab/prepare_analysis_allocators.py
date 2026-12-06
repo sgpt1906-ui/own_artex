@@ -16,8 +16,9 @@ from prepare_allocated_worker import private_origin
 from static_scheduler import IMAGE
 
 
-def prepare(runtime,mode):
-    if os.geteuid()!=0 or mode not in ('static','fixture','both'):raise ValueError('explicit trusted allocator bootstrap required')
+def prepare(runtime,mode,dynamic_mode='none'):
+    if os.geteuid()!=0 or mode not in ('none','static','fixture','both'):raise ValueError('explicit trusted allocator bootstrap required')
+    if dynamic_mode not in ('none','android','windows','both') or (mode=='none' and dynamic_mode=='none'):raise ValueError('at least one explicit allocation mode required')
     runtime=Path(runtime)
     if not runtime.is_absolute() or any(p.is_symlink() for p in (runtime,*runtime.parents)):raise ValueError('fixed private runtime required')
     info=runtime.stat()
@@ -35,6 +36,7 @@ def prepare(runtime,mode):
     if not pat or len(pat)>4096 or any(c.isspace() for c in pat):raise ValueError('selected repository Actions credential required')
     enabled=[]
     for name,key in (('fixture-allocator',fixture),('static-allocator',static)):
+        if mode=='none':continue
         if (name=='fixture-allocator' and mode=='static') or (name=='static-allocator' and mode=='fixture'):continue
         if len(key)<48 or len(key)>4096 or any(c.isspace() for c in key) or key==pat:raise ValueError('independent profile-specific derivation master required')
         enabled.append((name,key))
@@ -49,13 +51,33 @@ def prepare(runtime,mode):
         else:policy['image_ref']=image
         write(root/'policy.json',policy,10002);write(root/'pat',pat,10002,raw=True);write(root/'master',key,10002,raw=True)
         write(runtime/(name+'.log'),'',10002,raw=True);write(runtime/(name+'.pid'),'',10002,raw=True)
-    return len(enabled)
+    if dynamic_mode!='none':
+        if os.environ.get('ARTEX_DYNAMIC_REVIEWED_SHA')!=sha:raise ValueError('exact reviewed dynamic source required')
+        profiles=[];masters={}
+        if dynamic_mode in ('android','both'):profiles.append(('android-offline','ARTEX_ANDROID_WORKER_DERIVATION_KEY'))
+        if dynamic_mode in ('windows','both'):
+            if os.environ.get('ARTEX_WINDOWS_HOST_RISK_ACCEPTED')!='true':raise ValueError('explicit direct Windows host risk acceptance required')
+            profiles.append(('windows-host','ARTEX_WINDOWS_WORKER_DERIVATION_KEY'))
+        for profile,variable in profiles:
+            key=os.environ.pop(variable,'')
+            if not 48<=len(key)<=256 or any(c.isspace() for c in key) or key in (pat,fixture,static) or key in masters.values():
+                raise ValueError('independent bounded dynamic worker master required')
+            masters[profile]=key
+        root=runtime/'dynamic-allocator';root.mkdir(mode=0o700);os.chown(root,10002,10002)
+        write(root/'policy.json',{'version':1,'enabled':True,'repository':repository,'ref':ref,'expected_sha':sha,
+            'profiles':list(masters),'worker_ttl_seconds':21600},10002)
+        write(root/'pat',pat,10002,raw=True)
+        import json
+        write(root/'master',json.dumps(masters,separators=(',',':')),10002,raw=True)
+        write(runtime/'dynamic-allocator.log','',10002,raw=True);write(runtime/'dynamic-allocator.pid','',10002,raw=True)
+    return len(enabled)+(1 if dynamic_mode!='none' else 0)
 
 
 def main():
     parser=argparse.ArgumentParser();parser.add_argument('--runtime-dir',required=True)
-    parser.add_argument('--mode',choices=('static','fixture','both'),required=True)
-    args=parser.parse_args();os.umask(0o077);prepare(args.runtime_dir,args.mode)
+    parser.add_argument('--mode',choices=('none','static','fixture','both'),default='none')
+    parser.add_argument('--dynamic-mode',choices=('none','android','windows','both'),default='none')
+    args=parser.parse_args();os.umask(0o077);prepare(args.runtime_dir,args.mode,args.dynamic_mode)
     print('Trusted allocator configurations written; no authority mounted, process started or workflow dispatched')
 
 if __name__=='__main__':

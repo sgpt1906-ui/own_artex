@@ -19,8 +19,10 @@ class SessionRequests:
 
     def reserve(self,request_id,task_id,profile,sample_id):
         opaque(request_id);opaque(task_id)
-        if profile not in ('static','android-fixture'):raise ValueError('available session profile required')
-        if profile=='static':self.controller.samples.item(opaque(sample_id))
+        dynamic=profile in ('android-offline','windows-host')
+        if profile not in ('static','android-fixture') and not (dynamic and self.controller.dynamic.available(profile)):
+            raise ValueError('available session profile required')
+        if profile=='static' or dynamic:self.controller.samples.item(opaque(sample_id))
         elif sample_id is not None:raise ValueError('fixture reservation cannot accept a submitted file')
         raw=encoded({'task_id':task_id,'profile':profile,'sample_id':sample_id})
         digest=hashlib.sha256(raw).hexdigest()

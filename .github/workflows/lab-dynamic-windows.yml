@@ -1,0 +1,85 @@
+name: Allocated private submitted EXE host worker
+run-name: Allocated private dynamic windows-host ${{ inputs.session_id }}
+on:
+  workflow_dispatch:
+    inputs:
+      session_id:
+        type: string
+        required: true
+        description: Controller-reserved UUID4 only; no sample names or credentials
+      expected_sha:
+        type: string
+        required: true
+        description: Exact reviewed immutable source SHA
+      confirm_submitted_execution:
+        type: boolean
+        required: true
+        default: false
+        description: Authorized direct Windows-host execution; NOT VM or malware isolation
+permissions:
+  contents: read
+jobs:
+  worker:
+    if: vars.ARTEX_DYNAMIC_WINDOWS_ENABLED == 'true' && vars.ARTEX_WINDOWS_HOST_RISK_ACCEPTED == 'true' && github.actor == github.repository_owner && inputs.confirm_submitted_execution == true && github.sha == inputs.expected_sha && vars.ARTEX_DYNAMIC_REVIEWED_SHA == github.sha
+    runs-on: windows-2025
+    timeout-minutes: 330
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0
+        with:
+          python-version: '3.12'
+          # Never save interpreter/tool state after submitted execution.
+      - name: Install fixed ordinary-token launch dependency before ingress
+        shell: pwsh
+        run: |
+          python -m pip install --disable-pip-version-check --no-input pywin32==311
+          if ($LASTEXITCODE -ne 0) { throw 'Pinned Windows token dependency unavailable' }
+          python scripts/lab/preflight.py --profile windows-preflight
+          if ($LASTEXITCODE -ne 0) { throw 'Actual Windows allocation requirements not met' }
+      - name: Require distinct bounded worker identity tags before joining
+        env:
+          WORKER_TAG: ${{ vars.ARTEX_DYNAMIC_WINDOWS_TAG }}
+          OTHER_WORKER_TAG: ${{ vars.ARTEX_DYNAMIC_ANDROID_TAG }}
+        shell: python
+        run: |
+          import os, re
+          tag = os.environ.get('WORKER_TAG', '')
+          other = os.environ.get('OTHER_WORKER_TAG', '')
+          if not re.fullmatch(r'tag:artex-[a-z0-9-]{3,48}', tag) or tag in ('tag:artex', 'tag:artex-controller') or tag == other:
+              raise SystemExit('Distinct reviewed worker identity tag required; no controller-tag fallback')
+      - name: Join independently scoped private Windows worker network
+        uses: tailscale/github-action@064b10558093f38325e838ddea35486bdc6b1d5c
+        with:
+          log-mode: quiet
+          use-cache: false
+          args: --accept-dns=false --accept-routes=false
+          oauth-client-id: ${{ secrets.TS_WINDOWS_OAUTH_CLIENT_ID }}
+          oauth-secret: ${{ secrets.TS_WINDOWS_OAUTH_CLIENT_SECRET }}
+          tags: ${{ vars.ARTEX_DYNAMIC_WINDOWS_TAG }}
+          hostname: artex-exe-${{ github.run_id }}-${{ github.run_attempt }}
+      - name: Write only session-scoped communication authority
+        shell: pwsh
+        env:
+          ARTEX_DYNAMIC_WORKER_MASTER: ${{ secrets.ARTEX_WINDOWS_WORKER_DERIVATION_KEY }}
+          ARTEX_ALLOCATED_CONTROLLER_ORIGIN: ${{ vars.ARTEX_ALLOCATED_CONTROLLER_ORIGIN }}
+          ARTEX_DYNAMIC_BOUNDARY_REVIEW: ${{ vars.ARTEX_WINDOWS_BOUNDARY_REVIEW }}
+          SESSION_ID: ${{ inputs.session_id }}
+        run: |
+          python scripts/lab/prepare_dynamic_worker.py --directory "$env:RUNNER_TEMP/artex-dynamic-authority" --session-id "$env:SESSION_ID" --profile windows-host
+          if ($LASTEXITCODE -ne 0) { throw 'Session-only Windows authority rejected' }
+      - name: Run fixed worker directly with filtered ordinary-user token
+        shell: pwsh
+        run: |
+          python scripts/lab/windows_restricted_worker.py --config "$env:RUNNER_TEMP/artex-dynamic-authority/worker.json"
+          if ($LASTEXITCODE -ne 0) { throw 'Direct Windows worker failed or stopped; no administrative fallback' }
+      - name: Remove scoped local communication configuration
+        if: always()
+        shell: pwsh
+        run: |
+          $path = Join-Path $env:RUNNER_TEMP 'artex-dynamic-authority'
+          if (Test-Path -LiteralPath $path) { Remove-Item -LiteralPath $path -Recurse -Force }
+# Direct hosted-runner execution is intentional and explicitly unisolated.
+# No PAT, Drive/provider key, persistence artifact/cache upload or VM fallback.
+# Same-account host tampering remains possible; filtered token != sandbox.

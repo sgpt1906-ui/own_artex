@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
-"""Dormant submitted-APK runtime in an offline filesystem/network namespace.
+"""Policy-gated submitted-APK runtime in an offline filesystem/network namespace.
 
-BUILD ONLY / UNVERIFIED. Not registered as a controller/MCP execution profile.
+BUILD ONLY / UNVERIFIED. Submitted execution requires explicit controller policy.
 A reviewed GitHub-hosted job must provision SDK/KVM/bubblewrap and pass boundary
 checks before promotion. There is no host/native or unisolated emulator fallback.
 The parent exposes fixed JSON actions through pipes, never a shell command tool.
@@ -95,7 +95,7 @@ class OfflineAndroid:
         if not isinstance(policy,dict) or set(policy)!={'version','enabled','package','api_level','image','payload_sha256','source_sha','boundary_review'}:
             raise ValueError('explicit reviewed offline Android policy required')
         if policy['version']!=1 or policy['enabled'] is not True:raise ValueError('offline Android profile disabled')
-        self.package=package_name(policy['package'])
+        self.package=None if policy['package']=='auto' else package_name(policy['package'])
         for key in ('payload_sha256','source_sha','boundary_review'):
             if not isinstance(policy[key],str) or not re.fullmatch('[0-9a-f]{64}' if key!='source_sha' else '[0-9a-f]{40}',policy[key]):
                 raise ValueError('reviewed source/boundary/payload identities required')
@@ -105,6 +105,7 @@ class OfflineAndroid:
         self.policy=policy;self.emulator=None;self.log=None;self.prepared=False
         self.stop_event=threading.Event();self.monitor_thread=None
         self.root=Path('/work');self.files=self.root/'evidence';self.files.mkdir(mode=0o700,exist_ok=True)
+        self.evidence_cache={};self.evidence_bytes=0
 
     def adb(self,*args,timeout=60):
         return bounded(['adb','-s','emulator-5554',*args],timeout=timeout)
@@ -171,9 +172,15 @@ class OfflineAndroid:
 
     def artifact(self,kind,raw):
         if len(raw)>32*1024**2:raise ValueError('private Android evidence capacity')
+        digest=hashlib.sha256(raw).hexdigest();key=(kind,digest)
+        if key in self.evidence_cache:return dict(self.evidence_cache[key])
+        if len(self.evidence_cache)>=4096 or self.evidence_bytes+len(raw)>512*1024**2:
+            raise ValueError('private Android cumulative evidence capacity')
         if shutil.disk_usage(self.root).free<len(raw)+64*1024**2:raise ValueError('private Android evidence disk reserve')
         identity=str(uuid.uuid4());path=self.files/identity;path.write_bytes(raw);path.chmod(0o600)
-        return {'file_id':identity,'kind':kind,'length':len(raw),'sha256':hashlib.sha256(raw).hexdigest(),'untrusted':True}
+        metadata={'file_id':identity,'kind':kind,'length':len(raw),'sha256':digest,'untrusted':True}
+        self.evidence_cache[key]=metadata;self.evidence_bytes+=len(raw)
+        return dict(metadata)
 
     def execute(self,method,params):
         if method not in METHODS or not isinstance(params,dict):raise ValueError('unsupported fixed Android method')
@@ -193,6 +200,15 @@ class OfflineAndroid:
             return {'file_id':identity,'offset':offset,'length':length,'sha256':digest.hexdigest(),'base64':base64.b64encode(chunk).decode(),'untrusted':True}
         if method=='android.status':return {'ready':self.prepared,'network_mode':'offline-namespace','containment_verified':False}
         if method=='android.prepare':
+            if self.package is None:
+                # Decode package identity only INSIDE the offline namespace.
+                # The untrusted APK is not parsed by a credential-bearing host.
+                tools=sorted(Path('/opt/android-sdk/build-tools').glob('*/aapt'))
+                if not tools:raise ValueError('reviewed offline APK identity decoder unavailable')
+                raw=bounded([str(tools[-1]),'dump','badging','/input/payload.apk'],timeout=30,maximum=1024*1024)
+                match=re.search(rb"^package: name='([A-Za-z][A-Za-z0-9_.]{1,254})'",raw,re.MULTILINE)
+                if not match:raise ValueError('canonical APK package identity unavailable')
+                self.package=package_name(match.group(1).decode('ascii'))
             self.adb('install','--no-streaming','-r','/input/payload.apk',timeout=120)
             data=self.adb('shell','pm','path',self.package)
             if not data.strip().startswith(b'package:'):raise ValueError('declared APK package was not installed')
@@ -220,8 +236,13 @@ class OfflineAndroid:
             return self.artifact('screenshot',raw)
         if method=='android.logs':
             pid=self.adb('shell','pidof',self.package).decode().strip().split()
-            if len(pid)!=1 or not re.fullmatch('[0-9]{1,7}',pid[0]):raise ValueError('single target-app process required for filtered logs')
-            return self.artifact('log',self.adb('logcat','-d','-t','500','--pid='+pid[0]))
+            if len(pid)==1 and re.fullmatch('[0-9]{1,7}',pid[0]):
+                return self.artifact('log',self.adb('logcat','-d','-t','500','--pid='+pid[0]))
+            # An exited/crashed app must not erase its diagnostic record. This
+            # is the dedicated offline emulator's bounded system log, explicitly
+            # labeled rather than misrepresented as PID-filtered app output.
+            raw=b'No unique live app PID; dedicated offline emulator log follows.\n'
+            return self.artifact('log',raw+self.adb('logcat','-d','-t','500'))
         if method=='android.tap':
             if any(type(params[key]) is not int or not 0<=params[key]<=10000 for key in ('x','y')):raise ValueError('Android input coordinates')
             self.adb('shell','input','tap',str(params['x']),str(params['y']))

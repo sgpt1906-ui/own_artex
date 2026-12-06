@@ -27,11 +27,13 @@ from windows_guest_transport import WindowsGuest, GuestOutcomeAmbiguous, READ_ME
 
 
 class WindowsHostProcess(WindowsGuest):
-    def __init__(self, directory, session_id, *, accept_unisolated_host=False):
+    def __init__(self, directory, session_id, *, accept_unisolated_host=False,stop_event=None):
         if os.name != 'nt' or accept_unisolated_host is not True:
             raise ValueError('explicit disposable Windows-host execution required')
         if ctypes.windll.shell32.IsUserAnAdmin():
             raise ValueError('ordinary Windows analysis account required; no elevation fallback')
+        self.stop_event=stop_event
+        if stop_event is not None and stop_event.is_set():raise ValueError('Windows startup cancelled before agent launch')
         self.sid = opaque(session_id)
         self.root = Path(directory)
         if not self.root.is_absolute() or self.root.exists() or any(path.is_symlink() for path in self.root.parents):
@@ -126,7 +128,7 @@ class WindowsHostProcess(WindowsGuest):
         sent = False
         with self.lock:
             try:
-                if self.closed.is_set() or self.process.poll() is not None:
+                if (self.stop_event is not None and self.stop_event.is_set()) or self.closed.is_set() or self.process.poll() is not None:
                     raise ValueError('host agent stopped')
                 # Pipe writes run in a daemon thread so an unresponsive peer
                 # cannot indefinitely block the supervisor before its deadline.
@@ -150,7 +152,7 @@ class WindowsHostProcess(WindowsGuest):
                     raise ValueError('host pipe write failed')
                 response = None
                 while time.monotonic() < deadline:
-                    if self.closed.is_set() or os.fstat(self.log.fileno()).st_size > 16 * 1024**2:
+                    if (self.stop_event is not None and self.stop_event.is_set()) or self.closed.is_set() or os.fstat(self.log.fileno()).st_size > 16 * 1024**2:
                         raise ValueError('host protocol or stderr capacity')
                     try:
                         response = self.frames.get(timeout=min(1, max(0.01, deadline - time.monotonic())))

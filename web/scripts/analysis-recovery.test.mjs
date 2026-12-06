@@ -9,7 +9,7 @@ import vm from "node:vm";
 const base = new URL("../src/app/(main)/analysis/", import.meta.url);
 const sources = Object.fromEntries(
   await Promise.all(
-    ["browser-recovery-key", "session-reservation", "agent-launch-journal", "plan-reservation"].map(async (name) => [
+    ["browser-recovery-key", "session-reservation", "agent-launch-journal", "plan-reservation", "action-reservation", "recipe-reservation"].map(async (name) => [
       name,
       await readFile(new URL(`${name}.ts`, base), "utf8"),
     ]),
@@ -199,4 +199,33 @@ test("plan reservation cannot silently proceed with blocked storage", () => {
   const tab = browser();
   tab.blockStorage();
   assert.throws(() => tab.load("plan-reservation").reservePlan("static", uuid()));
+});
+
+// Authored in the build-only window; not executed until BUILD COMPLETE.
+test("fixed action identity survives reload and blocks switching uncertain targets", () => {
+  const fixture = browser();
+  const session = webcrypto.randomUUID();
+  const action = fixture.load("action-reservation");
+  const first = action.reserveAction(session, "dynamic.launch");
+  const reloaded = fixture.load("action-reservation");
+  assert.equal(reloaded.reserveAction(session, "dynamic.launch").operationId, first.operationId);
+  assert.throws(() => reloaded.reserveAction(webcrypto.randomUUID(), "dynamic.launch"));
+  assert.throws(() => reloaded.reserveAction(session, "dynamic.stop"));
+  reloaded.acknowledgeAction(webcrypto.randomUUID());
+  assert.equal(reloaded.pendingAction().operationId, first.operationId);
+  reloaded.acknowledgeAction(first.operationId);
+  assert.equal(reloaded.pendingAction(), null);
+  assert.throws(() => reloaded.reserveAction(session, "dynamic.text"));
+});
+
+test("recipe version and target retain batch identity after reload and acknowledgement", () => {
+  const fixture = browser();
+  const target = uuid();
+  const first = fixture.load("recipe-reservation").reserveRecipe(target, "fixed-observation", 1);
+  const reloaded = fixture.load("recipe-reservation");
+  assert.equal(reloaded.reserveRecipe(target, "fixed-observation", 1).batchId, first.batchId);
+  assert.notEqual(reloaded.reserveRecipe(target, "fixed-observation", 2).batchId, first.batchId);
+  assert.notEqual(reloaded.reserveRecipe(uuid(), "fixed-observation", 1).batchId, first.batchId);
+  fixture.setUser("another-owner");
+  assert.notEqual(reloaded.reserveRecipe(target, "fixed-observation", 1).batchId, first.batchId);
 });

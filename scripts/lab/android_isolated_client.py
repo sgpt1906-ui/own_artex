@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
-"""Trusted host pipe client for the dormant offline APK runtime. BUILD ONLY.
+"""Trusted host pipe client for the policy-gated offline APK runtime. BUILD ONLY.
 
 No automatic restart/action retry, no arbitrary shell, no public listener and no
-agent-facing registration. A failed side-effect call is an ambiguous outcome.
+implicit admission. A failed side-effect call is an ambiguous outcome.
 """
 import base64
 import hashlib
@@ -26,7 +26,9 @@ class AndroidOutcomeAmbiguous(Exception):pass
 class AndroidObservationUnavailable(ValueError):pass
 
 class IsolatedAndroid:
-    def __init__(self,sdk,work,code,policy,payload,java_home,startup_diagnostic=None):
+    def __init__(self,sdk,work,code,policy,payload,java_home,startup_diagnostic=None,stop_event=None):
+        self.stop_event=stop_event
+        if stop_event is not None and stop_event.is_set():raise ValueError('Android startup cancelled before engine launch')
         self.log=tempfile.TemporaryFile()
         self.process=subprocess.Popen(bubblewrap(sdk,work,code,policy,payload,java_home),
             stdin=subprocess.PIPE,stdout=subprocess.PIPE,stderr=self.log,start_new_session=True,bufsize=0,
@@ -76,6 +78,7 @@ class IsolatedAndroid:
         with selectors.DefaultSelector() as selector:
             descriptor=self.process.stdin.fileno();selector.register(descriptor,selectors.EVENT_WRITE)
             while offset<len(frame):
+                if self.stop_event is not None and self.stop_event.is_set():raise ValueError('Android transport cancelled; no replay')
                 remaining=deadline-time.monotonic()
                 if remaining<=0:raise ValueError('isolated Android write deadline')
                 if not selector.select(min(remaining,1)):continue
@@ -89,6 +92,7 @@ class IsolatedAndroid:
         with selectors.DefaultSelector() as selector:
             selector.register(self.process.stdout,selectors.EVENT_READ)
             while True:
+                if self.stop_event is not None and self.stop_event.is_set():raise ValueError('Android startup/observation cancelled; no replay')
                 newline=self.buffer.find(b'\n')
                 if newline>=0:
                     frame=bytes(self.buffer[:newline]);del self.buffer[:newline+1]

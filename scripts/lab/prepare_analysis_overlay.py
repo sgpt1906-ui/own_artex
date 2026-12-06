@@ -22,10 +22,21 @@ def write(path,value,uid,raw=False):
         output.flush();os.fsync(output.fileno());os.fchown(output.fileno(),uid,uid)
 
 
-def prepare(runtime,state,workspace,compose,output,enable_plans=False,worker_gateway='none',static_plan_tools=False):
+def prepare(runtime,state,workspace,compose,output,enable_plans=False,worker_gateway='none',static_plan_tools=False,dynamic_mode='none'):
     if os.geteuid()!=0:raise ValueError('trusted root bootstrap required')
-    if worker_gateway not in ('none','static','fixture','both'):raise ValueError('fixed worker gateway mode required')
+    if worker_gateway not in ('none','static','fixture','both','dynamic','all'):raise ValueError('fixed worker gateway mode required')
     if static_plan_tools and not enable_plans:raise ValueError('static plan tools require explicit plan engine')
+    if dynamic_mode not in ('none','android','windows','both'):raise ValueError('explicit dynamic mode required')
+    dynamic_profiles=[]
+    if dynamic_mode!='none':
+        if not enable_plans or worker_gateway not in ('dynamic','all'):raise ValueError('dynamic plans and dedicated worker gateway required')
+        sha=os.environ.get('GITHUB_SHA','')
+        if not re.fullmatch('[0-9a-f]{40}',sha) or os.environ.get('ARTEX_DYNAMIC_REVIEWED_SHA')!=sha or os.environ.get('ARTEX_WORKER_INGRESS_REVIEWED_SHA')!=sha or os.environ.get('ARTEX_WORKER_ACL_REVIEWED')!='true':
+            raise ValueError('exact dynamic source/ingress and independent ACL review required')
+        if dynamic_mode in ('android','both'):dynamic_profiles.append('android-offline')
+        if dynamic_mode in ('windows','both'):
+            if os.environ.get('ARTEX_WINDOWS_HOST_RISK_ACCEPTED')!='true':raise ValueError('explicit unisolated Windows host risk acceptance required')
+            dynamic_profiles.append('windows-host')
     runtime,state,workspace,output=map(Path,(runtime,state,workspace,output))
     for path in (runtime,state,workspace,output):
         if not path.is_absolute() or any(parent.is_symlink() for parent in (path,*path.parents)):
@@ -70,6 +81,10 @@ def prepare(runtime,state,workspace,compose,output,enable_plans=False,worker_gat
     if not isinstance(networks,dict):raise ValueError('resolved Compose networks required')
     networks['analysis-client']=None
     command=['--config','/run/analysis/controller.json','--state-dir','/state','--workspace','/workspace','--bind','0.0.0.0','--port','8793']
+    if dynamic_profiles:
+        write(runtime/'dynamic-policy.json',{'version':1,'source_sha':sha,'reviewed_source_sha':sha,
+            'profiles':dynamic_profiles,'windows_host_risk_accepted':'windows-host' in dynamic_profiles},10002)
+        command+=['--dynamic-policy-file','/run/analysis/dynamic-policy.json']
     if enable_plans:command.append('--enable-plan-engine')
     if static_plan_tools:command.append('--enable-static-plan-tools')
     value['services']['lab-analysis']={'image':'artex-lab-analysis:session','user':'10002:10002',
@@ -80,6 +95,8 @@ def prepare(runtime,state,workspace,compose,output,enable_plans=False,worker_gat
         'volumes':[{'type':'bind','source':str(runtime/'controller.json'),'target':'/run/analysis/controller.json','read_only':True},
                    {'type':'bind','source':str(state),'target':'/state'},
                    {'type':'bind','source':str(workspace),'target':'/workspace','read_only':True}]}
+    if dynamic_profiles:
+        value['services']['lab-analysis']['volumes'].append({'type':'bind','source':str(runtime/'dynamic-policy.json'),'target':'/run/analysis/dynamic-policy.json','read_only':True})
     value.setdefault('networks',{})['analysis-client']={'internal':True}
     if worker_gateway!='none':
         # No host ports and no public HTTP route. Private TCP Serve activation
@@ -112,10 +129,11 @@ def main():
     parser=argparse.ArgumentParser()
     for name in ('runtime-dir','state-dir','workspace','base-compose','output'):parser.add_argument('--'+name,required=True)
     parser.add_argument('--enable-plan-engine',action='store_true')
-    parser.add_argument('--worker-gateway',choices=('none','static','fixture','both'),default='none')
+    parser.add_argument('--worker-gateway',choices=('none','static','fixture','both','dynamic','all'),default='none')
     parser.add_argument('--enable-static-plan-tools',action='store_true')
+    parser.add_argument('--dynamic-mode',choices=('none','android','windows','both'),default='none')
     args=parser.parse_args();os.umask(0o077)
-    prepare(args.runtime_dir,args.state_dir,args.workspace,args.base_compose,args.output,args.enable_plan_engine,args.worker_gateway,args.enable_static_plan_tools)
+    prepare(args.runtime_dir,args.state_dir,args.workspace,args.base_compose,args.output,args.enable_plan_engine,args.worker_gateway,args.enable_static_plan_tools,args.dynamic_mode)
     print('Opt-in private analysis overlay written; no service started and no credentials printed')
 
 if __name__=='__main__':

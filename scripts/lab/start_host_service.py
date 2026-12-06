@@ -26,7 +26,7 @@ def private_fd(path):
 
 def start(runtime,state,service):
     runtime,state=Path(runtime),Path(state)
-    if os.geteuid()!=0 or service not in ('static-daemon','fixture-allocator','static-allocator'):raise ValueError('fixed trusted root launcher required')
+    if os.geteuid()!=0 or service not in ('static-daemon','fixture-allocator','static-allocator','dynamic-allocator'):raise ValueError('fixed trusted root launcher required')
     for path in (runtime,state):
         if not path.is_absolute() or any(p.is_symlink() for p in (path,*path.parents)):raise ValueError('fixed non-symlink paths required')
     info=runtime.stat()
@@ -63,7 +63,7 @@ def start(runtime,state,service):
 def main():
     parser=argparse.ArgumentParser()
     for name in ('runtime-dir','state-dir'):parser.add_argument('--'+name,required=True)
-    parser.add_argument('--service',choices=('static-daemon','fixture-allocator','static-allocator'),required=True)
+    parser.add_argument('--service',choices=('static-daemon','fixture-allocator','static-allocator','dynamic-allocator'),required=True)
     args=parser.parse_args();os.umask(0o077);start(args.runtime_dir,args.state_dir,args.service)
     print('Trusted daemon launch requested with isolated environment; readiness is not established')
 

@@ -41,7 +41,7 @@ on:
         default: false
         type: boolean
       enable_analysis_experimental:
-        description: "BUILD-ONLY experimental private static/harmless-fixture overlay; additionally requires exact reviewed-SHA repository gate"
+        description: "Experimental private static/fixture overlay; submitted workers require additional explicit dynamic source/ACL gates"
         type: boolean
         required: false
         default: false
@@ -51,6 +51,12 @@ on:
         required: false
         default: none
         options: [none, fixture, static, both]
+      analysis_dynamic_mode:
+        description: "Submitted-file workers: explicit reviewed source/ACL gates required; Windows runs directly on an unisolated host with a filtered token"
+        type: choice
+        required: false
+        default: none
+        options: [none, android, windows, both]
       analysis_static_plan_tools:
         description: "UNVERIFIED deterministic supplemental parser selection for new static plans; requires a separately configured toolbox worker"
         type: boolean
@@ -332,6 +338,11 @@ jobs:
           ANALYSIS_ALLOW_EMPTY: ${{ inputs.analysis_allow_empty }}
           ANALYSIS_WORKER_MODE: ${{ inputs.analysis_worker_mode }}
           ANALYSIS_STATIC_PLAN_TOOLS: ${{ inputs.analysis_static_plan_tools }}
+          ANALYSIS_DYNAMIC_MODE: ${{ inputs.analysis_dynamic_mode }}
+          ARTEX_DYNAMIC_REVIEWED_SHA: ${{ vars.ARTEX_DYNAMIC_REVIEWED_SHA }}
+          ARTEX_WORKER_INGRESS_REVIEWED_SHA: ${{ vars.ARTEX_WORKER_INGRESS_REVIEWED_SHA }}
+          ARTEX_WORKER_ACL_REVIEWED: ${{ vars.ARTEX_WORKER_ACL_REVIEWED }}
+          ARTEX_WINDOWS_HOST_RISK_ACCEPTED: ${{ vars.ARTEX_WINDOWS_HOST_RISK_ACCEPTED }}
         run: |
           set -euo pipefail
           if [ "$REVIEWED_ANALYSIS_SHA" != "$GITHUB_SHA" ]; then
@@ -355,8 +366,20 @@ jobs:
             static|fixture|both) analysis_overlay_flags+=(--worker-gateway "$ANALYSIS_WORKER_MODE") ;;
             *) echo "Unsupported private worker configuration"; exit 1 ;;
           esac
+          case "$ANALYSIS_DYNAMIC_MODE" in
+            none|'') ;;
+            android|windows|both)
+              analysis_overlay_flags+=(--dynamic-mode "$ANALYSIS_DYNAMIC_MODE")
+              if [ "$ANALYSIS_WORKER_MODE" = none ] || [ -z "$ANALYSIS_WORKER_MODE" ]; then
+                analysis_overlay_flags+=(--worker-gateway dynamic)
+              else
+                analysis_overlay_flags+=(--worker-gateway all)
+              fi
+              ;;
+            *) echo "Unsupported dynamic worker mode"; exit 1 ;;
+          esac
           if [ "$ANALYSIS_STATIC_PLAN_TOOLS" = "true" ]; then analysis_overlay_flags+=(--enable-static-plan-tools); fi
-          sudo --preserve-env=ARTEX_DRIVE_RCLONE_CONFIG,ARTEX_SNAPSHOT_AGE_RECIPIENT,ARTEX_IMAGE,ARTEX_RUNNER_IMAGE,ARTEX_WORKER_IMAGE,ARTEX_EGRESS_PROXY_IMAGE,ARTEX_LAB_CONTROL_IMAGE             python3 scripts/lab/prepare_analysis_overlay.py             --runtime-dir /tmp/artex-analysis-runtime --state-dir "$analysis_state"             --workspace /tmp/artex-analysis-inbox --base-compose "$ARTEX_COMPOSE_FILE"             --output /tmp/artex-compose-analysis.json --enable-plan-engine "${analysis_overlay_flags[@]}"
+          sudo --preserve-env=ARTEX_DRIVE_RCLONE_CONFIG,ARTEX_SNAPSHOT_AGE_RECIPIENT,ARTEX_IMAGE,ARTEX_RUNNER_IMAGE,ARTEX_WORKER_IMAGE,ARTEX_EGRESS_PROXY_IMAGE,ARTEX_LAB_CONTROL_IMAGE,GITHUB_SHA,ARTEX_DYNAMIC_REVIEWED_SHA,ARTEX_WORKER_INGRESS_REVIEWED_SHA,ARTEX_WORKER_ACL_REVIEWED,ARTEX_WINDOWS_HOST_RISK_ACCEPTED             python3 scripts/lab/prepare_analysis_overlay.py             --runtime-dir /tmp/artex-analysis-runtime --state-dir "$analysis_state"             --workspace /tmp/artex-analysis-inbox --base-compose "$ARTEX_COMPOSE_FILE"             --output /tmp/artex-compose-analysis.json --enable-plan-engine "${analysis_overlay_flags[@]}"
           docker build -f Dockerfile.lab-analysis -t artex-lab-analysis:session .
           docker build -f Dockerfile.lab-static -t artex-lab-static:test .
           echo "ARTEX_COMPOSE_FILE=/tmp/artex-compose-analysis.json" >> "$GITHUB_ENV"
@@ -433,9 +456,14 @@ jobs:
           } >> "$GITHUB_STEP_SUMMARY"
 
       - name: Configure independently reviewed private worker allocation
-        if: inputs.enable_analysis_experimental && inputs.analysis_worker_mode != 'none' && inputs.analysis_worker_mode != ''
+        if: inputs.enable_analysis_experimental && ((inputs.analysis_worker_mode != 'none' && inputs.analysis_worker_mode != '') || (inputs.analysis_dynamic_mode != 'none' && inputs.analysis_dynamic_mode != ''))
         env:
           ANALYSIS_WORKER_MODE: ${{ inputs.analysis_worker_mode }}
+          ANALYSIS_DYNAMIC_MODE: ${{ inputs.analysis_dynamic_mode }}
+          ARTEX_DYNAMIC_REVIEWED_SHA: ${{ vars.ARTEX_DYNAMIC_REVIEWED_SHA }}
+          ARTEX_WINDOWS_HOST_RISK_ACCEPTED: ${{ vars.ARTEX_WINDOWS_HOST_RISK_ACCEPTED }}
+          ARTEX_ANDROID_WORKER_DERIVATION_KEY: ${{ secrets.ARTEX_ANDROID_WORKER_DERIVATION_KEY }}
+          ARTEX_WINDOWS_WORKER_DERIVATION_KEY: ${{ secrets.ARTEX_WINDOWS_WORKER_DERIVATION_KEY }}
           ARTEX_WORKER_INGRESS_REVIEWED_SHA: ${{ vars.ARTEX_WORKER_INGRESS_REVIEWED_SHA }}
           ARTEX_WORKER_ACL_REVIEWED: ${{ vars.ARTEX_WORKER_ACL_REVIEWED }}
           ARTEX_ALLOCATED_CONTROLLER_ORIGIN: ${{ vars.ARTEX_ALLOCATED_CONTROLLER_ORIGIN }}
@@ -445,9 +473,12 @@ jobs:
           ARTEX_STATIC_WORKER_DERIVATION_KEY: ${{ secrets.ARTEX_STATIC_WORKER_DERIVATION_KEY }}
         run: |
           set -euo pipefail
-          sudo --preserve-env=ARTEX_LAB_PAT,ARTEX_WORKER_DERIVATION_KEY,ARTEX_STATIC_WORKER_DERIVATION_KEY,ARTEX_WORKER_INGRESS_REVIEWED_SHA,ARTEX_WORKER_ACL_REVIEWED,ARTEX_ALLOCATED_CONTROLLER_ORIGIN,ARTEX_STATIC_TOOLBOX_IMAGE,GITHUB_SHA,GITHUB_REPOSITORY,GITHUB_REF_NAME \
-            python3 scripts/lab/prepare_analysis_allocators.py --runtime-dir /tmp/artex-analysis-runtime --mode "$ANALYSIS_WORKER_MODE"
+          sudo --preserve-env=ARTEX_LAB_PAT,ARTEX_WORKER_DERIVATION_KEY,ARTEX_STATIC_WORKER_DERIVATION_KEY,ARTEX_WORKER_INGRESS_REVIEWED_SHA,ARTEX_WORKER_ACL_REVIEWED,ARTEX_ALLOCATED_CONTROLLER_ORIGIN,ARTEX_STATIC_TOOLBOX_IMAGE,GITHUB_SHA,GITHUB_REPOSITORY,GITHUB_REF_NAME,ARTEX_DYNAMIC_REVIEWED_SHA,ARTEX_WINDOWS_HOST_RISK_ACCEPTED,ARTEX_ANDROID_WORKER_DERIVATION_KEY,ARTEX_WINDOWS_WORKER_DERIVATION_KEY \
+            python3 scripts/lab/prepare_analysis_allocators.py --runtime-dir /tmp/artex-analysis-runtime --mode "${ANALYSIS_WORKER_MODE:-none}" --dynamic-mode "${ANALYSIS_DYNAMIC_MODE:-none}"
           bash scripts/lab/configure_worker_ingress.sh enable
+          if [ "${ANALYSIS_DYNAMIC_MODE:-none}" != none ]; then
+            sudo python3 scripts/lab/start_host_service.py --runtime-dir /tmp/artex-analysis-runtime --state-dir /tmp/artex-analysis-state --service dynamic-allocator
+          fi
           case "$ANALYSIS_WORKER_MODE" in
             fixture|both) sudo python3 scripts/lab/start_host_service.py --runtime-dir /tmp/artex-analysis-runtime --state-dir /tmp/artex-analysis-state --service fixture-allocator ;;
           esac
@@ -523,7 +554,7 @@ jobs:
             if [ -f /tmp/artex-analysis-restore-ok ]; then
               docker compose -f "$ARTEX_COMPOSE_FILE" stop -t 20 lab-analysis || true
               analysis_stop_rc=0
-              for analysis_service in fixture-allocator static-allocator static-daemon; do
+              for analysis_service in dynamic-allocator fixture-allocator static-allocator static-daemon; do
                 sudo python3 scripts/lab/stop_host_service.py --runtime-dir /tmp/artex-analysis-runtime --service "$analysis_service" --seconds 45
                 stopped_rc=$?
                 if [ "$stopped_rc" -ne 0 ]; then analysis_stop_rc="$stopped_rc"; fi

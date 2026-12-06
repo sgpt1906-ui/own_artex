@@ -4,7 +4,7 @@
 A missing/old run never authorizes redispatch. This is an efficiency helper,
 not a user-controlled workflow selector, cached readiness claim or admission cap.
 """
-WORKFLOWS=frozenset(('lab-allocated-android.yml','lab-allocated-static.yml'))
+WORKFLOWS=frozenset(('lab-allocated-android.yml','lab-allocated-static.yml','lab-dynamic-android.yml','lab-dynamic-windows.yml'))
 
 
 def recent(github,workflow):

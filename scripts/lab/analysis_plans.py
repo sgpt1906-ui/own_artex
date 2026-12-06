@@ -17,6 +17,8 @@ import static_assessment
 
 FIXTURE_STEPS=('fixture.prepare','fixture.launch','fixture.observe','fixture.advance',
                'fixture.observe','fixture.screen','fixture.logs','fixture.stop')
+DYNAMIC_STEPS=('dynamic.prepare','dynamic.launch','dynamic.observe','dynamic.screen','dynamic.logs','dynamic.stop')
+WINDOWS_DYNAMIC_STEPS=(*DYNAMIC_STEPS[:-1],'dynamic.files','dynamic.stop')
 TERMINAL=frozenset(('finished','failed','cancelled','lost','blocked'))
 
 
@@ -27,23 +29,27 @@ def derived(identity,label):
 
 class Plans:
     def __init__(self,controller):
-        self.controller=controller;self.store=controller.evidence
+        self.controller=controller;self.store=controller.evidence;self._tick_after=0
         plan_static_tools.initialize(self.store)
         with self.store.lock,self.store.db:
             self.store.db.execute('''CREATE TABLE IF NOT EXISTS analysis_plans(
  id TEXT PRIMARY KEY,digest TEXT NOT NULL,profile TEXT NOT NULL,sample TEXT,
  state TEXT NOT NULL,session TEXT NOT NULL,batch TEXT,revision INTEGER NOT NULL,
  created INTEGER NOT NULL,updated INTEGER NOT NULL,reason TEXT)''')
+            self.store.db.execute('''CREATE TABLE IF NOT EXISTS plan_dynamic_baseline(
+ plan TEXT PRIMARY KEY,static_plan TEXT NOT NULL UNIQUE,created INTEGER NOT NULL)''')
             self.store.db.execute('''CREATE TABLE IF NOT EXISTS plan_static_assessment(
  plan TEXT PRIMARY KEY,policy TEXT NOT NULL,created INTEGER NOT NULL)''')
 
     def create(self,plan_id,profile,sample_id):
         opaque(plan_id)
-        if profile not in ('static','android-fixture'):raise ValueError('plan capability unavailable')
-        if profile=='static':self.controller.samples.item(opaque(sample_id))
+        dynamic=profile in ('android-offline','windows-host')
+        if profile not in ('static','android-fixture') and not (dynamic and self.controller.dynamic.available(profile)):
+            raise ValueError('plan capability unavailable')
+        if profile=='static' or dynamic:self.controller.samples.item(opaque(sample_id))
         elif sample_id is not None:raise ValueError('fixture plan cannot accept submitted samples')
         digest=hashlib.sha256(encoded({'profile':profile,'sample_id':sample_id})).hexdigest()
-        sid=derived(plan_id,'session');batch=derived(plan_id,'fixture-macro') if profile=='android-fixture' else None
+        sid=derived(plan_id,'session');batch=derived(plan_id,'fixture-macro' if profile=='android-fixture' else 'dynamic-macro') if profile!='static' else None
         with self.store.lock,self.store.db:
             previous=self.store.db.execute('SELECT digest FROM analysis_plans WHERE id=?',(plan_id,)).fetchone()
             if previous:
@@ -58,6 +64,8 @@ class Plans:
             self.store._event(sid,'session.created',{'profile':profile,'state':'requested'})
             self.store.db.execute('INSERT INTO analysis_plans VALUES (?,?,?,?,?,?,?,0,?,?,NULL)',
                 (plan_id,digest,profile,sample_id,'queued',sid,batch,now,now))
+            if dynamic:
+                self.store.db.execute('INSERT INTO plan_dynamic_baseline VALUES (?,?,?)',(plan_id,derived(plan_id,'static-baseline'),now))
             if profile=='static':
                 self.store.db.execute('INSERT INTO plan_static_assessment VALUES (?,?,?)',
                     (plan_id,static_assessment.POLICY,now))
@@ -73,6 +81,8 @@ class Plans:
         if not row:raise ValueError('plan unavailable')
         value=dict(zip(('plan_id','profile','sample_id','state','session_id','batch_id','revision','created_at','updated_at','reason'),row))
         with self.store.lock:
+            baseline=self.store.db.execute('SELECT static_plan FROM plan_dynamic_baseline WHERE plan=?',(plan_id,)).fetchone()
+            value['static_baseline_plan_id']=baseline[0] if baseline else None
             phase=self.store.db.execute('SELECT policy,selection,source_blob FROM plan_static_tools WHERE plan=?',(plan_id,)).fetchone()
             value['supplemental_static_phase']={'policy':phase[0],'selected_tools':json.loads(phase[1]) if phase[1] else None,'source_blob':phase[2]} if phase else None
             assessment_policy=self.store.db.execute('SELECT policy FROM plan_static_assessment WHERE plan=?',(plan_id,)).fetchone()
@@ -115,6 +125,9 @@ class Plans:
             if policy:
                 if policy[0]!=static_assessment.POLICY:raise ValueError('assessment policy unavailable')
                 static_assessment.assessment(self.controller,plan)
+        if plan['profile'] in ('android-offline','windows-host'):
+            import dynamic_assessment
+            dynamic_assessment.assemble(self.controller,plan)
         self.controller.findings.report(plan['session_id'],derived(plan['plan_id'],'final-report'))
         return self._state(plan,'finished',reason)
 
@@ -139,6 +152,11 @@ class Plans:
             plan=self.get(plan_id)
             if plan['revision']!=revision:raise ValueError('plan revision conflict')
             if plan['state'] in ('finished','failed','cancelled','lost'):return plan
+            baseline_id=plan.get('static_baseline_plan_id')
+            if baseline_id:
+                baseline=self.store.db.execute('SELECT revision,state FROM analysis_plans WHERE id=?',(baseline_id,)).fetchone()
+                if baseline and baseline[1] not in ('finished','failed','cancelled','lost'):
+                    self.cancel(baseline_id,baseline[0])
             session=self.store.session(plan['session_id'])
             if plan_static_tools.cancel(self.controller,plan):
                 if session['state'] not in ('finished','failed','cancelled','lost'):
@@ -177,14 +195,28 @@ class Plans:
             if plan['profile']=='static':
                 if plan['state']=='queued':return self._state(plan,'waiting_static','trusted_static_consumer_required')
                 return plan
-            if plan['state']=='queued':
-                self.controller.batch(plan['session_id'],plan['batch_id'],list(FIXTURE_STEPS))
-                return self._state(plan,'waiting_fixture','private_worker_allocation_required')
+            if plan['profile'] in ('android-offline','windows-host'):
+                baseline_id=plan.get('static_baseline_plan_id')
+                if not baseline_id:raise ValueError('submitted dynamic plan static prerequisite unavailable')
+                # Separate idempotent reservation: a crash between reservations
+                # never substitutes a fresh static target or dynamic operation.
+                baseline=self.create(baseline_id,'static',plan['sample_id'])
+                if baseline['state'] in ('failed','cancelled','lost','blocked'):
+                    self.store.transition(session['session_id'],'failed',session['revision'])
+                    return self._halt(plan,'failed','static_baseline_unavailable; dynamic_not_queued')
+                if baseline['state']!='finished':
+                    if plan['state']!='waiting_static_baseline':return self._state(plan,'waiting_static_baseline','linked_static_prerequisite_required')
+                    return plan
+            if plan['state'] in ('queued','waiting_static_baseline'):
+                steps=FIXTURE_STEPS if plan['profile']=='android-fixture' else WINDOWS_DYNAMIC_STEPS if plan['profile']=='windows-host' else DYNAMIC_STEPS
+                self.controller.batch(plan['session_id'],plan['batch_id'],list(steps))
+                return self._state(plan,'waiting_fixture' if plan['profile']=='android-fixture' else 'waiting_dynamic','private_worker_allocation_required')
             return plan
 
     def tick(self):
         with self.store.lock:
-            rows=self.store.db.execute("SELECT id FROM analysis_plans WHERE state NOT IN ('finished','failed','cancelled','lost','blocked') ORDER BY updated LIMIT 100").fetchall()
-        for (plan_id,) in rows:
+            rows=self.store.db.execute("SELECT rowid,id FROM analysis_plans WHERE rowid>? AND state NOT IN ('finished','failed','cancelled','lost','blocked') ORDER BY rowid LIMIT 100",(self._tick_after,)).fetchall()
+            self._tick_after=rows[-1][0] if rows else 0
+        for _,plan_id in rows:
             try:self.advance(plan_id)
             except Exception:print('Private plan advancement deferred; no inferred success',flush=True)

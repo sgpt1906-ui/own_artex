@@ -16,6 +16,7 @@ from transport import BoundedServer
 
 
 TOOL_ACTIONS=frozenset(('describe','read','heartbeat','complete','fail'))
+DYNAMIC_ACTIONS=frozenset(('describe','read','heartbeat','claim','complete'))
 FIXTURE_ACTIONS=frozenset(('claim','complete','event','blob'))
 BLOB_KINDS=frozenset(('screenshot','log','ui-tree','report','file','manifest'))
 
@@ -25,9 +26,12 @@ def route(method,path,mode):
     parts=path.split('/')
     if len(parts)<5 or parts[0]!='' or parts[1]!='v1':raise ValueError('worker route unavailable')
     opaque(parts[3])
-    if parts[2]=='tool-worker' and mode in ('static','both') and len(parts)==5 and parts[4] in TOOL_ACTIONS and method=='POST':
+    if parts[2]=='tool-worker' and mode in ('static','both','all') and len(parts)==5 and parts[4] in TOOL_ACTIONS and method=='POST':
         return 2*1024**2+4096 if parts[4]=='complete' else 65536
-    if parts[2]=='worker' and mode in ('fixture','both'):
+    if parts[2]=='dynamic-worker' and mode in ('dynamic','all'):
+        if len(parts)==5 and parts[4] in DYNAMIC_ACTIONS and method=='POST':return 65536
+        if len(parts)==6 and parts[4]=='blob' and parts[5] in BLOB_KINDS and method=='PUT':return 32*1024**2
+    if parts[2]=='worker' and mode in ('fixture','both','all'):
         if len(parts)==5 and parts[4] in FIXTURE_ACTIONS and method=='POST':return 65536
         if len(parts)==6 and parts[4]=='blob' and parts[5] in BLOB_KINDS and method=='PUT':return 32*1024**2
     raise ValueError('worker route unavailable')
@@ -88,7 +92,7 @@ def handler(mode):
 
 
 def main():
-    parser=argparse.ArgumentParser();parser.add_argument('--mode',choices=('static','fixture','both'),required=True)
+    parser=argparse.ArgumentParser();parser.add_argument('--mode',choices=('static','fixture','both','dynamic','all'),required=True)
     args=parser.parse_args()
     server=BoundedServer(('0.0.0.0',8793),handler(args.mode))
     try:server.serve_forever()

@@ -39,6 +39,34 @@ def validate_core(db,max_objects):
             parent=db.execute('SELECT profile FROM analysis_plans WHERE id=?',(plan_id,)).fetchone()
             if parent!=('static',) or policy!=POLICY or type(created) is not int or created<0:
                 raise ValueError('restored assessment policy unavailable')
+    if 'plan_dynamic_baseline' in tables:
+        if 'analysis_plans' not in tables or db.execute('SELECT count(*) FROM plan_dynamic_baseline').fetchone()[0]>max_objects:
+            raise ValueError('restored static prerequisite capacity')
+        from analysis_plans import derived
+        for plan_id,baseline_id,created in db.execute('SELECT plan,static_plan,created FROM plan_dynamic_baseline'):
+            opaque(plan_id);opaque(baseline_id)
+            parent=db.execute('SELECT profile,sample FROM analysis_plans WHERE id=?',(plan_id,)).fetchone()
+            baseline=db.execute('SELECT profile,sample FROM analysis_plans WHERE id=?',(baseline_id,)).fetchone()
+            if (not parent or parent[0] not in ('android-offline','windows-host')
+                    or baseline_id!=derived(plan_id,'static-baseline') or type(created) is not int or created<0
+                    or (baseline and baseline!=('static',parent[1]))):
+                raise ValueError('restored static prerequisite identity mismatch')
+    for table in ('dynamic_allocations','dynamic_worker_keys'):
+        if table not in tables:continue
+        if db.execute('SELECT count(*) FROM '+table).fetchone()[0]>max_objects:
+            raise ValueError('restored dynamic allocation capacity')
+        if db.execute('SELECT 1 FROM '+table+' WHERE session IS NULL OR session NOT IN (SELECT id FROM sessions) LIMIT 1').fetchone():
+            raise ValueError('orphaned restored dynamic allocation')
+    if 'dynamic_allocations' in tables:
+        for sid,profile,state,run_id,created,updated,cancel_state in db.execute('SELECT session,profile,state,run_id,created,updated,cancel_state FROM dynamic_allocations'):
+            opaque(sid)
+            parent=db.execute('SELECT profile FROM sessions WHERE id=?',(sid,)).fetchone()
+            if (profile not in ('android-offline','windows-host') or parent!=(profile,)
+                    or state not in ('dispatching','dispatched','uncertain','running','completed','rejected','restored_blocked')
+                    or cancel_state not in ('none','requesting','accepted','rejected','uncertain')
+                    or (run_id is not None and (type(run_id) is not int or run_id<1))
+                    or any(type(value) is not int or value<0 for value in (created,updated))):
+                raise ValueError('invalid restored dynamic allocation')
     if 'session_requests' in tables:
         if db.execute('SELECT count(*) FROM session_requests').fetchone()[0]>max_objects:
             raise ValueError('restored reservation object capacity')
@@ -58,7 +86,7 @@ def validate_core(db,max_objects):
     for sid,task,sample,profile,state,created,updated,revision in db.execute('SELECT * FROM sessions'):
         opaque(sid);opaque(task)
         if sample is not None:opaque(sample)
-        if profile not in ('static','android-fixture','windows-fixture','android-offline') or state not in STATES:
+        if profile not in ('static','android-fixture','windows-fixture','android-offline','windows-host') or state not in STATES:
             raise ValueError('invalid restored session state')
         if any(type(value) is not int or value<0 for value in (created,updated,revision)):
             raise ValueError('invalid restored session counters')
@@ -182,6 +210,11 @@ def restore(archive_path,destination,max_bytes=10*1024**3,max_objects=200000,exp
                     db.execute("UPDATE sessions SET state='lost',revision=revision+1 WHERE state='requested' AND id IN (SELECT session FROM allocations WHERE state='restored_blocked')")
                 db.execute("UPDATE sessions SET state='lost',revision=revision+1 WHERE state IN ('starting','ready','active','draining')")
                 db.execute("UPDATE operations SET state='cancelled' WHERE state='queued' AND session IN (SELECT id FROM sessions WHERE state='lost')")
+                if 'dynamic_worker_keys' in tables:db.execute('DELETE FROM dynamic_worker_keys')
+                if 'dynamic_allocations' in tables:
+                    db.execute("UPDATE dynamic_allocations SET state='restored_blocked' WHERE state NOT IN ('completed','rejected')")
+                    db.execute("UPDATE sessions SET state='lost',revision=revision+1 WHERE id IN (SELECT session FROM dynamic_allocations WHERE state='restored_blocked') AND state NOT IN ('finished','failed','cancelled','lost')")
+                    db.execute("UPDATE operations SET state='cancelled' WHERE state='queued' AND session IN (SELECT id FROM sessions WHERE state='lost')")
                 if 'tool_worker_keys' in tables:
                     db.execute('DELETE FROM tool_worker_keys')
                 if 'tool_allocations' in tables:

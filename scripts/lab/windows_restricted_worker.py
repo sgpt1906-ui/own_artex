@@ -1,0 +1,81 @@
+#!/usr/bin/env python3
+"""Trusted Windows bootstrap: fixed worker under a filtered medium token.
+
+Direct native runner execution, NOT a VM/sandbox or credential-free host. No
+password/account creation or security-policy bypass. Only a fixed worker script
+and private config path are accepted. A kill-on-close job tracks descendants;
+that is process-lifetime control, not malware containment or cleanup attestation.
+Requires the operator-installed pinned pywin32 package on the hosted runner.
+"""
+import argparse
+import os
+from pathlib import Path
+import subprocess
+import sys
+
+
+def launch(config):
+    if os.name!='nt':raise ValueError('Windows hosted bootstrap required')
+    import win32api
+    import win32con
+    import win32event
+    import win32job
+    import win32process
+    import win32security
+    config=Path(config)
+    if not config.is_absolute() or not config.is_file() or any(p.is_symlink() for p in (config,*config.parents)):
+        raise ValueError('fixed private worker config required')
+    script=Path(__file__).with_name('remote_dynamic_worker.py').resolve()
+    if not script.is_file():raise ValueError('fixed reviewed dynamic worker missing')
+    original=win32security.OpenProcessToken(win32api.GetCurrentProcess(),win32con.TOKEN_ALL_ACCESS)
+    restricted=None;job=None;process=None;thread=None
+    try:
+        # DISABLE_MAX_PRIVILEGE | LUA_TOKEN. The child also independently refuses
+        # administrative execution before accepting any submitted-file ingress.
+        restricted=win32security.CreateRestrictedToken(original,0x1|0x4,[],[],[])
+        integrity=win32security.ConvertStringSidToSid('S-1-16-8192')
+        win32security.SetTokenInformation(restricted,win32security.TokenIntegrityLevel,(integrity,0x20))
+        observed,_=win32security.GetTokenInformation(restricted,win32security.TokenIntegrityLevel)
+        if (win32security.ConvertSidToStringSid(observed)!='S-1-16-8192'
+                or win32security.GetTokenInformation(restricted,win32security.TokenElevation)):
+            raise ValueError('filtered token integrity/elevation requirements not met')
+        names=('SystemRoot','WINDIR','TEMP','TMP','USERPROFILE','LOCALAPPDATA','APPDATA','PATH','OS','COMSPEC','PROCESSOR_ARCHITECTURE')
+        environment={name:os.environ[name] for name in names if name in os.environ}
+        command=subprocess.list2cmdline([sys.executable,str(script),'--config',str(config),'--seconds','18000'])
+        startup=win32process.STARTUPINFO();startup.lpDesktop='winsta0\\default'
+        job=win32job.CreateJobObject(None,None)
+        limits=win32job.QueryInformationJobObject(job,win32job.JobObjectExtendedLimitInformation)
+        limits['BasicLimitInformation']['LimitFlags'] |= win32job.JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE
+        win32job.SetInformationJobObject(job,win32job.JobObjectExtendedLimitInformation,limits)
+        # Suspend until the job lifetime boundary is installed: no payload or
+        # child process may start in a pre-assignment window.
+        process,thread,_,_=win32process.CreateProcessAsUser(restricted,None,command,None,None,False,
+            win32con.CREATE_SUSPENDED|win32con.CREATE_UNICODE_ENVIRONMENT,environment,str(script.parent),startup)
+        win32job.AssignProcessToJobObject(job,process)
+        win32process.ResumeThread(thread)
+        result=win32event.WaitForSingleObject(process,18500*1000)
+        if result!=win32con.WAIT_OBJECT_0:
+            win32job.TerminateJobObject(job,1)
+            raise ValueError('fixed worker deadline exceeded')
+        return win32process.GetExitCodeProcess(process)
+    finally:
+        if process is not None:
+            try:
+                if win32process.GetExitCodeProcess(process)==259:
+                    win32process.TerminateProcess(process,1)
+            except Exception:
+                pass
+        # Close job first: remaining descendants cannot outlive this bootstrap
+        # merely because the worker process exited before them.
+        for handle in (job,thread,process,restricted,original):
+            if handle is not None:handle.Close()
+
+
+def main():
+    parser=argparse.ArgumentParser();parser.add_argument('--config',required=True)
+    args=parser.parse_args();return launch(args.config)
+
+
+if __name__=='__main__':
+    try:raise SystemExit(main())
+    except Exception:raise SystemExit('Restricted Windows worker bootstrap rejected; no admin, VM or shell fallback') from None

@@ -1,0 +1,96 @@
+name: Allocated private submitted APK worker
+run-name: Allocated private dynamic android-offline ${{ inputs.session_id }}
+on:
+  workflow_dispatch:
+    inputs:
+      session_id:
+        type: string
+        required: true
+        description: Controller-reserved UUID4 only; no sample names or credentials
+      expected_sha:
+        type: string
+        required: true
+        description: Exact reviewed immutable source SHA
+      confirm_submitted_execution:
+        type: boolean
+        required: true
+        default: false
+        description: Explicitly authorized submitted APK in offline emulator namespace
+permissions:
+  contents: read
+jobs:
+  worker:
+    if: vars.ARTEX_DYNAMIC_ANDROID_ENABLED == 'true' && github.actor == github.repository_owner && inputs.confirm_submitted_execution == true && github.sha == inputs.expected_sha && vars.ARTEX_DYNAMIC_REVIEWED_SHA == github.sha
+    runs-on: ubuntu-24.04
+    timeout-minutes: 345
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - name: Require actual allocation resources before sample ingress
+        run: |
+          set -euo pipefail
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends bubblewrap
+          test -c /dev/kvm
+          sudo chown root:"$(id -gn)" /dev/kvm
+          sudo chmod 0660 /dev/kvm
+          python3 scripts/lab/preflight.py --profile android-preflight
+          if [ "$(cat /sys/module/apparmor/parameters/enabled 2>/dev/null || true)" = Y ]; then
+            printf '%s\n' 'abi <abi/4.0>,' 'include <tunables/global>' 'profile artex-dynamic-bwrap /usr/bin/bwrap flags=(unconfined) {' '  userns,' '}' | sudo tee /etc/apparmor.d/artex-dynamic-bwrap > /dev/null
+            sudo apparmor_parser -r /etc/apparmor.d/artex-dynamic-bwrap
+          fi
+      - name: Prepare dedicated no-Google SDK without host-side emulator execution
+        run: |
+          set -euo pipefail
+          sdk="$RUNNER_TEMP/artex-dynamic-sdk"
+          test ! -e "$sdk"
+          mkdir -m 700 "$sdk"
+          mkdir -p "$sdk/cmdline-tools"
+          cp -aL "$ANDROID_HOME/cmdline-tools/latest" "$sdk/cmdline-tools/reviewed"
+          manager="$sdk/cmdline-tools/reviewed/bin/sdkmanager"
+          (yes || true) | "$manager" --sdk_root="$sdk" --licenses > /dev/null
+          "$manager" --sdk_root="$sdk" 'platform-tools' 'emulator' 'platforms;android-35' 'build-tools;35.0.0' 'system-images;android-35;default;x86_64' > /dev/null
+      - name: Require distinct bounded worker identity tags before joining
+        env:
+          WORKER_TAG: ${{ vars.ARTEX_DYNAMIC_ANDROID_TAG }}
+          OTHER_WORKER_TAG: ${{ vars.ARTEX_DYNAMIC_WINDOWS_TAG }}
+        shell: python
+        run: |
+          import os, re
+          tag = os.environ.get('WORKER_TAG', '')
+          other = os.environ.get('OTHER_WORKER_TAG', '')
+          if not re.fullmatch(r'tag:artex-[a-z0-9-]{3,48}', tag) or tag in ('tag:artex', 'tag:artex-controller') or tag == other:
+              raise SystemExit('Distinct reviewed worker identity tag required; no controller-tag fallback')
+      - name: Join independently scoped private worker network
+        uses: tailscale/github-action@064b10558093f38325e838ddea35486bdc6b1d5c
+        with:
+          log-mode: quiet
+          use-cache: false
+          args: --accept-dns=false --accept-routes=false
+          oauth-client-id: ${{ secrets.TS_ANDROID_OAUTH_CLIENT_ID }}
+          oauth-secret: ${{ secrets.TS_ANDROID_OAUTH_CLIENT_SECRET }}
+          tags: ${{ vars.ARTEX_DYNAMIC_ANDROID_TAG }}
+          hostname: artex-apk-${{ github.run_id }}-${{ github.run_attempt }}
+      - name: Materialize session-only worker authority
+        env:
+          ARTEX_DYNAMIC_WORKER_MASTER: ${{ secrets.ARTEX_ANDROID_WORKER_DERIVATION_KEY }}
+          ARTEX_ALLOCATED_CONTROLLER_ORIGIN: ${{ vars.ARTEX_ALLOCATED_CONTROLLER_ORIGIN }}
+          ARTEX_DYNAMIC_BOUNDARY_REVIEW: ${{ vars.ARTEX_ANDROID_BOUNDARY_REVIEW }}
+          SESSION_ID: ${{ inputs.session_id }}
+        run: python3 scripts/lab/prepare_dynamic_worker.py --directory "$RUNNER_TEMP/artex-dynamic-authority" --session-id "$SESSION_ID" --profile android-offline
+      - name: Serve only fixed offline APK actions and private evidence
+        run: |
+          python3 scripts/lab/remote_dynamic_worker.py \
+            --config "$RUNNER_TEMP/artex-dynamic-authority/worker.json" --seconds 18000 \
+            --sdk "$RUNNER_TEMP/artex-dynamic-sdk" --java-home "$(readlink -f "$JAVA_HOME")"
+      - name: Remove local authority and SDK
+        if: always()
+        run: |
+          rm -rf "$RUNNER_TEMP/artex-dynamic-authority" "$RUNNER_TEMP/artex-dynamic-sdk"
+          if [ -f /etc/apparmor.d/artex-dynamic-bwrap ]; then
+            sudo apparmor_parser -R /etc/apparmor.d/artex-dynamic-bwrap || true
+            sudo rm -f /etc/apparmor.d/artex-dynamic-bwrap
+          fi
+# No public artifacts, repository writes, Drive/PAT/provider keys or host fallback.
+# Source/ACL policy and independent identities must be configured before enabling.

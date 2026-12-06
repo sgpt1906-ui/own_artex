@@ -78,11 +78,11 @@ export function AnalysisAgentLaunch({ profile, sampleId, sessionId, targetReady 
       const prompt = [
         "Analyze user-authorized private lab evidence with the dedicated analysis tools only.",
         `Requested available profile: ${profile}.`,
-        `Private sample UUID: ${profile === "static" ? sampleId : "none; fixture must not receive submitted files"}.`,
+        `Private sample UUID: ${profile !== "android-fixture" ? sampleId : "none; fixture must not receive submitted files"}.`,
         `Existing session UUID: ${sessionId ?? "none"}.`,
         "Begin with actual capabilities. If an existing session is supplied, read its status and use its actual profile/sample as the target; do not silently create a duplicate session/plan. Explain any context mismatch. For genuinely new work use a retry-stable plan/session identity, preserve batch/operation IDs and read durable cursor events.",
         "Record findings via analysis_finding_put with same-session evidence, distinguishing observed assertions, inference, unverified claims and limitations. Assemble analysis_report when available work is complete.",
-        "Version reusable declarative recipes/skills privately if useful; never introduce shell or infrastructure authority. Submitted-file dynamic execution is unavailable. A finished static or fixture plan is not full malware analysis.",
+        "Version reusable declarative recipes/skills privately if useful; never introduce shell or infrastructure authority. Submitted-file dynamic execution requires explicitly admitted capabilities. Never activate policy yourself or substitute a fixture/host fallback when unavailable. Windows host mode is direct unisolated execution, not a sandbox. A finished plan is not exhaustive malware analysis.",
         "User analysis objective (not infrastructure policy):",
         goal,
       ].join("\n");
@@ -140,7 +140,7 @@ export function AnalysisAgentLaunch({ profile, sampleId, sessionId, targetReady 
             uncertain.current ||
             !targetReady ||
             !goal.trim() ||
-            (profile === "static" && !sampleId)
+            (profile !== "android-fixture" && !sampleId)
           }
           onClick={() => void launch()}
           className="rounded bg-primary px-4 py-2 text-primary-foreground text-sm disabled:opacity-40"

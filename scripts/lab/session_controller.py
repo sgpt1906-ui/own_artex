@@ -31,6 +31,7 @@ from analysis_findings import Findings
 from static_tool_jobs import ToolJobs
 from trusted_services import status as trusted_service_status
 from tool_worker_protocol import ToolWorkerProtocol
+from dynamic_sessions import DynamicSessions, PROFILES as DYNAMIC_PROFILES
 
 ACTIONS = {
     'fixture.prepare':set(), 'fixture.launch':set(), 'fixture.observe':set(),
@@ -58,23 +59,28 @@ class Controller:
         self.findings = Findings(self.evidence)
         self.tool_jobs = ToolJobs(self.evidence)
         self.tool_workers = ToolWorkerProtocol(self)
+        self.dynamic = DynamicSessions(self)
         self.plan_engine_enabled = False
         self.static_plan_tools_enabled = False
 
     def capabilities(self):
         services=trusted_service_status(self.evidence)
         allocation=services.get('allocator',{}).get('host_service_active',False)
-        return {'experimental':True,'unknown_file_execution':False,'profiles':['static','android-fixture'],
+        return {'experimental':True,'unknown_file_execution':bool(self.dynamic.enabled_profiles),
+                'dynamic_admission_profiles':sorted(self.dynamic.enabled_profiles),'dynamic_admission_is_readiness':False,
+                'submitted_profile_contracts':self.dynamic.capabilities(),'profiles':['static','android-fixture',*sorted(self.dynamic.enabled_profiles)],
                 'transport':'private network required','automatic_dispatch':allocation,
                 'fixture_worker_provisioning':'trusted allocator active; guest readiness not implied' if allocation else 'trusted operator or independently configured allocator required',
                 'deterministic_plan_engine':self.plan_engine_enabled,
                 'new_static_plans_request_supplemental_tools':self.static_plan_tools_enabled,
                 'remote_static_tool_allocator_active':services.get('static-allocator',{}).get('host_service_active',False),
-                'private_extensions':['declarative-static-recipe','declarative-fixture-recipe','skill-markdown'],
+                'private_extensions':['declarative-static-recipe','declarative-fixture-recipe','declarative-admitted-dynamic-recipe','skill-markdown'],
                 'executable_plugins':False,'supplemental_static_tools':['pefile','lief','yara','disassemble'],
                 'tool_installation_implied':False,'trusted_host_services':services,
                 'readiness':readiness_snapshot(self,services),
-                'draft_profiles':{'android-offline':'unverified; disabled; not registered','windows-offline':'unverified; disabled; not registered'},
+                'draft_profiles':{'windows-offline':'unverified; disabled; not registered'},
+                'dynamic_allocator_active':services.get('dynamic-allocator',{}).get('host_service_active',False),
+                'windows_host_isolation':False,
                 'durability':self.evidence.durability()}
 
     def reconcile(self,stale_seconds=120):
@@ -93,6 +99,8 @@ class Controller:
 
     def submit(self,sid,operation_id,method,params):
         opaque(operation_id)
+        if self.evidence.session(sid)['profile'] in DYNAMIC_PROFILES:
+            return self.dynamic.submit(sid,operation_id,method,params)
         if method not in ACTIONS: raise ValueError('action unavailable')
         exact(params,ACTIONS[method])
         raw = encoded({'method':method,'params':params})
@@ -115,6 +123,8 @@ class Controller:
 
     def batch(self,sid,batch_id,steps):
         opaque(batch_id)
+        if self.evidence.session(sid)['profile'] in DYNAMIC_PROFILES:
+            return self.dynamic.batch(sid,batch_id,steps)
         if not isinstance(steps,list) or not 1<=len(steps)<=32 or any(not isinstance(step,str) or step not in ACTIONS for step in steps) or ('fixture.stop' in steps[:-1]):
             raise ValueError('invalid fixture macro')
         digest=hashlib.sha256(encoded(steps)).hexdigest()
@@ -281,10 +291,13 @@ def handler(controller,config):
                             result=controller.samples.import_file(Path(directory),'payload.bin')
                             controller.inventory.record(result)
                     return self.reply(200,result)
-                if len(parts)!=6 or parts[1:3]!=['v1','worker'] or parts[4]!='blob':
+                dynamic_upload=len(parts)==6 and parts[1:3]==['v1','dynamic-worker']
+                if len(parts)!=6 or (parts[1:3]!=['v1','worker'] and not dynamic_upload) or parts[4]!='blob':
                     raise ValueError('unknown upload route')
                 sid=opaque(parts[3])
-                if not self.authorized(sid): return self.reply(401,{'error':'unauthorized'})
+                authorized=controller.dynamic.authorize(sid,self.headers.get('Authorization','')) if dynamic_upload else self.authorized(sid)
+                if not authorized:return self.reply(401,{'error':'unauthorized'})
+                if dynamic_upload and controller.dynamic.describe(sid)['stop']:raise ValueError('dynamic evidence ingress stopped')
                 lengths=self.headers.get_all('Content-Length',[])
                 if len(lengths)!=1 or self.headers.get('Transfer-Encoding'):
                     raise ValueError('ambiguous upload framing')
@@ -300,6 +313,21 @@ def handler(controller,config):
         def do_POST(self):
             try:
                 parts = self.path.split('/')
+                if len(parts)==5 and parts[1:3]==['v1','dynamic-worker']:
+                    sid=opaque(parts[3]);action=parts[4]
+                    if not controller.dynamic.authorize(sid,self.headers.get('Authorization','')):
+                        return self.reply(401,{'error':'unauthorized'})
+                    data=self.body()
+                    if action=='describe':exact(data,());result=controller.dynamic.describe(sid)
+                    elif action=='read':exact(data,('offset',));result=controller.dynamic.read(sid,data['offset'])
+                    elif action=='heartbeat':exact(data,());result=controller.dynamic.heartbeat(sid)
+                    elif action=='claim':
+                        exact(data,())
+                        result={'operation':None,'stop':True} if controller.dynamic.describe(sid)['stop'] else controller.claim(sid)
+                    elif action=='complete':
+                        exact(data,('operation_id','state','result'));result=controller.dynamic.complete(sid,**data)
+                    else:raise ValueError('dynamic worker route unavailable')
+                    return self.reply(200,result)
                 if len(parts)==5 and parts[1:3]==['v1','tool-worker']:
                     job_id=opaque(parts[3]);action=parts[4]
                     authorization=self.headers.get('Authorization','')
@@ -354,8 +382,9 @@ def handler(controller,config):
                 elif self.path=='/v1/sessions/create':
                     exact(data,('task_id','profile','sample_id'))
                     if data['sample_id'] is not None: controller.samples.item(data['sample_id'])
-                    if data['profile'] not in ('static','android-fixture'): raise ValueError('profile unavailable')
-                    if data['profile']=='static' and data['sample_id'] is None: raise ValueError('static sample required')
+                    dynamic=data['profile'] in DYNAMIC_PROFILES
+                    if data['profile'] not in ('static','android-fixture') and not (dynamic and controller.dynamic.available(data['profile'])): raise ValueError('profile unavailable')
+                    if (data['profile']=='static' or dynamic) and data['sample_id'] is None: raise ValueError('static sample required')
                     if data['profile']=='android-fixture' and data['sample_id'] is not None:
                         raise ValueError('fixture profile cannot accept submitted files')
                     result=controller.evidence.create(**data)
@@ -423,6 +452,7 @@ def main():
     parser.add_argument('--workspace',required=True)
     parser.add_argument('--bind',default='127.0.0.1')
     parser.add_argument('--port',type=int,default=8793)
+    parser.add_argument('--dynamic-policy-file',help='Private trusted admission policy; no profiles enabled by default')
     parser.add_argument('--enable-plan-engine',action='store_true',help='Unverified opt-in deterministic static/harmless-fixture coordinator')
     parser.add_argument('--enable-static-plan-tools',action='store_true',help='Unverified opt-in fixed parser selection for newly reserved static plans; requires separate trusted toolbox consumer')
     args=parser.parse_args(); os.umask(0o077)
@@ -433,13 +463,14 @@ def main():
     lock=os.open(root/'.controller-lock',os.O_WRONLY|os.O_CREAT|os.O_NOFOLLOW,0o600)
     fcntl.flock(lock,fcntl.LOCK_EX|fcntl.LOCK_NB)
     controller=Controller(args.state_dir,args.workspace)
+    if args.dynamic_policy_file:controller.dynamic.configure(args.dynamic_policy_file)
     controller.plan_engine_enabled=args.enable_plan_engine
     controller.static_plan_tools_enabled=args.enable_plan_engine and args.enable_static_plan_tools
     server=BoundedServer((args.bind,args.port),handler(controller,read_config(args.config)))
     stop=threading.Event()
     def supervise():
         while not stop.wait(15):
-            activities=[controller.reconcile,controller.inventory.reconcile,controller.tool_jobs.reconcile]
+            activities=[controller.reconcile,controller.dynamic.reconcile,controller.inventory.reconcile,controller.tool_jobs.reconcile]
             if controller.plan_engine_enabled:activities.append(controller.plans.tick)
             for activity in activities:
                 try:activity()

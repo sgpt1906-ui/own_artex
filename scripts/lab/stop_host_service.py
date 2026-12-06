@@ -13,7 +13,7 @@ import signal
 import stat
 
 SERVICES={'static-daemon':'static_daemon.py','static-toolbox':'static_toolbox_daemon.py',
-          'fixture-allocator':'analysis_scheduler.py','static-allocator':'static_scheduler.py'}
+          'fixture-allocator':'analysis_scheduler.py','static-allocator':'static_scheduler.py','dynamic-allocator':'dynamic_scheduler.py'}
 
 
 def wait(fd,seconds):

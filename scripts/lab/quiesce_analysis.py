@@ -14,6 +14,7 @@ from analysis_scheduler import policy_file as fixture_policy
 from broker import GitHub,Rejected,read_secret
 from evidence_store import EvidenceStore
 from static_scheduler import policy_file as static_policy
+from dynamic_scheduler import policy_file as dynamic_policy
 
 
 def reserve(store):
@@ -25,6 +26,7 @@ def reserve(store):
         # cannot silently re-enable these existing scopes.
         store.db.execute('UPDATE worker_keys SET revoked=1')
         if 'tool_worker_keys' in tables:store.db.execute('UPDATE tool_worker_keys SET revoked=1')
+        if 'dynamic_worker_keys' in tables:store.db.execute('UPDATE dynamic_worker_keys SET revoked=1')
         rows=store.db.execute("SELECT id FROM sessions WHERE state NOT IN ('finished','failed','cancelled')").fetchall()
         affected={row[0] for row in rows}
         if 'static_tool_jobs' in tables:
@@ -43,7 +45,7 @@ def reserve(store):
         if 'analysis_plans' in tables:
             store.db.execute("UPDATE analysis_plans SET state='cancelled',revision=revision+1,updated=?,reason='trusted shutdown; cleanup not confirmed' WHERE state NOT IN ('finished','failed','cancelled','lost')",(now,))
         if 'trusted_services' in tables:store.db.execute('UPDATE trusted_services SET enabled=0')
-        for table,key,service in (('allocations','session','fixture-allocator'),('tool_allocations','job','static-allocator')):
+        for table,key,service in (('allocations','session','fixture-allocator'),('tool_allocations','job','static-allocator'),('dynamic_allocations','session','dynamic-allocator')):
             if table not in tables:continue
             columns={row[1] for row in store.db.execute('PRAGMA table_info('+table+')')}
             if 'cancel_state' not in columns:store.db.execute('ALTER TABLE '+table+" ADD COLUMN cancel_state TEXT NOT NULL DEFAULT 'none'")
@@ -69,7 +71,7 @@ def cancel_one(runtime,item):
     table,key,identity,run_id,service=item;root=runtime/service
     # Root-owned runtime parent; owner-only files were materialized by trusted
     # bootstrap. Existing policy readers reject symlinks and broad permissions.
-    loader=fixture_policy if service=='fixture-allocator' else static_policy
+    loader=dynamic_policy if service=='dynamic-allocator' else fixture_policy if service=='fixture-allocator' else static_policy
     policy=loader(root/'policy.json');github=GitHub(policy['repository'],policy['ref'],read_secret(root/'pat'))
     outcome='accepted'
     try:github.cancel(run_id)
@@ -89,6 +91,7 @@ def quiesce(runtime,state):
             store.db.execute('UPDATE worker_keys SET revoked=1')
             tables={row[0] for row in store.db.execute("SELECT name FROM sqlite_master WHERE type='table'")}
             if 'tool_worker_keys' in tables:store.db.execute('UPDATE tool_worker_keys SET revoked=1')
+            if 'dynamic_worker_keys' in tables:store.db.execute('UPDATE dynamic_worker_keys SET revoked=1')
             if 'trusted_services' in tables:store.db.execute('UPDATE trusted_services SET enabled=0')
         pending,incomplete=reserve(store)
         # Independent API requests share neither credentials nor HTTP connections.
@@ -102,7 +105,7 @@ def quiesce(runtime,state):
                 table,key,identity,run_id,service=item
                 with store.lock,store.db:
                     store.db.execute('UPDATE '+table+' SET cancel_state=?,updated=? WHERE '+key+'=?',(outcome,int(time.time()),identity))
-                    if table=='allocations':sid=identity
+                    if table in ('allocations','dynamic_allocations'):sid=identity
                     else:
                         row=store.db.execute('SELECT session FROM static_tool_jobs WHERE id=?',(identity,)).fetchone();sid=row[0] if row else None
                     if sid:store._event(sid,'shutdown.remote_cancel_'+outcome,{'cleanup_confirmed':False,'automatic_retry':False})

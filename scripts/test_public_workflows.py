@@ -67,9 +67,11 @@ class WorkflowSecurity(unittest.TestCase):
         token_steps = [step for step in steps if 'ARTEX_LAB_PAT' in step.get('env',{})]
         self.assertEqual(len(token_steps),2)
         self.assertEqual(token_steps[0]['if'],'inputs.enable_lab_preflight')
-        self.assertEqual(token_steps[1]['if'],"inputs.enable_analysis_experimental && inputs.analysis_worker_mode != 'none' && inputs.analysis_worker_mode != ''")
+        self.assertEqual(token_steps[1]['if'],"inputs.enable_analysis_experimental && ((inputs.analysis_worker_mode != 'none' && inputs.analysis_worker_mode != '') || (inputs.analysis_dynamic_mode != 'none' && inputs.analysis_dynamic_mode != ''))")
         self.assertIs(triggers['workflow_dispatch']['inputs']['enable_analysis_experimental']['default'],False)
         self.assertEqual(triggers['workflow_dispatch']['inputs']['analysis_worker_mode']['default'],'none')
+        self.assertEqual(triggers['workflow_dispatch']['inputs']['analysis_dynamic_mode']['default'],'none')
+        self.assertEqual(triggers['workflow_dispatch']['inputs']['analysis_dynamic_mode']['options'],['none','android','windows','both'])
         allocation = token_steps[1]['run']
         self.assertIn('prepare_analysis_allocators.py',allocation)
         self.assertNotIn('GITHUB_ENV',allocation)
@@ -83,6 +85,40 @@ class WorkflowSecurity(unittest.TestCase):
         for step in steps:
             if 'ARTEX_LAB_PAT' in step.get('run',''):
                 self.assertNotIn('GITHUB_ENV',step['run'].split('prepare_session.py')[0])
+
+    def test_submitted_workers_are_manual_exact_source_owner_gated_without_artifact_upload(self):
+        for name,flag in (('lab-dynamic-android','ARTEX_DYNAMIC_ANDROID_ENABLED'),('lab-dynamic-windows','ARTEX_DYNAMIC_WINDOWS_ENABLED')):
+            data=yaml.safe_load((ROOT/f'.github/workflows/{name}.yml').read_text())
+            triggers=data.get('on',data.get(True))
+            self.assertEqual(set(triggers),{'workflow_dispatch'})
+            self.assertIs(triggers['workflow_dispatch']['inputs']['confirm_submitted_execution']['default'],False)
+            self.assertEqual(data['permissions'],{'contents':'read'})
+            job=data['jobs']['worker'];guard=job['if']
+            for required in ('github.actor == github.repository_owner','github.sha == inputs.expected_sha',
+                             'vars.ARTEX_DYNAMIC_REVIEWED_SHA == github.sha',flag,'inputs.confirm_submitted_execution == true'):
+                self.assertIn(required,guard)
+            self.assertNotIn('env',job)
+            for step in job['steps']:
+                self.assertFalse(step.get('uses','').startswith(('actions/upload-artifact@','actions/cache@')))
+                self.assertNotIn('ARTEX_LAB_PAT',step.get('env',{}))
+                self.assertNotIn('ARTEX_DRIVE_RCLONE_CONFIG',step.get('env',{}))
+                if step.get('uses','').startswith('tailscale/github-action@'):
+                    self.assertIs(step['with']['use-cache'],False)
+            source=(ROOT/f'.github/workflows/{name}.yml').read_text()
+            self.assertNotIn('continue-on-error',source)
+            self.assertIn('Distinct reviewed worker identity tag required',source)
+    def test_independent_peer_probe_is_manual_reviewed_and_keeps_origin_out_of_inputs(self):
+        data=yaml.safe_load((ROOT/'.github/workflows/lab-private-peer-probe.yml').read_text())
+        triggers=data.get('on',data.get(True));self.assertEqual(set(triggers),{'workflow_dispatch'})
+        self.assertEqual(set(triggers['workflow_dispatch']['inputs']),{'expected_sha'})
+        self.assertEqual(data['permissions'],{'contents':'read'})
+        guard=data['jobs']['probe']['if']
+        for required in ('github.actor == github.repository_owner','github.sha == inputs.expected_sha','ARTEX_PRIVATE_PEER_PROBE_ENABLED','ARTEX_PRIVATE_PEER_PROBE_REVIEWED_SHA'):
+            self.assertIn(required,guard)
+        for step in data['jobs']['probe']['steps']:
+            self.assertNotIn('ARTEX_LAB_PAT',step.get('env',{}))
+            self.assertNotIn('ARTEX_DRIVE_RCLONE_CONFIG',step.get('env',{}))
+            self.assertFalse(step.get('uses','').startswith('actions/upload-artifact@'))
 
     def test_ci_read_only(self):
         data = yaml.safe_load((ROOT / '.github/workflows/ci.yml').read_text())

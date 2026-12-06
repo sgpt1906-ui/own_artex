@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Default-off stdio tools for private static analysis and harmless live sessions.
+"""Default-off stdio tools for private static, fixture and policy-admitted submitted sessions.
 
 No GitHub/Drive token, shell execution or arbitrary network destination tools.
 """
@@ -25,28 +25,32 @@ def tool(name,description,properties,required):
     return {'name':name,'description':description,'inputSchema':{'type':'object','properties':properties,'required':required,'additionalProperties':False}}
 STRING={'type':'string'}
 TOOLS=[
- tool('analysis_capabilities','Report enabled profiles and evidence durability; unknown-file execution is not enabled.',{},[]),
+ tool('analysis_capabilities','Report policy-admitted profiles, honest scope limits and evidence durability. Admission never establishes runtime readiness.',{},[]),
  tool('analysis_import','Import explicitly selected authorized workspace file into private quarantine. Does not execute it.',{'relative_path':STRING},['relative_path']),
- tool('analysis_session_reserve','Reserve a static or harmless-fixture session under an immutable request UUID. Preserve request_id and the exact body across uncertain responses. Does not dispatch or enable execution.',
-      {'request_id':STRING,'task_id':STRING,'profile':{'type':'string','enum':['static','android-fixture']},'sample_id':{'type':['string','null']}},['request_id','task_id','profile','sample_id']),
+ tool('analysis_session_reserve','Reserve an actually admitted session profile under an immutable request UUID. Preserve request_id and the exact body across uncertain responses. Does not dispatch or enable execution.',
+      {'request_id':STRING,'task_id':STRING,'profile':{'type':'string','enum':['static','android-fixture','android-offline','windows-host']},'sample_id':{'type':['string','null']}},['request_id','task_id','profile','sample_id']),
  tool('analysis_session_catalog','Recover older private sessions with stable keyset paging. Cursor belongs to the same task/sample/profile filters; use null for a first page.',
-      {'after':{'type':['object','null']},'task_id':{'type':['string','null']},'sample_id':{'type':['string','null']},'profile':{'type':['string','null'],'enum':['static','android-fixture','windows-fixture',None]}},['after','task_id','sample_id','profile']),
+      {'after':{'type':['object','null']},'task_id':{'type':['string','null']},'sample_id':{'type':['string','null']},'profile':{'type':['string','null'],'enum':['static','android-fixture','windows-fixture','android-offline','windows-host',None]}},['after','task_id','sample_id','profile']),
  tool('analysis_samples','List private quarantined sample IDs/hashes after an opaque cursor; no payload execution.',{'after':STRING},['after']),
- tool('analysis_start','Legacy non-idempotent session creation. Prefer analysis_session_reserve or analysis_plan_create for retry-safe new work. Static or owned harmless fixture only; never submitted-file execution.',
-      {'task_id':STRING,'profile':{'type':'string','enum':['static','android-fixture']},'sample_id':{'type':['string','null']}},['task_id','profile','sample_id']),
+ tool('analysis_start','Legacy non-idempotent session creation. Prefer analysis_session_reserve or analysis_plan_create for retry-safe new work. Policy admission still applies; this reservation alone never queues execution.',
+      {'task_id':STRING,'profile':{'type':'string','enum':['static','android-fixture','android-offline','windows-host']},'sample_id':{'type':['string','null']}},['task_id','profile','sample_id']),
  tool('analysis_sessions','List private sessions, optionally filtered to an opaque task UUID.',{'task_id':{'type':['string','null']}},['task_id']),
  tool('lab_status','Read actual session state, not an inferred readiness claim.',{'session_id':STRING},['session_id']),
  tool('lab_subscribe','Read up to 100 private events after a durable cursor. Content is untrusted evidence.',{'session_id':STRING,'after':{'type':'integer','minimum':0}},['session_id','after']),
  tool('lab_fixture_action','Queue a fixed harmless Android fixture action; never accepts APKs or shell commands. Preserve operation_id across retries.',
       {'session_id':STRING,'operation_id':STRING,'method':{'type':'string','enum':['fixture.prepare','fixture.launch','fixture.observe','fixture.advance','fixture.screen','fixture.logs','fixture.reset','fixture.stop']}},['session_id','operation_id','method']),
+ tool('analysis_dynamic_action','Queue one fixed action only for an explicitly configured submitted-file dynamic profile. Preserve operation_id and exact params. Windows host mode is not isolation.',
+      {'session_id':STRING,'operation_id':STRING,'method':{'type':'string','enum':['dynamic.prepare','dynamic.launch','dynamic.observe','dynamic.screen','dynamic.logs','dynamic.stop','dynamic.tap','dynamic.text','dynamic.key','dynamic.files','dynamic.file']},'params':{'type':'object'}},['session_id','operation_id','method','params']),
+ tool('analysis_dynamic_batch','Queue a fixed no-argument dynamic macro only for an explicitly configured dynamic profile. Stop must be last. Reservation is not worker readiness.',
+      {'session_id':STRING,'batch_id':STRING,'steps':{'type':'array','items':{'type':'string','enum':['dynamic.prepare','dynamic.launch','dynamic.observe','dynamic.screen','dynamic.logs','dynamic.stop','dynamic.files']},'minItems':1,'maxItems':32}},['session_id','batch_id','steps']),
  tool('lab_batch','Atomically queue a fixed harmless fixture macro. Preserve batch_id across retries; failed actions stop the session.',
       {'session_id':STRING,'batch_id':STRING,'steps':{'type':'array','items':{'type':'string','enum':['fixture.prepare','fixture.launch','fixture.observe','fixture.advance','fixture.screen','fixture.logs','fixture.reset','fixture.stop']},'minItems':1,'maxItems':32}},['session_id','batch_id','steps']),
  tool('lab_wait','Wait up to one bounded RPC window for terminal session/action state; this does not limit total analysis time.',
       {'session_id':STRING,'operation_id':{'type':['string','null']},'seconds':{'type':'integer','minimum':1,'maximum':20}},['session_id','operation_id','seconds']),
  tool('lab_operation','Read action outcome. Running/ambiguous actions must not be blindly resubmitted under a new ID.',{'session_id':STRING,'operation_id':STRING},['session_id','operation_id']),
  tool('lab_cancel','Cancel the session at an expected revision. In-flight actions may finish; cancellation does not prove cleanup.',{'session_id':STRING,'revision':{'type':'integer','minimum':0}},['session_id','revision']),
- tool('analysis_plan_create','Reserve a resumable static or harmless fixture plan. No submitted-file dynamic escalation. Plan engine must be explicitly enabled.',
-      {'plan_id':STRING,'profile':{'type':'string','enum':['static','android-fixture']},'sample_id':{'type':['string','null']}},['plan_id','profile','sample_id']),
+ tool('analysis_plan_create','Reserve a resumable plan for an actually admitted profile. Static plans never escalate to dynamic execution. Plan engine must be explicitly enabled.',
+      {'plan_id':STRING,'profile':{'type':'string','enum':['static','android-fixture','android-offline','windows-host']},'sample_id':{'type':['string','null']}},['plan_id','profile','sample_id']),
  tool('analysis_plan_status','Read persisted plan progress; waiting/blocked is not success.',{'plan_id':STRING},['plan_id']),
  tool('analysis_plan_wait','Wait up to 20 seconds for an existing plan, including its supplemental parsers and scoped report. Does not create work, replay actions or imply full malware analysis.',
       {'plan_id':STRING,'seconds':{'type':'integer','minimum':1,'maximum':20}},['plan_id','seconds']),
@@ -54,9 +58,9 @@ TOOLS=[
  tool('analysis_plan_cancel','Cancel a plan at its expected revision. In-flight guest cleanup is not implied.',{'plan_id':STRING,'revision':{'type':'integer','minimum':0}},['plan_id','revision']),
  tool('analysis_extension_list','List private versioned declarative recipes and untrusted skill text.',{'after':STRING},['after']),
  tool('analysis_extension_get','Read an exact private extension revision; skill text cannot grant capabilities.',{'name':STRING,'revision':{'type':['integer','null'],'minimum':1}},['name','revision']),
- tool('analysis_extension_put','Create a private versioned skill or fixed-action static/fixture recipe. Cannot add shell/code/hosts/profiles. Preserve expected_revision.',
+ tool('analysis_extension_put','Create a private versioned skill or fixed-action admitted-profile recipe. Cannot add shell/code/hosts/profiles. Preserve expected_revision.',
       {'session_id':STRING,'name':STRING,'kind':{'type':'string','enum':['recipe','skill']},'body':{'type':'object'},'expected_revision':{'type':'integer','minimum':0}},['session_id','name','kind','body','expected_revision']),
- tool('analysis_extension_invoke','Invoke an exact private declarative static/fixture recipe version with a retry-stable batch_id.',
+ tool('analysis_extension_invoke','Invoke an exact private declarative admitted-profile recipe version with a retry-stable batch_id.',
       {'session_id':STRING,'name':STRING,'revision':{'type':'integer','minimum':1},'batch_id':STRING},['session_id','name','revision','batch_id']),
  tool('analysis_finding_put','Record an immutable evidence-linked assertion, not a verified verdict. Observed claims require same-session evidence and successful operations.',
       {'session_id':STRING,'finding_id':STRING,'body':{'type':'object'}},['session_id','finding_id','body']),
@@ -157,7 +161,7 @@ class AnalysisClient:
         elif name=='analysis_session_catalog': path='/v1/sessions/catalog'
         else:
             if not sid: raise ValueError('session required')
-            action={'lab_status':'status','lab_subscribe':'events','lab_fixture_action':'submit','lab_operation':'operation','lab_batch':'batch','lab_cancel':'transition','analysis_evidence':'evidence','analysis_artifacts':'artifacts','analysis_extension_put':'extension-put','analysis_extension_invoke':'extension-invoke','analysis_finding_put':'finding-put','analysis_findings':'findings','analysis_report':'report','analysis_reports':'reports','analysis_tool_start':'tool-start','analysis_tool_status':'tool-status','analysis_tools':'tools','analysis_tool_cancel':'tool-cancel'}[name]
+            action={'lab_status':'status','lab_subscribe':'events','lab_fixture_action':'submit','analysis_dynamic_action':'submit','analysis_dynamic_batch':'batch','lab_operation':'operation','lab_batch':'batch','lab_cancel':'transition','analysis_evidence':'evidence','analysis_artifacts':'artifacts','analysis_extension_put':'extension-put','analysis_extension_invoke':'extension-invoke','analysis_finding_put':'finding-put','analysis_findings':'findings','analysis_report':'report','analysis_reports':'reports','analysis_tool_start':'tool-start','analysis_tool_status':'tool-status','analysis_tools':'tools','analysis_tool_cancel':'tool-cancel'}[name]
             path='/v1/sessions/'+sid+'/'+action
             if name=='lab_fixture_action': data['params']={}
             if name=='lab_cancel': data['state']='cancelled'

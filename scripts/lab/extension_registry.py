@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Private versioned declarative tools and skills, never executable plugins.
 
-Recipes can compose existing fixture actions, not add shell, hosts, files,
+Recipes can compose existing admitted fixed actions, not add shell, hosts, files,
 credentials or execution profiles. Markdown is untrusted skill text. Both are
 stored in the evidence journal so existing encrypted checkpoints include them.
 """
@@ -23,13 +23,17 @@ def validate(kind,body):
     if kind=='recipe':
         if not isinstance(body,dict) or set(body)!={'description','profile','steps'}:
             raise ValueError('invalid declarative recipe')
-        if body['profile'] not in ('android-fixture','static'): raise ValueError('unsupported recipe execution profile')
+        if body['profile'] not in ('android-fixture','static','android-offline','windows-host'): raise ValueError('unsupported recipe execution profile')
         description=body['description'];steps=body['steps']
-        actions=FIXTURE_ACTIONS if body['profile']=='android-fixture' else frozenset(('static.pefile','static.lief','static.yara','static.disassemble'))
+        if body['profile']=='android-fixture':actions=FIXTURE_ACTIONS
+        elif body['profile']=='static':actions=frozenset(('static.pefile','static.lief','static.yara','static.disassemble'))
+        else:
+            actions=frozenset(('dynamic.prepare','dynamic.launch','dynamic.observe','dynamic.screen','dynamic.logs','dynamic.stop'))
+            if body['profile']=='windows-host':actions=actions|{'dynamic.files'}
         if not isinstance(description,str) or not 1<=len(description)<=2048: raise ValueError('invalid recipe description')
         if not isinstance(steps,list) or not 1<=len(steps)<=32 or any(not isinstance(step,str) or step not in actions for step in steps):
             raise ValueError('recipe cannot introduce capabilities')
-        if 'fixture.stop' in steps[:-1]: raise ValueError('stop must be the final recipe action')
+        if any(step in ('fixture.stop','dynamic.stop') for step in steps[:-1]): raise ValueError('stop must be the final recipe action')
     elif kind=='skill':
         if not isinstance(body,dict) or set(body)!={'description','markdown'}: raise ValueError('invalid skill')
         if not isinstance(body['description'],str) or not 1<=len(body['description'])<=2048:
@@ -115,7 +119,8 @@ CREATE TABLE IF NOT EXISTS extension_heads(
  batch TEXT PRIMARY KEY, session TEXT NOT NULL, name TEXT NOT NULL, revision INTEGER NOT NULL)''')
             previous=self.store.db.execute('SELECT session,name,revision FROM extension_invocations WHERE batch=?',(batch_id,)).fetchone()
             if previous and previous!=(sid,name,revision): raise ValueError('recipe invocation identity conflict')
-            if extension['body']['profile']=='android-fixture':
+            if extension['body']['profile']!='static':
+                if self.store.session(sid)['profile']!=extension['body']['profile']:raise ValueError('recipe profile must match exact target session')
                 result=controller.batch(sid,batch_id,extension['body']['steps'])
             else:
                 session=self.store.session(sid)

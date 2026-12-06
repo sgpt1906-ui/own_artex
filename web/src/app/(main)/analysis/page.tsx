@@ -5,6 +5,7 @@ import { useEffect, useRef, useState } from "react";
 import { analysisDigest, analysisUuid } from "@/lib/analysis-crypto";
 import { apiFetch } from "@/lib/api-fetch";
 
+import { acknowledgeAction, pendingAction, reserveAction, type PendingAction } from "./action-reservation";
 import { AnalysisAgentLaunch } from "./analysis-agent-launch";
 import { AnalysisArtifactBrowser } from "./analysis-artifact-browser";
 import { AnalysisReadinessPanel } from "./analysis-readiness-panel";
@@ -12,6 +13,7 @@ import { AnalysisResultsPanel } from "./analysis-results-panel";
 import { AnalysisSessionRecovery } from "./analysis-session-recovery";
 import { AnalysisWorkbench } from "./analysis-workbench";
 import { assertPrivatePngPreview } from "./evidence-image";
+import { LiveEvidenceLog } from "./live-evidence-log";
 import { LiveEvidenceScreen } from "./live-evidence-screen";
 import {
   acknowledgeReservation,
@@ -151,11 +153,7 @@ export default function AnalysisPage() {
   const [sample, setSample] = useState<string | null>(null);
   const [profile, setProfile] = useState("static");
   const [operation, setOperation] = useState<string | null>(null);
-  const [uncertainAction, setUncertainAction] = useState<{
-    sessionId: string;
-    operationId: string;
-    method: string;
-  } | null>(null);
+  const [uncertainAction, setUncertainAction] = useState<PendingAction | null>(null);
   const [operationOutcome, setOperationOutcome] = useState("");
   const pendingMacro = useRef(new Map<string, string>());
   const cursor = useRef(0);
@@ -164,6 +162,7 @@ export default function AnalysisPage() {
   const session = sessions.find((row) => row.session_id === selected);
   useEffect(() => {
     try {
+      setUncertainAction(pendingAction());
       const pending = pendingReservation();
       setTask(pending?.task_id ?? analysisUuid());
       if (pending) {
@@ -207,7 +206,6 @@ export default function AnalysisPage() {
     setEvents([]);
     setDurability(null);
     setOperation(null);
-    setUncertainAction(null);
     setOperationOutcome("");
     if (!selected) return;
     const abort = new AbortController();
@@ -257,8 +255,8 @@ export default function AnalysisPage() {
       if (!previous) throw new Error("No pending same-tab reservation is available; browse existing sessions instead.");
       body = previous;
     } else {
-      if (profile !== "static" && profile !== "android-fixture") throw new Error("Unsupported session profile.");
-      body = reserveIdentity({ task_id: task, profile, sample_id: profile === "static" ? sample : null });
+      if (!["static", "android-fixture", "android-offline", "windows-host"].includes(profile)) throw new Error("Unsupported session profile.");
+      body = reserveIdentity({ task_id: task, profile: profile as Reservation["profile"], sample_id: profile !== "android-fixture" ? sample : null });
     }
     setReservationRecovery(true);
     const value = await request<Session & { request_id: string }>("sessions/reserve", body);
@@ -307,6 +305,8 @@ export default function AnalysisPage() {
           >
             <option value="static">Static triage</option>
             <option value="android-fixture">Harmless Android fixture</option>
+            <option value="android-offline">Submitted APK · offline emulator · policy required</option>
+            <option value="windows-host">Submitted EXE · unisolated Windows host · policy required</option>
           </select>
         </label>
         <label className="text-sm">
@@ -314,7 +314,7 @@ export default function AnalysisPage() {
           <input
             className="mt-2 w-full text-xs"
             type="file"
-            disabled={busy || profile !== "static"}
+            disabled={busy || profile === "android-fixture"}
             onChange={(e) => {
               const file = e.target.files?.[0];
               if (!file) return;
@@ -338,7 +338,7 @@ export default function AnalysisPage() {
         <button
           type="button"
           className="self-center rounded-lg bg-primary px-4 py-2 text-primary-foreground text-sm disabled:opacity-40"
-          disabled={busy || !task || (profile === "static" && !sample)}
+          disabled={busy || !task || (profile !== "android-fixture" && !sample)}
           onClick={() =>
             void perform(async () => {
               await reserveSession();
@@ -449,6 +449,15 @@ export default function AnalysisPage() {
             </p>
           )}
           <LiveEvidenceScreen sessionId={selected} events={events} />
+          <LiveEvidenceLog sessionId={selected} events={events} />
+          {session && ["android-offline", "windows-host"].includes(session.profile) && (
+            <p className="rounded border border-amber-500/60 p-3 text-xs">
+              {session.profile === "windows-host"
+                ? "Direct Windows-host execution is NOT malware isolation. A filtered token and disposable runner do not prevent same-account host tampering."
+                : "Submitted APK execution requires an offline namespace worker. Policy admission is not proof of successful provisioning or containment."}
+              {" "}Use a plan for the fixed prepare → launch → observe → screen → logs → stop sequence.
+            </p>
+          )}
           <AnalysisResultsPanel sessionId={selected} profile={session?.profile} />
           <AnalysisArtifactBrowser sessionId={selected} />
           {session?.profile === "android-fixture" && (
@@ -489,9 +498,9 @@ export default function AnalysisPage() {
               </button>
             </div>
           )}
-          {session?.profile === "android-fixture" && (
+          {session && ["android-fixture", "android-offline", "windows-host"].includes(session.profile) && (
             <div className="flex flex-wrap gap-2">
-              {actions.map((action) => (
+              {(session.profile === "android-fixture" ? actions : ["prepare", "launch", "observe", "screen", "logs", "stop"]).map((action) => (
                 <button
                   type="button"
                   key={action}
@@ -499,18 +508,17 @@ export default function AnalysisPage() {
                   className="rounded border px-3 py-2 text-xs capitalize disabled:opacity-40"
                   onClick={() =>
                     void perform(async () => {
-                      const id = analysisUuid();
-                      setOperation(id);
-                      setUncertainAction({
-                        sessionId: session.session_id,
-                        operationId: id,
-                        method: `fixture.${action}`,
-                      });
-                      await request(`sessions/${session.session_id}/submit`, {
-                        operation_id: id,
-                        method: `fixture.${action}`,
+                      const original = reserveAction(session.session_id, `${session.profile === "android-fixture" ? "fixture" : "dynamic"}.${action}`);
+                      setOperation(original.operationId);
+                      setUncertainAction(original);
+                      const value = await request<{ operation_id: string; method: string }>(`sessions/${original.sessionId}/submit`, {
+                        operation_id: original.operationId,
+                        method: original.method,
                         params: {},
                       });
+                      if (value.operation_id !== original.operationId || value.method !== original.method)
+                        throw new Error("Action acknowledgement identity mismatch; recover the original action.");
+                      acknowledgeAction(original.operationId);
                       setUncertainAction(null);
                     })
                   }
@@ -524,7 +532,7 @@ export default function AnalysisPage() {
             <div className="space-y-2 rounded border border-amber-500/60 p-3 text-xs">
               <p>
                 The last action acknowledgement is uncertain. New action identities are blocked until the original
-                request is reconciled.
+                request is reconciled. Original session: {uncertainAction.sessionId}.
               </p>
               <button
                 type="button"
@@ -533,11 +541,14 @@ export default function AnalysisPage() {
                 onClick={() =>
                   void perform(async () => {
                     const original = uncertainAction;
-                    const value = await request(`sessions/${original.sessionId}/submit`, {
+                    const value = await request<{ operation_id: string; method: string }>(`sessions/${original.sessionId}/submit`, {
                       operation_id: original.operationId,
                       method: original.method,
                       params: {},
                     });
+                    if (value.operation_id !== original.operationId || value.method !== original.method)
+                      throw new Error("Action acknowledgement identity mismatch; no new action was sent.");
+                    acknowledgeAction(original.operationId);
                     setOperationOutcome(JSON.stringify(value, null, 2));
                     setUncertainAction(null);
                   })

@@ -110,11 +110,16 @@ CREATE TABLE IF NOT EXISTS analysis_reports(
             if 'plan_static_assessment' in tables and 'analysis_plans' in tables:
                 assessment_phases=[{'plan_id':row[0],'policy':row[1],'model_reasoning':False}
                     for row in store.db.execute('SELECT a.plan,a.policy FROM plan_static_assessment a JOIN analysis_plans p ON p.id=a.plan WHERE p.session=? ORDER BY a.plan LIMIT 101',(sid,)).fetchall()]
+            baseline_links=[]
+            if 'plan_dynamic_baseline' in tables and 'analysis_plans' in tables:
+                baseline_links=[{'plan_id':row[0],'static_plan_id':row[1],'static_session_id':row[2],'static_state':row[3]}
+                    for row in store.db.execute('SELECT d.plan,d.static_plan,b.session,b.state FROM plan_dynamic_baseline d JOIN analysis_plans p ON p.id=d.plan LEFT JOIN analysis_plans b ON b.id=d.static_plan WHERE p.session=? ORDER BY d.plan LIMIT 101',(sid,)).fetchall()]
             captured_sequence=store.db.execute('SELECT coalesce(max(seq),0) FROM events WHERE session=?',(sid,)).fetchone()[0]
             value={'schema_version':1,'session':session,'created_at':int(time.time()),'findings':findings,'findings_truncated':truncated,
                 'operations':[{'operation_id':r[0],'method':r[1],'state':r[2]} for r in operations[:1000]],'operations_truncated':len(operations)>1000,
                 'evidence':[{'blob_id':r[0],'kind':r[1],'sha256':r[2],'length':r[3]} for r in blobs[:1000]],'evidence_truncated':len(blobs)>1000,
                 'supplemental_tools':tools,'supplemental_tools_truncated':len(tool_rows)>1000,
+                'linked_static_baselines':baseline_links[:100],'linked_static_baselines_truncated':len(baseline_links)>100,
                 'static_plan_phases':static_phase[:100],'static_plan_phases_truncated':len(static_phase)>100,
                 'static_assessment_phases':assessment_phases[:100],'static_assessment_phases_truncated':len(assessment_phases)>100,
                 'session_sequence_captured':captured_sequence,'report_artifact_in_own_inventory':False,

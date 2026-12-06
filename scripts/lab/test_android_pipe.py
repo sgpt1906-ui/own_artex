@@ -12,7 +12,7 @@ class AndroidPipe(unittest.TestCase):
     def setUp(self):
         reader,writer=os.pipe();self.reader=reader;self.writer=os.fdopen(writer,'wb',buffering=0)
         os.set_blocking(writer,False)
-        self.client=object.__new__(IsolatedAndroid);self.client.process=SimpleNamespace(stdin=self.writer)
+        self.client=object.__new__(IsolatedAndroid);self.client.stop_event=None;self.client.process=SimpleNamespace(stdin=self.writer)
     def tearDown(self):
         self.writer.close()
         if self.reader is not None:os.close(self.reader)
@@ -29,6 +29,9 @@ class AndroidPipe(unittest.TestCase):
         self.assertFalse(worker.is_alive());self.assertEqual(bytes(observed),frame)
     def test_stalled_consumer_has_a_bounded_deadline(self):
         with self.assertRaises(ValueError):self.client._write(b'x'*1024**2,timeout=.05)
+    def test_cancelled_supervisor_does_not_write_another_frame(self):
+        self.client.stop_event=threading.Event();self.client.stop_event.set()
+        with self.assertRaises(ValueError):self.client._write(b'fixture',timeout=.1)
     def test_closed_pipe_is_not_success(self):
         os.close(self.reader);self.reader=None
         with self.assertRaises(BrokenPipeError):self.client._write(b'fixture',timeout=.1)

@@ -60,6 +60,8 @@ $script:processes = @{}
 $script:transfers = @{}
 $script:quit = $false
 $script:maxEvidence = 33554432
+$script:evidenceBytes = [long]0
+$script:evidenceCache = @{}
 
 function Assert-Keys($value,[string[]]$keys) {
  $actual = @($value.PSObject.Properties.Name | Sort-Object)
@@ -87,6 +89,11 @@ function Write-PrivateJson([string]$path,$value) {
 
 function Publish-File([byte[]]$bytes,[string]$kind) {
  if ($bytes.Length -gt $script:maxEvidence) { throw 'Evidence capacity' }
+ $hasher=[Security.Cryptography.SHA256]::Create()
+ try {$digest=([BitConverter]::ToString($hasher.ComputeHash($bytes))).Replace('-','').ToLowerInvariant()} finally {$hasher.Dispose()}
+ $cacheKey=$kind+':'+$digest
+ if ($script:evidenceCache.ContainsKey($cacheKey)) {return $script:evidenceCache[$cacheKey]}
+ if ($script:evidenceCache.Count -ge 4096 -or $script:evidenceBytes + $bytes.Length -gt 536870912) {throw 'Cumulative private evidence capacity'}
  $drive = Get-PSDrive -Name ([IO.Path]::GetPathRoot($root).TrimEnd('\').TrimEnd(':'))
  if ($drive.Free -lt ($bytes.Length + 67108864)) {throw 'Guest evidence disk reserve'}
  $identity = [Guid]::NewGuid().ToString()
@@ -94,7 +101,10 @@ function Publish-File([byte[]]$bytes,[string]$kind) {
  [IO.File]::WriteAllBytes($path,$bytes)
  $hash = (Get-FileHash -LiteralPath $path -Algorithm SHA256).Hash.ToLowerInvariant()
  $metadata = @{file_id=$identity;length=$bytes.Length;sha256=$hash;kind=$kind;untrusted=$true}
+ if ($hash -cne $digest) {throw 'Published evidence digest mismatch'}
  Write-PrivateJson ($path + '.json') $metadata
+ $script:evidenceBytes += $bytes.Length
+ $script:evidenceCache[$cacheKey]=$metadata
  return $metadata
 }
 function Known-Process($params) {
