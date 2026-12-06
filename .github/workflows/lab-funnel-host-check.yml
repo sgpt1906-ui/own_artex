@@ -1,6 +1,11 @@
 name: Independent host-mode Funnel fixture (no user data)
 on:
   workflow_dispatch:
+    inputs:
+      prewarm_certificate:
+        description: "Request the node certificate once before public exposure (fixture only)"
+        type: boolean
+        default: false
   push:
     branches: [arena/e83b5908-own-artex]
     paths: ['scripts/lab/funnel_host_fixture.py', '.github/workflows/lab-funnel-host-check.yml']
@@ -27,6 +32,8 @@ jobs:
           tags: tag:artex
           hostname: artex-funnel-fixture-${{ github.run_id }}-${{ github.run_attempt }}
       - name: Probe public HTTPS via public DNS, never MagicDNS/private Serve
+        env:
+          FIXTURE_PREFETCH_CERTIFICATE: ${{ inputs.prewarm_certificate && 'true' || 'false' }}
         run: python3 scripts/lab/funnel_host_fixture.py
 # Readiness-only harmless service, root always 401, no user state/PAT/Drive,
 # no URL output or public artifacts. Does not replace production UI sidecar.

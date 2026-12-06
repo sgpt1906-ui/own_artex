@@ -7,6 +7,8 @@ false success through MagicDNS/private Serve. Never emits node identity or URL.
 """
 import ipaddress
 import json
+import os
+import tempfile
 import subprocess
 import threading
 import time
@@ -36,6 +38,19 @@ def main():
         host=status.get('Self',{}).get('DNSName','').rstrip('.')
         import re
         if not re.fullmatch(r'[a-zA-Z0-9.-]+\.ts\.net',host): raise ValueError('private node identity unavailable')
+        prewarm=os.environ.get('FIXTURE_PREFETCH_CERTIFICATE')=='true'
+        warmup={'certificate_warmup_attempted':prewarm}
+        if prewarm:
+            PHASE='certificate-warmup'
+            with tempfile.TemporaryDirectory(prefix='artex-cert-warm-') as temporary:
+                try:
+                    cert=command(['sudo','tailscale','cert','--cert-file',temporary+'/node.crt','--key-file',temporary+'/node.key',host],timeout=90)
+                    warmup['certificate_warmup_succeeded']=cert.returncode==0
+                    text=cert.stderr.decode(errors='ignore').lower()
+                    warmup['certificate_warmup_rate_limited']=any(value in text for value in ('rate limit','too many certificates','retry-after'))
+                    warmup['certificate_warmup_service_error']=any(value in text for value in ('500 internal','502 bad','503 service'))
+                except subprocess.TimeoutExpired:warmup['certificate_warmup_timeout']=True
+            print('::notice title=Host Funnel certificate warmup::'+json.dumps(warmup))
         PHASE='configure'
         configured=command(['sudo','tailscale','funnel','--bg','http://127.0.0.1:'+str(server.server_port)])
         if configured.returncode: raise ValueError('host Funnel command rejected')
@@ -44,7 +59,7 @@ def main():
         capmap=status.get('Self',{}).get('CapMap',{})
         capability_names=[value for value in caps if isinstance(value,str)] if isinstance(caps,list) else []
         if isinstance(capmap,dict): capability_names+=list(capmap)
-        context={'self_online':status.get('Self',{}).get('Online'),
+        context={**warmup,'self_online':status.get('Self',{}).get('Online'),
                  'funnel_capability':any('funnel' in value.lower() for value in capability_names),
                  'https_capability':any('https' in value.lower() and '/cap/https' in value.lower() for value in capability_names),
                  'health_warning_count':len(status.get('Health') or [])}
@@ -74,7 +89,7 @@ def main():
                     if root.returncode!=0 or root.stdout!=b'401': raise ValueError('fixture root authentication gate mismatch')
                     success=True; break
             time.sleep(3)
-        if not success:
+        if not success and not prewarm:
             import tempfile
             with tempfile.TemporaryDirectory(prefix='artex-cert-probe-') as temporary:
                 try:
