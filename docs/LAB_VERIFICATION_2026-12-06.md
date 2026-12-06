@@ -1,6 +1,6 @@
 # ARTEX overhaul — verification ledger
 
-Checkpoint: **6 December 2026, 18:12 UTC / 23:42 IST**. Deadline: 18:30 UTC.
+Checkpoint: **6 December 2026, 18:27 UTC / 23:57 IST**. Deadline: 18:30 UTC.
 Branch: `arena/e83b5908-own-artex`; PR **33 remains open**, not deployed/merged.
 This ledger supersedes older pending/failed descriptions only where an explicit
 newer result is recorded. It does not assert general project completion.
@@ -16,7 +16,7 @@ newer result is recorded. It does not assert general project completion.
 | Offline Android executor | **47678921556 SUCCESS** on `1022363` | Actual repository-owned APK through offline namespace Runtime, auto package detection, launch/UI/screen/log/stop; local fixture transport, not full-network or general remote submission. |
 | Cross-runner Android + Drive | **47676736973 SUCCESS** on `cc6e7b3` | Actual private two-runner owned session plus encrypted Drive save and fresh restore; no arbitrary submitted sample. |
 | Private HTTP Serve | **47677710021 SUCCESS** | One-node inert Serve fixture; independent browser above uses a tailnet-bound application port, not Serve. |
-| Main CI source checkpoint | **47680188029 SUCCESS** on `fbae32c` | Includes Go race/stable, web/Python/shell/vulnerability checks; predates finalize/private-browser additions. Latest CI separately pending. |
+| Full current-source CI | **47683100471 SUCCESS** on `2fccd19`; **47683838587 SUCCESS** on `8ad51a7` | Go race, Go-stable, web, Python, shell and vulnerability checks all passed, including finalize/private-browser source and subsequent workflow-security regression/documentation updates. This ledger refresh is documentation-only. |
 | Recent integrated/expanded source | **47683094724 SUCCESS**, **47683094728 SUCCESS** on `2fccd19` | Owned fixtures only. |
 
 Independent peer rendered screenshot digest:
@@ -62,10 +62,12 @@ No screenshot, origin, token, browser storage or transcript was published.
    curl35/TLS internal alert; explicit certificate probe classifies service
    error, not permission/rate-limit/HTTPS-disabled/trust error. No insecure TLS
    verification, public URL or silent HTTP downgrade was used.
-4. **Foundation run47683094704 Android fixture failed** at
+4. **Foundation run47683094704 initially failed** at Android
    `snapshot-adb-reconnect`/TimeoutExpired after the owned execution checks.
-   Windows/container jobs passed. A single explicit failed-job rerun is pending;
-   no speculative fix or flaky-test pass claim. Earlier47682730735 passed.
+   The single explicit failed-job rerun **PASSED**, job146190521634, without an
+   Android source change. The overall rerun is SUCCESS; original failure was
+   not reproduced, its root cause remains unknown, and no fix is claimed.
+   Windows/container jobs also passed. Earlier47682730735 passed.
 5. Full-network Android, actual phone connectivity, independent worker ACL
    isolation, production merge/deployment and an autonomous arbitrary-sample
    investigation are **not demonstrated**. Disposable Windows is not isolation.
