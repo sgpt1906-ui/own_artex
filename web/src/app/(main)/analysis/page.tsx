@@ -127,6 +127,9 @@ export default function AnalysisPage() {
   const [operation, setOperation] = useState<string | null>(null);
   const cursor = useRef(0);
   const session = sessions.find((row) => row.session_id === selected);
+  useEffect(() => {
+    setTask(crypto.randomUUID());
+  }, []);
 
   useEffect(() => {
     const abort = new AbortController();
@@ -327,6 +330,37 @@ export default function AnalysisPage() {
                 ? "Recent evidence is not yet remotely durable"
                 : "Indexed evidence remotely committed"}
             </p>
+          )}
+          {session?.profile === "android-fixture" && (
+            <div className="space-y-2">
+              <p className="text-muted-foreground text-xs">
+                A privately provisioned fixture worker is required. Automatic dispatch is not enabled.
+              </p>
+              <button
+                type="button"
+                className="rounded border px-3 py-2 text-xs"
+                disabled={busy}
+                onClick={() =>
+                  void perform(async () => {
+                    await request(`sessions/${session.session_id}/batch`, {
+                      batch_id: crypto.randomUUID(),
+                      steps: [
+                        "fixture.prepare",
+                        "fixture.launch",
+                        "fixture.observe",
+                        "fixture.advance",
+                        "fixture.observe",
+                        "fixture.screen",
+                        "fixture.logs",
+                        "fixture.stop",
+                      ],
+                    });
+                  })
+                }
+              >
+                Queue harmless walkthrough
+              </button>
+            </div>
           )}
           {session?.profile === "android-fixture" && (
             <div className="flex flex-wrap gap-2">

@@ -1,0 +1,55 @@
+#!/usr/bin/env python3
+"""Opt-in trusted-host periodic encrypted evidence checkpoints.
+
+No service listener or agent tool. Run outside controller/guest containers with a
+private rclone config and public age recipient; no decryption identity needed.
+Each checkpoint is currently a full bundle, not an incremental object chain.
+"""
+import argparse
+import os
+from pathlib import Path
+import signal
+import threading
+import time
+
+from evidence_checkpoint import publish
+
+
+def synchronize(state,remote,recipient,stop,interval=60,publisher=publish,clock=time.monotonic,wait=None):
+    if type(interval) is not int or not 30<=interval<=3600: raise ValueError('checkpoint cadence policy')
+    wait=wait or stop.wait
+    failures=committed=0; last=None
+    while not stop.is_set():
+        started=clock()
+        try:
+            last=publisher(state,remote,recipient); committed+=1; failures=0
+        except Exception:
+            failures+=1
+            # Fixed output only. Local evidence is not advertised as durable.
+            print('Private evidence checkpoint unavailable; recent local evidence remains at risk',flush=True)
+        delay=max(1,interval-(clock()-started)) if not failures else min(300,interval*(2**min(failures-1,3)))
+        if wait(delay): break
+    # One final best-effort checkpoint on graceful termination. A hard provider
+    # kill cannot guarantee this step, so periodic remote commits are essential.
+    try: last=publisher(state,remote,recipient); committed+=1
+    except Exception:
+        print('Final private evidence checkpoint failed; last remote cursor remains authoritative',flush=True)
+        return {'committed':committed,'final_checkpoint':False,'last':last}
+    return {'committed':committed,'final_checkpoint':True,'last':last}
+
+
+def main():
+    parser=argparse.ArgumentParser()
+    parser.add_argument('--state-dir',required=True); parser.add_argument('--remote',required=True)
+    parser.add_argument('--recipient-file',required=True); parser.add_argument('--interval',type=int,default=60)
+    args=parser.parse_args(); os.umask(0o077)
+    if not os.environ.get('RCLONE_CONFIG'): raise ValueError('explicit private rclone configuration required')
+    config=Path(os.environ['RCLONE_CONFIG'])
+    if config.is_symlink() or config.stat().st_mode&0o077: raise ValueError('private upload configuration required')
+    stop=threading.Event()
+    for signum in (signal.SIGINT,signal.SIGTERM): signal.signal(signum,lambda *_:stop.set())
+    result=synchronize(args.state_dir,args.remote,args.recipient_file,stop,args.interval)
+    print('Trusted private evidence uploader stopped; inspect private durability cursor')
+    if not result['final_checkpoint']: raise SystemExit(1)
+
+if __name__=='__main__': main()

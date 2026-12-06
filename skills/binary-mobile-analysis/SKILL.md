@@ -15,7 +15,10 @@ description: "Private static triage and repository-owned harmless live Android a
    triage finished, not that the file is benign or fully analyzed.
 4. `android-fixture` accepts no submitted sample. Only the repository's harmless
    fixture is supported. The trusted operator must provision a private worker.
-5. Queue prepare, await success; launch, await success; observe; advance once;
+5. Prefer `lab_batch` for a validated fixed-action macro and `lab_wait` for bounded
+   waiting windows; these do not impose a total analysis-time limit. A failed
+   macro action stops the session; never replay ambiguous side effects.
+   Queue prepare, await success; launch, await success; observe; advance once;
    observe again; screen and logs; stop. Preserve each operation UUID across
    retries. If claim or action outcome is ambiguous, inspect status/events rather
    than repeating a side effect under a new ID.

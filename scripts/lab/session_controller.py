@@ -66,18 +66,44 @@ class Controller:
         store = self.evidence
         with store.lock,store.db:
             session = store.session(sid)
-            if session['profile']!='android-fixture' or session['state'] not in ('requested','starting','ready','active'):
-                raise ValueError('session not accepting actions')
             row = store.db.execute('SELECT session,digest FROM operations WHERE id=?',(operation_id,)).fetchone()
             if row:
                 if row!=(sid,digest): raise ValueError('operation identity conflict')
                 return self.operation(sid,operation_id)
+            if session['profile']!='android-fixture' or session['state'] not in ('requested','starting','ready','active'):
+                raise ValueError('session not accepting actions')
             store._capacity(len(raw)+8192)
             now = int(time.time())
             store.db.execute('INSERT INTO operations VALUES (?,?,?,?,?,?,?,?,?)',
                              (operation_id,sid,digest,method,json.dumps(params),'queued',None,now,now))
             store._event(sid,'operation.queued',{'operation_id':operation_id,'method':method})
         return self.operation(sid,operation_id)
+
+    def batch(self,sid,batch_id,steps):
+        opaque(batch_id)
+        if not isinstance(steps,list) or not 1<=len(steps)<=32 or any(not isinstance(step,str) or step not in ACTIONS for step in steps) or ('fixture.stop' in steps[:-1]):
+            raise ValueError('invalid fixture macro')
+        digest=hashlib.sha256(encoded(steps)).hexdigest()
+        store=self.evidence
+        with store.lock,store.db:
+            session=store.session(sid)
+            previous=store.db.execute('SELECT session,digest,operations FROM batches WHERE id=?',(batch_id,)).fetchone()
+            if previous:
+                if previous[:2]!=(sid,digest): raise ValueError('macro identity conflict')
+                return {'batch_id':batch_id,'operation_ids':json.loads(previous[2]),'queued':False,'existing':True}
+            if session['profile']!='android-fixture' or session['state'] not in ('requested','starting','ready','active'):
+                raise ValueError('session not accepting macros')
+            store._capacity(len(steps)*8192)
+            operations=[]; now=int(time.time())
+            for index,method in enumerate(steps):
+                identity=str(uuid.UUID(bytes=hashlib.sha256((batch_id+':'+str(index)).encode()).digest()[:16],version=4))
+                operation_digest=hashlib.sha256(encoded({'method':method,'params':{}})).hexdigest()
+                store.db.execute('INSERT INTO operations VALUES (?,?,?,?,?,?,?,?,?)',
+                                 (identity,sid,operation_digest,method,'{}','queued',None,now,now))
+                operations.append(identity)
+            store.db.execute('INSERT INTO batches VALUES (?,?,?,?)',(batch_id,sid,digest,json.dumps(operations)))
+            store._event(sid,'batch.queued',{'batch_id':batch_id,'operation_ids':operations,'steps':steps})
+            return {'batch_id':batch_id,'operation_ids':operations,'queued':True,'existing':False}
 
     def operation(self,sid,identity):
         opaque(identity)
@@ -126,6 +152,11 @@ class Controller:
                              (state,raw,int(time.time()),identity,sid))
             store._event(sid,'operation.completed',{'operation_id':identity,'state':state})
             session=store.session(sid)
+            if state=='failed' and session['state'] in ('requested','starting','ready','active'):
+                store.db.execute("UPDATE sessions SET state='failed',revision=revision+1,updated=? WHERE id=?",(int(time.time()),sid))
+                store.db.execute("UPDATE operations SET state='cancelled',updated=? WHERE session=? AND state='queued'",(int(time.time()),sid))
+                store._event(sid,'session.state',{'previous':session['state'],'state':'failed'})
+                session=store.session(sid)
             desired={'fixture.prepare':'ready','fixture.launch':'active','fixture.stop':'draining'}.get(previous['method'])
             from evidence_store import STATES
             if state=='succeeded' and desired in STATES.get(session['state'],set()):
@@ -133,6 +164,7 @@ class Controller:
                 store._event(sid,'session.state',{'previous':session['state'],'state':desired})
                 if desired=='draining':
                     store.db.execute("UPDATE sessions SET state='finished',revision=revision+1,updated=? WHERE id=?",(int(time.time()),sid))
+                    store.db.execute("UPDATE operations SET state='cancelled',updated=? WHERE session=? AND state='queued'",(int(time.time()),sid))
                     store._event(sid,'session.state',{'previous':'draining','state':'finished'})
         return self.operation(sid,identity)
 
@@ -275,6 +307,8 @@ def handler(controller,config):
                         exact(data,('state','revision')); result=controller.evidence.transition(sid,data['state'],data['revision'])
                     elif action=='submit':
                         exact(data,('operation_id','method','params')); result=controller.submit(sid,**data)
+                    elif action=='batch':
+                        exact(data,('batch_id','steps')); result=controller.batch(sid,**data)
                     elif action=='operation':
                         exact(data,('operation_id',)); result=controller.operation(sid,data['operation_id'])
                     elif action=='evidence':

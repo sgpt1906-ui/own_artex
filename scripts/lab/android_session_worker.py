@@ -54,6 +54,7 @@ class AndroidFixture:
             if self.adb('shell','getprop','sys.boot_completed').strip()!=b'1': raise ValueError('emulator not ready')
             self.apk=build()
             self.adb('install','-r',str(self.apk),timeout=120)
+            self.adb('shell','am','force-stop',PACKAGE)
             return {'installed':True,'fixture_only':True},[]
         if method=='fixture.launch':
             self.adb('shell','am','start','-W','-n',PACKAGE+'/.MainActivity')

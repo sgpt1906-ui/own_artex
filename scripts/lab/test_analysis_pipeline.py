@@ -233,3 +233,28 @@ class AndroidAdapterTests(unittest.TestCase):
         from android_session_worker import AndroidFixture
         with self.assertRaises(ValueError): AndroidFixture('100.1.2.3:5555')
         with self.assertRaises(ValueError): AndroidFixture('emulator-5554').execute('shell',{})
+
+class BatchTests(unittest.TestCase):
+    setUp=PipelineTests.setUp
+    tearDown=PipelineTests.tearDown
+    def test_macro_order_and_idempotence(self):
+        batch=identity(); steps=['fixture.prepare','fixture.launch','fixture.stop']
+        first=self.controller.batch(self.sid,batch,steps)
+        self.assertEqual(self.controller.batch(self.sid,batch,steps)['operation_ids'],first['operation_ids'])
+        for op,method in zip(first['operation_ids'],steps):
+            claim=self.controller.claim(self.sid)['operation']
+            self.assertEqual((claim['operation_id'],claim['method']),(op,method))
+            self.controller.complete(self.sid,op,'succeeded',{'fixture':True})
+        self.assertEqual(self.store.session(self.sid)['state'],'finished')
+        self.assertEqual(self.controller.batch(self.sid,batch,steps)['operation_ids'],first['operation_ids'])
+    def test_invalid_macro_has_no_partial_actions(self):
+        for steps in (['fixture.prepare','shell'],['fixture.stop','fixture.launch'],[],['fixture.observe']*33):
+            with self.assertRaises(ValueError): self.controller.batch(self.sid,identity(),steps)
+        self.assertEqual(self.store.db.execute('SELECT count(*) FROM operations').fetchone()[0],0)
+    def test_failed_macro_action_stops_future_steps(self):
+        batch=self.controller.batch(self.sid,identity(),['fixture.prepare','fixture.launch'])
+        self.controller.claim(self.sid)
+        self.controller.complete(self.sid,batch['operation_ids'][0],'failed',{'partial':True})
+        self.assertEqual(self.store.session(self.sid)['state'],'failed')
+        self.assertEqual(self.controller.operation(self.sid,batch['operation_ids'][1])['state'],'cancelled')
+        self.assertTrue(self.controller.claim(self.sid)['stop'])
