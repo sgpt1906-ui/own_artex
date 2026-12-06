@@ -85,6 +85,27 @@ def main():
             stopped=runtime.call('android.force_stop',{},str(uuid.uuid4()))
             if stopped.get('force_stop_requested') is not True:raise ValueError('fixture force-stop acknowledgement unavailable')
         print('PASS: repository-owned fixture exercised through offline namespace pipes with UI and hash-bound screenshot/log reads; not submitted-file containment or production promotion')
+        # Exercise the actual dynamic-worker executor too, including its auto
+        # package decoder and chunk/hash ingress. Only fixed repository-built
+        # bytes are supplied through an in-memory fixture transport; no worker
+        # token, gateway, dispatched sample or admission policy is involved.
+        from windows_dynamic_fixture_probe import OwnedBytesTransport
+        from remote_dynamic_worker import Runtime
+        transport=OwnedBytesTransport(payload.read_bytes())
+        transport.profile='android-offline';transport.source_sha=source
+        dynamic_root=root/'dynamic-executor';dynamic_root.mkdir(mode=0o700)
+        executor=Runtime(transport,dynamic_root,{'sample':transport.sample},
+                         str(Path(args.sdk).resolve()),str(Path(args.java_home).resolve()))
+        try:
+            for method in ('prepare','launch','observe','screen','logs','stop'):
+                PHASE='dynamic-executor-'+method
+                print('::notice title=Owned Android executor phase::'+method,flush=True)
+                executor.execute({'operation_id':str(uuid.uuid4()),'method':'dynamic.'+method,'params':{}})
+            kinds={kind for kind,raw in transport.blobs.values()}
+            if not {'screenshot','log'}<=kinds or executor.launched:
+                raise ValueError('owned Android executor evidence/stop contract failed')
+        finally:executor.close()
+        print('PASS: actual Android dynamic executor auto-decoded, installed and launched fixed benign APK bytes and published screen/log/UI evidence with stop; local transport only, not remote submitted-file or isolation proof')
 
 if __name__=='__main__':
     try:main()
