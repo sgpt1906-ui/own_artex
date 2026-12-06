@@ -38,7 +38,14 @@ def main():
     if not powershell:raise ValueError('installed PowerShell 7 fixture runner required')
     fixture=Path(__file__).with_name('windows_owned_fixture_test.ps1')
     PHASE='owned-desktop'
-    result=subprocess.run([str(powershell),'-NoProfile','-NonInteractive','-File',str(fixture)],timeout=90)
+    # A CreateProcessAsUser child is not guaranteed a console. Explicit pipes
+    # give PowerShell valid standard handles; otherwise native invocation can
+    # fail with StandardOutputEncoding/redirect mismatches before csc starts.
+    result=subprocess.run([str(powershell),'-NoProfile','-NonInteractive','-File',str(fixture)],
+                          capture_output=True,text=True,timeout=90)
+    if len(result.stdout)+len(result.stderr)>65536:raise ValueError('bounded owned fixture diagnostics required')
+    for line in result.stdout.splitlines():
+        if line.startswith('::error title=Owned Windows desktop runtime::'):print(line,flush=True)
     if result.returncode:
         PHASE='owned-desktop-exit-'+str(result.returncode)
         raise ValueError('owned desktop fixture failed under medium token')
