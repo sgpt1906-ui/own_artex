@@ -1,0 +1,96 @@
+#!/usr/bin/env python3
+"""Coarse trusted-host Funnel diagnostics. Never emits DNS names, IPs or bodies.
+
+Only used after readiness failure. Does not alter Tailscale configuration or
+weaken readiness/authentication. Inputs are the current node hostname and local
+Funnel-status JSON; neither input is copied to logs/artifacts.
+"""
+import ipaddress
+import json
+import os
+import re
+import socket
+import subprocess
+import sys
+
+
+def addresses(raw):
+    result = []
+    for line in raw.splitlines()[:128]:
+        try: value = ipaddress.ip_address(line.split()[0])
+        except (ValueError, IndexError): continue
+        if value not in result: result.append(value)
+    return result[:16]
+
+
+def classify(values):
+    return {'dns_addresses':len(values),
+            'ipv4_public':any(v.version == 4 and v.is_global for v in values),
+            'ipv6_public':any(v.version == 6 and v.is_global for v in values),
+            'tailnet_ipv4':any(v.version == 4 and v in ipaddress.ip_network('100.64.0.0/10') for v in values),
+            'non_global_addresses':any(not v.is_global for v in values)}
+
+
+def config_summary(raw):
+    try:
+        data = json.loads(raw)
+        if not isinstance(data,dict): return {'funnel_status_readable':False}
+        allow = data.get('AllowFunnel')
+        return {'funnel_status_readable':True,
+                'funnel_enabled':any(value is True for value in allow.values()) if isinstance(allow,dict) else False,
+                'web_configured':bool(data.get('Web')), 'tcp_configured':bool(data.get('TCP'))}
+    except (ValueError, TypeError): return {'funnel_status_readable':False}
+
+
+def tcp(values, family):
+    selected = [value for value in values if value.version == family][:2]
+    if not selected: return 'no_address'
+    statuses = []
+    for value in selected:
+        try:
+            with socket.socket(socket.AF_INET if family == 4 else socket.AF_INET6, socket.SOCK_STREAM) as sock:
+                sock.settimeout(3)
+                sock.connect((str(value),443))
+            return 'connected'
+        except TimeoutError: statuses.append('timeout')
+        except OSError: statuses.append('unreachable')
+    return 'timeout' if 'timeout' in statuses else 'unreachable'
+
+
+def curl_probe(hostname, family, env):
+    try:
+        result = subprocess.run(['curl','-'+str(family),'--noproxy','*','-s','-o','/dev/null',
+                                  '-w','%{http_code}','--connect-timeout','3','--max-time','5',
+                                  'https://'+hostname+'/api/ready'],capture_output=True,timeout=7,env=env)
+        code = result.stdout.decode('ascii',errors='ignore')
+        return {'http':code if re.fullmatch(r'[0-9]{3}',code) else 'unknown',
+                'exit':result.returncode if result.returncode in (0,5,6,7,28,35,60) else 'other'}
+    except (OSError, subprocess.TimeoutExpired): return {'http':'unknown','exit':'timeout_or_unavailable'}
+
+
+def emit(value):
+    print("::notice title=Funnel diagnostics::"+json.dumps(value,sort_keys=True))
+
+
+def main():
+    hostname = os.environ.pop('ARTEX_FUNNEL_HOST','')
+    if len(hostname) > 253 or not re.fullmatch(r'(?:[a-zA-Z0-9](?:[a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?\.)+ts\.net',hostname):
+        emit({'diagnostics':'hostname_validation_failed'}); return
+    env = {'PATH':os.environ.get('PATH','/usr/bin:/bin'),'LANG':'C'}
+    result = config_summary(sys.stdin.buffer.read(262145)[:262144])
+    result['proxy_environment_present'] = any(os.environ.get(key) for key in ('HTTP_PROXY','HTTPS_PROXY','ALL_PROXY','http_proxy','https_proxy','all_proxy'))
+    try:
+        dns = subprocess.run(['getent','ahosts',hostname],capture_output=True,timeout=7,env=env)
+        values = addresses(dns.stdout.decode(errors='ignore')[:65536])
+        result.update(classify(values))
+        result['tcp_ipv4'],result['tcp_ipv6'] = tcp(values,4),tcp(values,6)
+    except (OSError, subprocess.TimeoutExpired): result['dns_probe'] = 'timeout_or_unavailable'
+    result['direct_ipv4'] = curl_probe(hostname,4,env)
+    result['direct_ipv6'] = curl_probe(hostname,6,env)
+    emit(result)
+
+
+if __name__ == '__main__':
+    try: main()
+    except Exception:
+        emit({'diagnostics':'unavailable_private_details_withheld'})

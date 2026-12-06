@@ -1,6 +1,6 @@
 # ARTEX autonomous Windows & Android lab — revised implementation plan
 
-Status: design only. This document supersedes the plan in chat. No labs, new repositories, credentials, or dynamic execution have been deployed by this revision.
+Status: partially implemented; this remains the target architecture, not a completion claim. The separate Artex-Lab repository, credential-isolated preflight broker, harmless hosted fixtures, caller-only MCP and endurance proofs exist. Real ARTEX MCP registration and default-off main-session wiring have now been implemented; consult `LAB_RUNTIME_PROGRESS.md` and `LAB_WINDOW_VALIDATION.md` for dated results and remaining gates. Unknown-file execution, private cross-runner live evidence transport and the isolated Windows guest are not enabled.
 
 ## 1. Requirements retained
 

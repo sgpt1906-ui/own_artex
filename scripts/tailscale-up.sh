@@ -175,6 +175,10 @@ if [ "$MODE" = "funnel" ]; then
       0|6|7|28|35|60) ;;
       *) curl_exit=other ;;
     esac
+    # Only coarse booleans/categories leave the diagnostic process. Its input
+    # may contain a private hostname/status and must never be echoed.
+    docker compose -f "$COMPOSE_FILE" exec -T tailscale tailscale funnel status --json 2>/dev/null | \
+      ARTEX_FUNNEL_HOST="$dns_name" python3 scripts/funnel_diagnostics.py >&2 || true
     echo "::error title=tailscale-up::Funnel readiness failed (HTTP=${last_code}, curl_exit=${curl_exit}); private URL and status output withheld" >&2
     exit 1
   fi
