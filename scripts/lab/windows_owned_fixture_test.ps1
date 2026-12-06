@@ -36,7 +36,11 @@ try {
     Write-Output 'PASS: repository-owned Windows EXE ran directly on disposable runner, emitted ordered logs and two private desktop PNG captures; no submitted EXE, ordinary-user isolation, remote control or containment proof'
 } catch {
     $exitCode = if ($null -ne $process -and $process.HasExited) { $process.ExitCode } else { -1 }
-    Write-Output "::error title=Owned Windows desktop runtime::phase=$phase child_exit=$exitCode; fixed fixture only, no submitted input"
+    $exceptionType = $_.Exception.GetType().Name
+    $hresult = $_.Exception.HResult
+    $compilerCodes = @([regex]::Matches(($compilerOutput -join ' '), 'CS[0-9]{4}') | ForEach-Object { $_.Value } | Select-Object -Unique) -join ','
+    $nativeExit = $LASTEXITCODE
+    Write-Output "::error title=Owned Windows desktop runtime::phase=$phase child_exit=$exitCode exception=$exceptionType hresult=$hresult native_exit=$nativeExit compiler_codes=$compilerCodes; fixed fixture only"
     throw
 } finally {
     if ($null -ne $process -and -not $process.HasExited) {
