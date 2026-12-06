@@ -39,7 +39,9 @@ def main():
     fixture=Path(__file__).with_name('windows_owned_fixture_test.ps1')
     PHASE='owned-desktop'
     result=subprocess.run([str(powershell),'-NoProfile','-NonInteractive','-File',str(fixture)],timeout=90)
-    if result.returncode:raise ValueError('owned desktop fixture failed under medium token')
+    if result.returncode:
+        PHASE='owned-desktop-exit-'+str(result.returncode)
+        raise ValueError('owned desktop fixture failed under medium token')
     PHASE='fixed-adapter'
     from windows_host_transport import WindowsHostProcess
     with tempfile.TemporaryDirectory(prefix='artex-medium-probe-') as directory:
