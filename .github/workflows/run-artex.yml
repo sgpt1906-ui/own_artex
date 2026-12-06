@@ -568,7 +568,7 @@ jobs:
                 --work-dir "$PWD" \
                 --retention "$ARTEX_DRIVE_RETENTION"
               if [ -f /tmp/artex-analysis-restore-ok ]; then
-                sudo -u '#10002' -g '#10002' -- env -i PATH=/usr/bin:/bin HOME=/tmp/artex-analysis-runtime/uploader LANG=C.UTF-8 RCLONE_CONFIG=/tmp/artex-analysis-runtime/uploader/rclone.conf                   python3 /tmp/artex-analysis-runtime/host-code/analysis_persistence.py save                   --state-dir "/tmp/artex-analysis-state" --remote "$ARTEX_DRIVE_REMOTE"                   --recipient-file /tmp/artex-analysis-runtime/uploader/recipient
+                sudo -u '#10002' -g '#10002' -- env -i PATH=/usr/local/bin:/usr/bin:/bin HOME=/tmp/artex-analysis-runtime/uploader LANG=C.UTF-8 RCLONE_CONFIG=/tmp/artex-analysis-runtime/uploader/rclone.conf                   python3 /tmp/artex-analysis-runtime/host-code/analysis_persistence.py save                   --state-dir "/tmp/artex-analysis-state" --remote "$ARTEX_DRIVE_REMOTE"                   --recipient-file /tmp/artex-analysis-runtime/uploader/recipient
               fi
               last_ckpt=$(date +%s)
             fi
@@ -609,7 +609,7 @@ jobs:
               quiesce_rc=$?
               if [ "$quiesce_rc" -ne 0 ]; then echo "::error title=Analysis final quiesce::journal_status=$quiesce_rc"; fi
               if [ "$quiesce_rc" -ne 0 ]; then analysis_stop_rc="$quiesce_rc"; fi
-              sudo -u '#10002' -g '#10002' -- env -i PATH=/usr/bin:/bin HOME=/tmp/artex-analysis-runtime/uploader LANG=C.UTF-8 RCLONE_CONFIG=/tmp/artex-analysis-runtime/uploader/rclone.conf                 python3 /tmp/artex-analysis-runtime/host-code/analysis_persistence.py save                 --state-dir "/tmp/artex-analysis-state" --remote "$ARTEX_DRIVE_REMOTE"                 --recipient-file /tmp/artex-analysis-runtime/uploader/recipient
+              sudo -u '#10002' -g '#10002' -- env -i PATH=/usr/local/bin:/usr/bin:/bin HOME=/tmp/artex-analysis-runtime/uploader LANG=C.UTF-8 RCLONE_CONFIG=/tmp/artex-analysis-runtime/uploader/rclone.conf                 python3 /tmp/artex-analysis-runtime/host-code/analysis_persistence.py save                 --state-dir "/tmp/artex-analysis-state" --remote "$ARTEX_DRIVE_REMOTE"                 --recipient-file /tmp/artex-analysis-runtime/uploader/recipient
               analysis_save_rc=$?
               if [ "$analysis_save_rc" -ne 0 ]; then echo "::error title=Analysis final persistence::save_status=$analysis_save_rc"; fi
               if [ "$analysis_stop_rc" -ne 0 ]; then analysis_save_rc="$analysis_stop_rc"; fi

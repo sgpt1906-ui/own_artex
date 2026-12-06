@@ -106,4 +106,8 @@ def main():
 
 if __name__=='__main__':
     try:main()
-    except Exception:raise SystemExit('Private analysis persistence rejected; existing main snapshots untouched') from None
+    except Exception as exc:
+        import evidence_checkpoint
+        name=Path(str(getattr(exc,'filename',''))).name
+        print('::error title=Private analysis persistence::'+json.dumps({'category':type(exc).__name__,'errno':getattr(exc,'errno',None),'missing_tool':name if name in ('age','rclone') else None,'trusted_command':getattr(evidence_checkpoint,'LAST_COMMAND',None)},sort_keys=True))
+        raise SystemExit('Private analysis persistence rejected; existing main snapshots untouched') from None

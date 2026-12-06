@@ -22,7 +22,11 @@ from evidence_store import EvidenceStore
 from quarantine import Store
 
 
+LAST_COMMAND=None
+
 def command(args,timeout=300):
+    global LAST_COMMAND
+    LAST_COMMAND=Path(args[0]).name if Path(args[0]).name in ('age','rclone') else None
     # Trusted external tools still get bounded output and process-group cleanup.
     # Spool privately so an unexpected rclone response cannot exhaust memory.
     with tempfile.TemporaryFile() as output:

@@ -37,17 +37,29 @@ def install(request,token,agent_key=KEY):
     agents=listed.get('agents',[]) if isinstance(listed,dict) else listed
     if not isinstance(agents,list): raise ValueError('invalid agent catalog')
     existing=[row for row in agents if row.get('key')==KEY]
+    pending=False
     if existing:
-        if len(existing)!=1 or existing[0].get('description') not in (DESCRIPTION,LEGACY_DESCRIPTION):
-            raise ValueError('existing analysis agent requires owner review')
-        # Preserve owner prompt/config/visibility edits on subsequent bootstrap.
-        return {'created':False,'agent_key':KEY,'owner_settings_preserved':True,
-                'managed_prompt_review_required':existing[0].get('description')==LEGACY_DESCRIPTION}
-    api('POST','/api/agents',{'key':KEY,'name':NAME,'description':DESCRIPTION+' (provisioning incomplete)'})
+        if len(existing)!=1:raise ValueError('existing analysis agent requires owner review')
+        row=existing[0]
+        if row.get('description') in (DESCRIPTION,LEGACY_DESCRIPTION):
+            return {'created':False,'agent_key':KEY,'owner_settings_preserved':True,
+                    'managed_prompt_review_required':row.get('description')==LEGACY_DESCRIPTION}
+        # Explicit performance recovery only for our exact failed provisioning
+        # marker, untouched managed prompt and cleared bindings. Never replace
+        # an owner-edited agent or re-enable an owner-disabled MCP integration.
+        pending=(KEY=='binary_mobile_performance' and row.get('name')==NAME
+                 and row.get('description')==DESCRIPTION+' (provisioning incomplete)')
+        if not pending:raise ValueError('existing analysis agent requires owner review')
+        saved=api('GET','/api/agents/'+KEY+'/prompt')
+        visibility=api('GET','/api/agents/'+KEY+'/visibility')
+        if saved.get('prompt')!=PROMPT or visibility!={'mcp':[],'skill':[]}:
+            raise ValueError('incomplete analysis agent has owner edits; review required')
+    if not pending:api('POST','/api/agents',{'key':KEY,'name':NAME,'description':DESCRIPTION+' (provisioning incomplete)'})
     try:
-        api('PUT','/api/agents/'+KEY+'/config',{'interactive_shell':False,'web_search':False,'max_turns':0,'run_seconds':0})
-        api('PUT','/api/agents/'+KEY+'/prompt',{'template':PROMPT,'note':'Trusted analysis bootstrap v2'})
-        integration=register(request,token,agents=(KEY,))
+        if not pending:
+            api('PUT','/api/agents/'+KEY+'/config',{'interactive_shell':False,'web_search':False,'max_turns':0,'run_seconds':0})
+            api('PUT','/api/agents/'+KEY+'/prompt',{'template':PROMPT,'note':'Trusted analysis bootstrap v2'})
+        integration=register(request,token,agents=(KEY,),server_name='analysis_lab_performance' if KEY=='binary_mobile_performance' else 'analysis_lab')
         api('PUT','/api/agents/'+KEY+'/visibility',{'mcp':[integration['mcp_id']],'skill':['binary-mobile-analysis']})
         verified=api('GET','/api/agents/'+KEY+'/visibility')
         if verified.get('mcp')!=[integration['mcp_id']] or verified.get('skill')!=['binary-mobile-analysis']:
@@ -59,4 +71,4 @@ def install(request,token,agent_key=KEY):
         except Exception: pass
         raise ValueError('analysis agent bootstrap incomplete; owner review required') from None
     api('PATCH','/api/agents/'+KEY,{'name':NAME,'description':DESCRIPTION})
-    return {'created':True,'agent_key':KEY,'tools':integration['tools'],'unknown_file_execution':False}
+    return {'created':not pending,'recovered_incomplete':pending,'agent_key':KEY,'tools':integration['tools'],'unknown_file_execution':False}

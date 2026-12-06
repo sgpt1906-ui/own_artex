@@ -6,6 +6,7 @@ an API tool. Revocation and local state reservation precede remote cancellation;
 an uncertain request is never repeated automatically. It cannot attest cleanup.
 """
 import argparse
+import json
 from concurrent.futures import ThreadPoolExecutor,as_completed
 from pathlib import Path
 import time
@@ -122,4 +123,7 @@ def main():
 
 if __name__=='__main__':
     try:raise SystemExit(main())
-    except Exception:raise SystemExit('Analysis quiesce incomplete; preserve private state and do not infer cleanup') from None
+    except Exception as exc:
+        text=str(exc).lower()
+        print('::error title=Private analysis quiesce::'+json.dumps({'category':type(exc).__name__,'errno':getattr(exc,'errno',None),'missing_table':'no such table' in text,'missing_column':'no such column' in text,'permission_error':'permission denied' in text,'sqlite_open_error':'unable to open' in text},sort_keys=True))
+        raise SystemExit('Analysis quiesce incomplete; preserve private state and do not infer cleanup') from None

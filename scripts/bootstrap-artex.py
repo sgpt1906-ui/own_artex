@@ -287,7 +287,7 @@ def main() -> int:
     PHASE='analysis-tool-refresh'
     if args.refresh_analysis_tools:
         from lab.register_analysis import refresh_existing as refresh_analysis_tools
-        refreshed = refresh_analysis_tools(request, token)
+        refreshed = refresh_analysis_tools(request, token,server_name='analysis_lab_performance' if os.environ.get('ARTEX_PERFORMANCE_MODE')=='true' else 'analysis_lab')
         print(f"Existing analysis tool discovery refreshed (tools={refreshed['tools']}); owner agent configuration preserved")
 
     if args.enable_analysis_lab:

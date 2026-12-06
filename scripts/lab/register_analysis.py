@@ -15,7 +15,10 @@ SPEC={'name':NAME,'transport':'stdio','command':'python3',
       'env':{},'url':'','enabled':True,'insecure':False,'timeout_seconds':60}
 
 
-def register(request,token,agents=('pentest','planner','worker')):
+def register(request,token,agents=('pentest','planner','worker'),server_name=NAME):
+    if server_name not in ('analysis_lab','analysis_lab_performance'):raise ValueError('fixed integration name required')
+    NAME=server_name
+    spec={**SPEC,'name':NAME}
     def api(method,path,body=None): return request(method,path,body,token=token,timeout=65)[1]
     matches=[row for row in api('GET','/api/mcp').get('servers',[]) if row.get('name')==NAME]
     if len(matches)>1: raise ValueError('ambiguous analysis integration')
@@ -28,7 +31,7 @@ def register(request,token,agents=('pentest','planner','worker')):
             if row.get(key,default)!=SPEC[key]: raise ValueError('conflicting integration not overwritten')
         identity=row.get('id')
     else:
-        identity=api('POST','/api/mcp',dict(SPEC)).get('id'); created=True
+        identity=api('POST','/api/mcp',dict(spec)).get('id'); created=True
     if type(identity) is not int or identity<=0: raise ValueError('invalid integration identity')
     try:
         discovered=api('POST','/api/mcp/'+str(identity)+'/refresh',{})
@@ -37,7 +40,7 @@ def register(request,token,agents=('pentest','planner','worker')):
         if names!=expected: raise ValueError('tool discovery mismatch')
     except Exception:
         if created:
-            try: api('POST','/api/mcp',{**SPEC,'id':identity,'enabled':False})
+            try: api('POST','/api/mcp',{**spec,'id':identity,'enabled':False})
             except Exception: pass
         raise ValueError('analysis discovery failed; no bindings added') from None
     for agent in agents:
@@ -55,9 +58,11 @@ def register(request,token,agents=('pentest','planner','worker')):
     return {'registered':True,'mcp_id':identity,'tools':len(TOOLS),'unknown_file_execution':False}
 
 
-def refresh_existing(request,token):
+def refresh_existing(request,token,server_name=NAME):
+    if server_name not in ('analysis_lab','analysis_lab_performance'):raise ValueError('fixed integration name required')
+    NAME=server_name
     status,listed=request('GET','/api/mcp',token=token,timeout=65)
     matches=[row for row in listed.get('servers',[]) if row.get('name')==NAME]
     if len(matches)!=1 or not matches[0].get('enabled'):
         raise ValueError('only an existing owner-enabled analysis integration may be refreshed')
-    return register(request,token,agents=())
+    return register(request,token,agents=(),server_name=NAME)
