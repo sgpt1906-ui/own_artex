@@ -100,6 +100,17 @@ def main():
                     for profile,plan in current.items():
                         operations=store.db.execute('SELECT method,state FROM operations WHERE session=?',(plan['session_id'],)).fetchall()
                         print('::notice title=Owned performance plan diagnosis::'+json.dumps({'profile':profile,'plan_state':plan['state'],'operations':[{'method':method,'state':state} for method,state in operations]},sort_keys=True))
+                    for profile,plan in current.items():
+                        baseline=store.db.execute('SELECT static_plan FROM plan_dynamic_baseline WHERE plan=?',(plan['plan_id'],)).fetchone()
+                        if baseline and baseline[0]:
+                            linked=store.db.execute('SELECT session FROM analysis_plans WHERE id=?',(baseline[0],)).fetchone()
+                            if linked:
+                                for event in store.events(linked[0])['events']:
+                                    if event['kind']=='warning':
+                                        body=event['body']
+                                        print('::notice title=Owned static prerequisite diagnosis::'+json.dumps({'profile':profile,'phase':body.get('failure_phase'),'category':body.get('failure_category')},sort_keys=True))
+                        allocation=store.db.execute('SELECT state FROM dynamic_allocations WHERE session=?',(plan['session_id'],)).fetchone()
+                        print('::notice title=Owned allocation diagnosis::'+json.dumps({'profile':profile,'allocation_state':allocation[0] if allocation else 'not_reserved'},sort_keys=True))
                     raise ValueError('owned remote plan did not complete')
                 if all(plan['state']=='finished' for plan in current.values()):break
                 time.sleep(2)

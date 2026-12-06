@@ -86,8 +86,15 @@ store.db.close()
         if messages.get('running') is False:finished=True;break
         time.sleep(2)
     if not finished:raise ValueError('live fixture deadline; no resend attempted')
+    # The list API deliberately omits detail. Fetch only this disposable
+    # conversation's error detail for classification; never publish raw text.
+    for item in messages.get('items',[]):
+        if isinstance(item,dict) and (item.get('is_error') or item.get('kind')=='error') and type(item.get('seq')) is int:
+            _,detail=bootstrap.request('GET',f"/api/conversations/{cid}/messages/{item['seq']}",token=auth,timeout=15)
+            item['fixture_private_detail']=detail
     transcript=json.dumps(messages).lower()
     print('::notice title=Owned model turn diagnosis::'+json.dumps({
+        'error_activities':sum(1 for item in messages.get('items',[]) if isinstance(item,dict) and (item.get('is_error') or item.get('kind')=='error')),
         'provider_auth_error':any(marker in transcript for marker in ('unauthorized','invalid api key','http 401','status 401')),
         'provider_rate_limit':any(marker in transcript for marker in ('rate limit','too many requests','http 429','status 429')),
         'provider_model_error':any(marker in transcript for marker in ('model not found','model_not_found','no endpoints')),
