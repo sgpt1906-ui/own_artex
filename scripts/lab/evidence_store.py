@@ -207,7 +207,7 @@ CREATE TABLE IF NOT EXISTS operations(id TEXT PRIMARY KEY, session TEXT NOT NULL
                     self.db.execute('INSERT INTO blobs VALUES (?,?,?,?,?,?)',
                                     (identity,sid,kind,sha256,length,int(time.time())))
                     sequence = self._event(sid,'evidence.created',{'blob_id':identity,'kind':kind,'length':length,'sha256':sha256})
-                return {'blob_id':identity,'sequence':sequence,'length':length,'sha256':sha256}
+                return {'blob_id':identity,'kind':kind,'sequence':sequence,'length':length,'sha256':sha256}
             finally: stage.unlink(missing_ok=True)
 
     def blob(self,sid,identity):

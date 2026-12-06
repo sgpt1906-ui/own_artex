@@ -21,6 +21,25 @@ class PerformancePolicyContracts(unittest.TestCase):
         for variable,value in (('GITHUB_ACTOR','other'),('GITHUB_REPOSITORY','other/repo'),('GITHUB_SHA','main')):
             with patch.dict(os.environ,{**ENV,variable:value},clear=True):
                 with self.assertRaises(ValueError):enabled()
+    def test_worker_publish_uses_real_evidence_upload_acknowledgement(self):
+        import hashlib,io
+        from types import SimpleNamespace
+        from remote_dynamic_worker import Runtime
+        from evidence_store import EvidenceStore
+        with tempfile.TemporaryDirectory() as temporary:
+            store=EvidenceStore(Path(temporary)/'evidence')
+            sid=store.create(str(uuid.uuid4()),'static')['session_id']
+            def request(action,*,raw,kind):
+                self.assertEqual(action,'blob')
+                return store.put_blob(sid,kind,io.BytesIO(raw),len(raw),hashlib.sha256(raw).hexdigest())
+            runtime=object.__new__(Runtime);runtime.remote=SimpleNamespace(request=request)
+            raw=b'\x89PNG\r\n\x1a\nOWNED-TEST'
+            result=runtime.publish('screenshot',raw)
+            self.assertEqual(result['kind'],'screenshot')
+            metadata,path=store.blob(sid,result['blob_id'])
+            self.assertEqual(metadata['sha256'],result['sha256']);self.assertEqual(path.read_bytes(),raw)
+            store.db.close()
+
     def test_bot_requires_verified_running_owner_exact_source_parent(self):
         value={'id':123,'head_sha':'a'*40,'status':'in_progress','event':'workflow_dispatch','actor':{'login':'sgpt1906-ui'},'repository':{'full_name':'sgpt1906-ui/own_artex'},'path':'.github/workflows/lab-performance-e2e.yml'}
         self.assertTrue(verify_parent(value,'123','sgpt1906-ui/own_artex','a'*40))
