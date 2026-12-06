@@ -1,8 +1,9 @@
-# Verification-only application: current-source Go binary + embedded current UI
-# on the existing reviewed runtime tool image. Never published or deployed.
+# Current-source Go/UI and narrow MCP client on the reviewed runtime tool image.
+# Verification and explicit ephemeral performance sessions only; never published.
 FROM artex-source-build:test AS source
 FROM ghcr.io/sgpt1906-ui/own_artex:latest
 COPY --from=source /out/artex /app/artex
+COPY scripts/lab/client.py scripts/lab/mcp_server.py scripts/lab/analysis_mcp.py scripts/lab/quarantine.py /app/lab/
 COPY skills/binary-mobile-analysis /app/skills/binary-mobile-analysis
 ARG ARTEX_REVISION
 LABEL org.opencontainers.image.revision=$ARTEX_REVISION

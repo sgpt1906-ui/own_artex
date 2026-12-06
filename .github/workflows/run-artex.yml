@@ -311,6 +311,7 @@ jobs:
         run: |
           docker build --target build --build-arg ARTEX_REVISION="$GITHUB_SHA" -t artex-source-build:test .
           docker build -f Dockerfile.lab-current-app --build-arg ARTEX_REVISION="$GITHUB_SHA" -t artex-performance-app:session .
+          python3 scripts/lab/verify_current_app.py --image artex-performance-app:session
           echo "ARTEX_IMAGE=artex-performance-app:session" >> "$GITHUB_ENV"
 
       - name: Restore encrypted state from Google Drive (before starting ARTEX)
