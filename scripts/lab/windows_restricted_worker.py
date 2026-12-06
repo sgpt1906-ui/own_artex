@@ -14,7 +14,11 @@ import subprocess
 import sys
 
 
+PHASE="startup"
+
 def launch(config=None,*,self_check=False):
+    global PHASE
+    PHASE="imports"
     if os.name!='nt':raise ValueError('Windows hosted bootstrap required')
     import win32api
     import win32con
@@ -30,14 +34,18 @@ def launch(config=None,*,self_check=False):
             raise ValueError('fixed private worker config required')
     script=Path(__file__).with_name('windows_restricted_probe.py' if self_check else 'remote_dynamic_worker.py').resolve()
     if not script.is_file():raise ValueError('fixed reviewed dynamic worker missing')
+    PHASE="open-token"
     original=win32security.OpenProcessToken(win32api.GetCurrentProcess(),win32con.TOKEN_ALL_ACCESS)
     restricted=None;job=None;process=None;thread=None
     try:
         # DISABLE_MAX_PRIVILEGE | LUA_TOKEN. The child also independently refuses
         # administrative execution before accepting any submitted-file ingress.
+        PHASE="filter-token"
         restricted=win32security.CreateRestrictedToken(original,0x1|0x4,[],[],[])
         integrity=win32security.ConvertStringSidToSid('S-1-16-8192')
+        PHASE="set-integrity"
         win32security.SetTokenInformation(restricted,win32security.TokenIntegrityLevel,(integrity,0x20))
+        PHASE="verify-token"
         observed,_=win32security.GetTokenInformation(restricted,win32security.TokenIntegrityLevel)
         if (win32security.ConvertSidToStringSid(observed)!='S-1-16-8192'
                 or win32security.GetTokenInformation(restricted,win32security.TokenElevation)):
@@ -48,15 +56,19 @@ def launch(config=None,*,self_check=False):
         if not self_check:arguments+=['--config',str(config),'--seconds','18000']
         command=subprocess.list2cmdline(arguments)
         startup=win32process.STARTUPINFO();startup.lpDesktop='winsta0\\default'
+        PHASE="create-job"
         job=win32job.CreateJobObject(None,None)
         limits=win32job.QueryInformationJobObject(job,win32job.JobObjectExtendedLimitInformation)
         limits['BasicLimitInformation']['LimitFlags'] |= win32job.JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE
         win32job.SetInformationJobObject(job,win32job.JobObjectExtendedLimitInformation,limits)
         # Suspend until the job lifetime boundary is installed: no payload or
         # child process may start in a pre-assignment window.
+        PHASE="create-child"
         process,thread,_,_=win32process.CreateProcessAsUser(restricted,None,command,None,None,False,
             win32con.CREATE_SUSPENDED|win32con.CREATE_UNICODE_ENVIRONMENT,environment,str(script.parent),startup)
+        PHASE="assign-job"
         win32job.AssignProcessToJobObject(job,process)
+        PHASE="resume-child"
         win32process.ResumeThread(thread)
         result=win32event.WaitForSingleObject(process,(240 if self_check else 18500)*1000)
         if result!=win32con.WAIT_OBJECT_0:
@@ -85,4 +97,8 @@ def main():
 
 if __name__=='__main__':
     try:raise SystemExit(main())
-    except Exception:raise SystemExit('Restricted Windows worker bootstrap rejected; no admin, VM or shell fallback') from None
+    except Exception as exc:
+        code=getattr(exc,'winerror',None)
+        if type(code) is not int:code=0
+        print('::error title=Windows ordinary-token bootstrap::phase='+PHASE+' type='+type(exc).__name__+' winerror='+str(code)+'; no elevated fallback',flush=True)
+        raise SystemExit('Restricted Windows worker bootstrap rejected; no admin, VM or shell fallback') from None

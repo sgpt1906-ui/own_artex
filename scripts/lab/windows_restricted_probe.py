@@ -15,7 +15,10 @@ import tempfile
 import uuid
 
 
+PHASE="child-token"
+
 def main():
+    global PHASE
     if os.name!='nt' or ctypes.windll.shell32.IsUserAnAdmin():
         raise ValueError('non-administrative Windows child required')
     import win32api
@@ -34,12 +37,15 @@ def main():
     powershell=shutil.which('pwsh.exe')
     if not powershell:raise ValueError('installed PowerShell 7 fixture runner required')
     fixture=Path(__file__).with_name('windows_owned_fixture_test.ps1')
+    PHASE='owned-desktop'
     result=subprocess.run([str(powershell),'-NoProfile','-NonInteractive','-File',str(fixture)],timeout=90)
     if result.returncode:raise ValueError('owned desktop fixture failed under medium token')
+    PHASE='fixed-adapter'
     from windows_host_transport import WindowsHostProcess
     with tempfile.TemporaryDirectory(prefix='artex-medium-probe-') as directory:
         with WindowsHostProcess(Path(directory)/'agent',str(uuid.uuid4()),accept_unisolated_host=True) as agent:
             agent.hello()
+            PHASE='adapter-screen'
             record=agent.call('guest.screen',{},str(uuid.uuid4()))
             raw=agent.download(record['file_id'])
             if (record.get('kind')!='screenshot' or record.get('length')!=len(raw)
@@ -50,4 +56,8 @@ def main():
     return 0
 
 
-if __name__=='__main__':raise SystemExit(main())
+if __name__=='__main__':
+    try:raise SystemExit(main())
+    except Exception as exc:
+        print('::error title=Windows fixed runtime probe::phase='+PHASE+' type='+type(exc).__name__+'; no submitted execution or fallback',flush=True)
+        raise SystemExit(1) from None
