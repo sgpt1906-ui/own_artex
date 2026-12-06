@@ -62,3 +62,11 @@ jobs:
             Write-Output "::error title=Disposable Windows journal regression::$detail"
             throw
           }
+      - name: Run fixed owned Windows EXE and capture disposable desktop evidence
+        shell: pwsh
+        run: |
+          try { & ./scripts/lab/windows_owned_fixture_test.ps1 }
+          catch {
+            Write-Output '::error title=Owned Windows desktop fixture::Fixed harmless desktop observation failed; no submitted EXE or host fallback'
+            throw
+          }
