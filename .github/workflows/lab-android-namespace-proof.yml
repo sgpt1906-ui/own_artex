@@ -11,6 +11,9 @@ on:
         type: boolean
         default: false
         required: true
+  push:
+    branches: [arena/e83b5908-own-artex]
+    paths: [.github/workflows/lab-android-namespace-proof.yml]
 permissions:
   contents: read
 jobs:
@@ -52,6 +55,7 @@ jobs:
         if: always()
         run: |
           rm -rf "$RUNNER_TEMP/artex-offline-sdk" .lab-state/android-fixture
-# DRAFT / UNVERIFIED. No push/PR trigger, secrets, OAuth, package publication,
+# UNVERIFIED until owner dispatch. Registration-only push cannot pass the
+# exact manual input guards. No secrets, OAuth, package publication,
 # artifact/cache upload, submitted APK ingress or activation-variable mutation.
 # SDK terms/media and the source must be reviewed before owner dispatch.

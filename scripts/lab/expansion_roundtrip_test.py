@@ -3,6 +3,8 @@
 import hashlib
 import io
 import os
+import json
+import tarfile
 from pathlib import Path
 import subprocess
 import tempfile
@@ -61,6 +63,20 @@ def main():
         else:raise ValueError('old identity unexpectedly decrypted new locator')
         assert not (root/'must-not-restore').exists()
         for encrypted in remote.rglob('*.age'):assert raw not in encrypted.read_bytes()
+        from analysis_export import export
+        exported=root/'session-export.age'
+        result=export(state,sid,first_recipient,exported)
+        assert result['encrypted'] is True and raw not in exported.read_bytes()
+        decrypted=root/'export.tar'
+        subprocess.run(['age','-d','-i',str(first_key),'-o',str(decrypted),str(exported)],check=True,capture_output=True,timeout=30)
+        with tarfile.open(decrypted,'r:') as archive:
+            manifest=json.load(archive.extractfile('manifest.json'))
+            assert manifest['session']['session_id']==sid and len(manifest['objects'])==1
+            assert archive.extractfile(manifest['objects'][0]['path']).read()==raw
+            assert not any('sqlite' in name or 'payload' in name for name in archive.getnames())
+        wrong=subprocess.run(['age','-d','-i',str(second_key),str(exported)],capture_output=True,timeout=30)
+        assert wrong.returncode!=0 and not wrong.stdout
+        print('PASS: real age-encrypted single-session export, exact indexed evidence, no raw database/payload, wrong-key rejection; no remote delivery implied')
         store.db.close()
         print('PASS: incremental encrypted objects, reuse, fresh restore, independent recipient namespace and old-key rejection; local remote, not Drive')
 
