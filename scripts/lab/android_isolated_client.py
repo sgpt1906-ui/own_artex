@@ -54,7 +54,17 @@ class IsolatedAndroid:
                     'runtime_offline':('offline namespace must contain',),
                     'python_import':('modulenotfounderror','importerror'),
                 }
-                try:startup_diagnostic({key:any(marker in text for marker in values) for key,values in markers.items()})
+                summary={key:any(marker in text for marker in values) for key,values in markers.items()}
+                for line in text.splitlines():
+                    try:record=json.loads(line)
+                    except ValueError:continue
+                    if not isinstance(record,dict):continue
+                    if record.get('artex_runtime_failure') in ('boot_deadline','command_unavailable','command_capacity','emulator_exited','other_rejected'):
+                        summary['engine_failure']=record['artex_runtime_failure']
+                    boot=record.get('artex_boot_diagnostic')
+                    keys={'mentions_boot_completed','mentions_adb_failure','mentions_kvm_error','mentions_graphics_error','mentions_fatal','emulator_running'}
+                    if isinstance(boot,dict) and set(boot)==keys and all(type(value) is bool for value in boot.values()):summary['boot_diagnostic']=boot
+                try:startup_diagnostic(summary)
                 except Exception:pass
             self.close();raise ValueError('isolated Android unavailable; no fallback started') from None
 

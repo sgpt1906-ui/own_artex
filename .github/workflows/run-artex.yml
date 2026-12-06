@@ -418,7 +418,7 @@ jobs:
             echo "- Checkpoint interval: \`${{ inputs.checkpoint_interval_minutes }}m\`"
             echo "- Private URL pointer saved in configured private storage."
             if [ "${{ inputs.show_url_in_summary }}" = "true" ]; then
-              echo "- Public URL: ${ts_url}"
+              echo "- Session URL: ${ts_url}"
             fi
           } >> "$GITHUB_STEP_SUMMARY"
 

@@ -126,6 +126,8 @@ class OfflineAndroid:
         if len(managers)!=1:raise ValueError('one reviewed offline SDK command-line toolset required')
         bounded([str(managers[0]),'create','avd','--force','--name','artex-offline','--package',self.policy['image'],
                  '--device','pixel_6'],timeout=120,input=b'no\n')
+        # Start the namespace-local ADB server explicitly, before the emulator.
+        bounded(['adb','start-server'],timeout=30)
         self.log=(self.root/'emulator.private.log').open('xb')
         self.emulator=subprocess.Popen(['emulator','-avd','artex-offline','-port','5554','-accel','on',
             '-no-window','-gpu','swiftshader_indirect','-no-snapshot-load','-no-snapshot-save','-noaudio',
@@ -149,6 +151,18 @@ class OfflineAndroid:
                 if self.adb('shell','getprop','sys.boot_completed',timeout=10).strip()==b'1':return
             except ValueError:pass
             time.sleep(2)
+        self.log.flush()
+        with (self.root/'emulator.private.log').open('rb') as diagnostic:
+            head=diagnostic.read(32768);diagnostic.seek(max(0,os.fstat(diagnostic.fileno()).st_size-32768));tail=diagnostic.read(32768)
+        text=(head+tail).decode(errors='ignore').lower()
+        print(json.dumps({'artex_boot_diagnostic':{
+            'mentions_boot_completed':'boot completed' in text,
+            'mentions_adb_failure':any(marker in text for marker in ('unable to connect to adb','adb connection failed','adb server is not running')),
+            'mentions_kvm_error':'kvm' in text and any(marker in text for marker in ('permission denied','failed','not available')),
+            'mentions_graphics_error':any(marker in text for marker in ('failed to initialize vulkan','could not initialize opengl','failed to initialize egl')),
+            'mentions_fatal':any(marker in text for marker in ('fatal','panic:')),
+            'emulator_running':self.emulator.poll() is None,
+        }}),file=sys.stderr,flush=True)
         raise ValueError('isolated emulator boot unavailable')
 
     def artifact(self,kind,raw):
@@ -287,4 +301,8 @@ def main():
 
 if __name__=='__main__':
     try:main()
-    except Exception:raise SystemExit('Offline Android runtime rejected; unisolated fallback was not attempted') from None
+    except Exception as exc:
+        known={'isolated emulator boot unavailable':'boot_deadline','Android command unavailable':'command_unavailable',
+               'Android command deadline/output capacity':'command_capacity','isolated emulator exited during boot':'emulator_exited'}
+        print(json.dumps({'artex_runtime_failure':known.get(str(exc),'other_rejected')}),file=sys.stderr,flush=True)
+        raise SystemExit('Offline Android runtime rejected; unisolated fallback was not attempted') from None
