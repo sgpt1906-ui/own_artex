@@ -14,7 +14,7 @@ import subprocess
 import sys
 
 
-def launch(config):
+def launch(config=None,*,self_check=False):
     if os.name!='nt':raise ValueError('Windows hosted bootstrap required')
     import win32api
     import win32con
@@ -22,10 +22,13 @@ def launch(config):
     import win32job
     import win32process
     import win32security
-    config=Path(config)
-    if not config.is_absolute() or not config.is_file() or any(p.is_symlink() for p in (config,*config.parents)):
-        raise ValueError('fixed private worker config required')
-    script=Path(__file__).with_name('remote_dynamic_worker.py').resolve()
+    if self_check:
+        if config is not None:raise ValueError('self-check accepts no worker authority')
+    else:
+        config=Path(config)
+        if not config.is_absolute() or not config.is_file() or any(p.is_symlink() for p in (config,*config.parents)):
+            raise ValueError('fixed private worker config required')
+    script=Path(__file__).with_name('windows_restricted_probe.py' if self_check else 'remote_dynamic_worker.py').resolve()
     if not script.is_file():raise ValueError('fixed reviewed dynamic worker missing')
     original=win32security.OpenProcessToken(win32api.GetCurrentProcess(),win32con.TOKEN_ALL_ACCESS)
     restricted=None;job=None;process=None;thread=None
@@ -41,7 +44,9 @@ def launch(config):
             raise ValueError('filtered token integrity/elevation requirements not met')
         names=('SystemRoot','WINDIR','TEMP','TMP','USERPROFILE','LOCALAPPDATA','APPDATA','PATH','OS','COMSPEC','PROCESSOR_ARCHITECTURE')
         environment={name:os.environ[name] for name in names if name in os.environ}
-        command=subprocess.list2cmdline([sys.executable,str(script),'--config',str(config),'--seconds','18000'])
+        arguments=[sys.executable,str(script)]
+        if not self_check:arguments+=['--config',str(config),'--seconds','18000']
+        command=subprocess.list2cmdline(arguments)
         startup=win32process.STARTUPINFO();startup.lpDesktop='winsta0\\default'
         job=win32job.CreateJobObject(None,None)
         limits=win32job.QueryInformationJobObject(job,win32job.JobObjectExtendedLimitInformation)
@@ -53,7 +58,7 @@ def launch(config):
             win32con.CREATE_SUSPENDED|win32con.CREATE_UNICODE_ENVIRONMENT,environment,str(script.parent),startup)
         win32job.AssignProcessToJobObject(job,process)
         win32process.ResumeThread(thread)
-        result=win32event.WaitForSingleObject(process,18500*1000)
+        result=win32event.WaitForSingleObject(process,(240 if self_check else 18500)*1000)
         if result!=win32con.WAIT_OBJECT_0:
             win32job.TerminateJobObject(job,1)
             raise ValueError('fixed worker deadline exceeded')
@@ -72,8 +77,10 @@ def launch(config):
 
 
 def main():
-    parser=argparse.ArgumentParser();parser.add_argument('--config',required=True)
-    args=parser.parse_args();return launch(args.config)
+    parser=argparse.ArgumentParser()
+    group=parser.add_mutually_exclusive_group(required=True)
+    group.add_argument('--config');group.add_argument('--self-check',action='store_true')
+    args=parser.parse_args();return launch(args.config,self_check=args.self_check)
 
 
 if __name__=='__main__':

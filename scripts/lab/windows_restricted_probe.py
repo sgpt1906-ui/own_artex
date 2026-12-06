@@ -1,0 +1,53 @@
+#!/usr/bin/env python3
+"""Fixed credential-free hosted probe, launched only by the token bootstrap.
+
+No input path, session authority, network, submitted binary or policy fallback.
+Runs the repository-owned fixture and real fixed desktop adapter under the same
+medium token/job launch path as the worker. Not hostile-payload isolation proof.
+"""
+import ctypes
+import hashlib
+import os
+from pathlib import Path
+import subprocess
+import shutil
+import tempfile
+import uuid
+
+
+def main():
+    if os.name!='nt' or ctypes.windll.shell32.IsUserAnAdmin():
+        raise ValueError('non-administrative Windows child required')
+    import win32api
+    import win32con
+    import win32security
+    token=win32security.OpenProcessToken(win32api.GetCurrentProcess(),win32con.TOKEN_QUERY)
+    try:
+        sid,_=win32security.GetTokenInformation(token,win32security.TokenIntegrityLevel)
+        if (win32security.ConvertSidToStringSid(sid)!='S-1-16-8192'
+                or win32security.GetTokenInformation(token,win32security.TokenElevation)):
+            raise ValueError('actual child must be non-elevated medium integrity')
+    finally:token.Close()
+    # The owned fixture uses modern .NET hashing APIs; use installed PowerShell
+    # 7, while WindowsHostProcess deliberately exercises its Windows PowerShell
+    # 5.1 protocol agent separately below. No execution-policy change.
+    powershell=shutil.which('pwsh.exe')
+    if not powershell:raise ValueError('installed PowerShell 7 fixture runner required')
+    fixture=Path(__file__).with_name('windows_owned_fixture_test.ps1')
+    result=subprocess.run([str(powershell),'-NoProfile','-NonInteractive','-File',str(fixture)],timeout=90)
+    if result.returncode:raise ValueError('owned desktop fixture failed under medium token')
+    from windows_host_transport import WindowsHostProcess
+    with tempfile.TemporaryDirectory(prefix='artex-medium-probe-') as directory:
+        with WindowsHostProcess(Path(directory)/'agent',str(uuid.uuid4()),accept_unisolated_host=True) as agent:
+            agent.hello()
+            record=agent.call('guest.screen',{},str(uuid.uuid4()))
+            raw=agent.download(record['file_id'])
+            if (record.get('kind')!='screenshot' or record.get('length')!=len(raw)
+                    or record.get('sha256')!=hashlib.sha256(raw).hexdigest()
+                    or not raw.startswith(b'\x89PNG\r\n\x1a\n')):
+                raise ValueError('medium-token fixed adapter screenshot identity failed')
+    print('PASS: actual child medium integrity/non-elevated; owned EXE, desktop, fixed host adapter and hash-verified screenshot under token/job bootstrap. No submitted execution or isolation proof.',flush=True)
+    return 0
+
+
+if __name__=='__main__':raise SystemExit(main())

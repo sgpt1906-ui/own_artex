@@ -34,7 +34,7 @@ jobs:
   windows-source-contract:
     if: github.repository == 'sgpt1906-ui/own_artex' && github.actor == github.repository_owner
     runs-on: windows-2025
-    timeout-minutes: 5
+    timeout-minutes: 10
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
         with:
@@ -70,3 +70,13 @@ jobs:
             Write-Output '::error title=Owned Windows desktop fixture::Fixed harmless desktop observation failed; no submitted EXE or host fallback'
             throw
           }
+      - name: Install pinned token binding for credential-free runtime probe
+        shell: pwsh
+        run: |
+          python -m pip install --disable-pip-version-check --no-input pywin32==311
+          if ($LASTEXITCODE -ne 0) { throw 'Pinned token binding unavailable' }
+      - name: Verify actual medium-token child and fixed desktop adapter
+        shell: pwsh
+        run: |
+          python scripts/lab/windows_restricted_worker.py --self-check
+          if ($LASTEXITCODE -ne 0) { throw 'Ordinary-user worker bootstrap failed; no elevated fallback' }
