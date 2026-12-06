@@ -132,3 +132,11 @@ termination or cleanup. Read operation/tool states and remote durability before
 proposing subsequent work. Keep an uncertain plan's exact UUID and request body
 after browser reload; do not replace it merely because its acknowledgement was
 lost.
+
+
+For the final assertion, `analysis_finalize` can record that exact finding and
+assemble its immutable report in one model call. It is ordered, not atomic:
+a finding may persist even if report assembly fails. Preserve the finding ID,
+identical body and report ID across uncertain replies. A successful receipt
+checks that the snapshot contains the exact finding digest; it never promotes
+analysis completeness or scope. Existing report snapshots are not rewritten.

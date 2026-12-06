@@ -194,6 +194,14 @@ class HTTPPipelineTests(unittest.TestCase):
         self.assertEqual(claim['operation']['operation_id'],op)
         self.request('/v1/worker/'+self.sid+'/complete',{'operation_id':op,'state':'succeeded','result':{'fixture_only':True}},self.worker)
         self.assertEqual(self.client.call('lab_status',{'session_id':self.sid})['state'],'ready')
+    def test_finalize_tool_through_real_scoped_http(self):
+        body={'category':'limitation','certainty':'unverified','title':'HTTP fixture','detail':'No sample execution','blob_ids':[],'operation_ids':[]}
+        args={'session_id':self.sid,'finding_id':identity(),'report_id':identity(),'body':body}
+        result=self.client.call('analysis_finalize',args)
+        self.assertTrue(result['snapshot_includes_finding']);self.assertFalse(result['full_analysis_complete'])
+        with self.assertRaises(urllib.error.HTTPError):
+            self.request('/v1/sessions/'+self.sid+'/finalize',{key:value for key,value in args.items() if key!='session_id'},self.worker)
+
     def test_wrong_role_wrong_session_rejected(self):
         for path,token in (('/v1/capabilities',self.worker),('/v1/worker/'+self.sid+'/claim',self.caller),('/v1/worker/'+identity()+'/claim',self.worker)):
             with self.assertRaises(urllib.error.HTTPError) as error: self.request(path,{},token)

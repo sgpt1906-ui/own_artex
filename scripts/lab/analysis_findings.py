@@ -60,6 +60,28 @@ CREATE TABLE IF NOT EXISTS analysis_reports(
             store._event(sid,'finding.recorded',{'finding_id':finding_id,'category':body['category'],'certainty':body['certainty'],'sha256':digest,'author_assertion':True})
         return {'finding_id':finding_id,'sha256':digest,'existing':False,'author_assertion':True}
 
+    def finalize(self,sid,finding_id,body,report_id):
+        """Ordered idempotent writes, not atomic; recover with the same IDs.
+
+        Reduces model round trips without inventing findings or promoting scope.
+        Existing report snapshots remain immutable and must include this exact
+        finding digest before a successful combined receipt is returned.
+        """
+        opaque(sid);opaque(finding_id);opaque(report_id)
+        with self.store.lock:
+            finding=self.put(sid,finding_id,body)
+            report=self.report(sid,report_id)
+            metadata,path=self.store.blob(sid,report['blob_id'])
+            raw=path.read_bytes()
+            if hashlib.sha256(raw).hexdigest()!=metadata['sha256']:
+                raise ValueError('final report snapshot integrity mismatch')
+            snapshot=json.loads(raw)
+            if not any(row.get('finding_id')==finding_id and row.get('sha256')==finding['sha256']
+                       for row in snapshot.get('findings',[])):
+                raise ValueError('immutable report does not include exact finding; inspect saved identities')
+            return {'finding':finding,'report':report,'snapshot_includes_finding':True,
+                    'atomic':False,'full_analysis_complete':False}
+
     def catalog(self,sid,after=''):
         opaque(sid)
         if after:opaque(after)

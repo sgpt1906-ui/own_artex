@@ -410,6 +410,8 @@ def handler(controller,config):
                         exact(data,('name','revision','batch_id')); result=controller.registry.invoke(controller,sid,**data)
                     elif action=='finding-put':
                         exact(data,('finding_id','body')); result=controller.findings.put(sid,**data)
+                    elif action=='finalize':
+                        exact(data,('finding_id','body','report_id')); result=controller.findings.finalize(sid,**data)
                     elif action=='findings':
                         exact(data,('after',)); result=controller.findings.catalog(sid,data['after'])
                     elif action=='artifacts':

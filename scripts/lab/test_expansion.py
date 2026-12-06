@@ -168,6 +168,27 @@ class Expansion(unittest.TestCase):
         with self.assertRaises(ValueError):self.controller.findings.put(self.sid,finding,{**body,'detail':'changed'})
         other=self.store.create(uid(),'static',self.sample['sample_id'])['session_id']
         with self.assertRaises(ValueError):self.controller.findings.put(other,uid(),body)
+    def test_finalize_includes_exact_finding_and_recovers_same_snapshot(self):
+        body={'category':'limitation','certainty':'unverified','title':'Owned fixture only','detail':'No execution proof','blob_ids':[],'operation_ids':[]}
+        finding=uid();report=uid()
+        first=self.controller.findings.finalize(self.sid,finding,body,report)
+        second=self.controller.findings.finalize(self.sid,finding,body,report)
+        self.assertEqual(first['report']['blob_id'],second['report']['blob_id'])
+        self.assertTrue(second['snapshot_includes_finding']);self.assertFalse(second['atomic'])
+        self.assertTrue(second['finding']['existing'])
+    def test_finalize_partial_report_failure_keeps_finding_and_recovers(self):
+        body={'category':'limitation','certainty':'unverified','title':'Owned fixture','detail':'Partial writes are explicit','blob_ids':[],'operation_ids':[]}
+        finding=uid();report=uid()
+        with patch.object(self.controller.findings,'report',side_effect=ValueError('injected quota')):
+            with self.assertRaises(ValueError):self.controller.findings.finalize(self.sid,finding,body,report)
+        result=self.controller.findings.finalize(self.sid,finding,body,report)
+        self.assertTrue(result['finding']['existing']);self.assertTrue(result['snapshot_includes_finding'])
+    def test_finalize_cannot_rewrite_or_claim_an_older_report_includes_new_finding(self):
+        body={'category':'limitation','certainty':'unverified','title':'Owned fixture','detail':'Immutable snapshot','blob_ids':[],'operation_ids':[]}
+        report=uid();original=self.controller.findings.report(self.sid,report)
+        with self.assertRaises(ValueError):self.controller.findings.finalize(self.sid,uid(),body,report)
+        self.assertEqual(self.controller.findings.report(self.sid,report)['blob_id'],original['blob_id'])
+
     def test_observed_assertion_requires_evidence(self):
         body={'category':'risk','certainty':'observed','title':'Fixture','detail':'fixture','blob_ids':[],'operation_ids':[]}
         with self.assertRaises(ValueError):self.controller.findings.put(self.sid,uid(),body)

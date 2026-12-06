@@ -62,9 +62,9 @@ store.db.close()
     cid=conversation['id']
     prompt=(f'Complete one owned synthetic-evidence integration exercise, not malware analysis. Existing session UUID {sid}; known log blob UUID {blob}. '
             f'Call analysis_capabilities, lab_status and analysis_evidence to read this evidence. Do not create a session, plan, worker, shell, network target or recipe. '
-            f'Then call analysis_finding_put for this session with finding_id {finding}, category static_indicator, certainty observed, '
+            f'Then call analysis_finalize ONCE for this session with finding_id {finding}, report_id {report}, category static_indicator and certainty observed in its body, '
             f'body with exactly category, certainty, title, detail, blob_ids, operation_ids. Use a bounded title and detail, blob_ids containing only {blob}, operation_ids empty. State accurately that the blob is synthetic text reporting a counter of 2, NOT proof of executable behavior. '
-            f'Call analysis_report for session {sid} with report_id {report}. Finish with the limitations: no EXE/APK execution, no containment proof, no remote durability proof. '
+            'analysis_finalize must persist the finding and report together through its ordered idempotent path; do not spend another turn on a separate report call. Finish with the limitations: no EXE/APK execution, no containment proof, no remote durability proof. '
             'Use only the dedicated private analysis tools. Preserve the supplied immutable IDs on any tool retry.')
     # Non-idempotent ingress happens once. No network-error or timeout replay.
     PHASE='turn-submit-once'
@@ -87,7 +87,7 @@ store.db.close()
         'has_activities':bool(messages.get('items'))},sort_keys=True))
     # Count actual activity tool outcomes; mentions in the prompt/transcript
     # are not tool-call proof. Release only allowlisted names and booleans.
-    allowed=('analysis_capabilities','lab_status','analysis_evidence','analysis_finding_put','analysis_report')
+    allowed=('analysis_capabilities','lab_status','analysis_evidence','analysis_finding_put','analysis_report','analysis_finalize','ExecuteExtraTool','SearchExtraTools')
     outcomes={name:{'calls':0,'results':0,'errors':0} for name in allowed}
     for item in messages.get('items',[]):
         if not isinstance(item,dict):continue

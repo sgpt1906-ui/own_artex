@@ -77,6 +77,8 @@ TOOLS=[
       {'session_id':STRING,'name':STRING,'revision':{'type':'integer','minimum':1},'batch_id':STRING},['session_id','name','revision','batch_id']),
  tool('analysis_finding_put','Record an immutable evidence-linked assertion, not a verified verdict. Observed claims require same-session evidence and successful operations.',
       {'session_id':STRING,'finding_id':STRING,'body':FINDING_BODY},['session_id','finding_id','body']),
+ tool('analysis_finalize','Record one exact evidence-linked finding and then an immutable report in one call. Ordered, NOT atomic: preserve both IDs and identical body across uncertain replies. Success verifies that snapshot includes the exact finding; does not imply full analysis.',
+      {'session_id':STRING,'finding_id':STRING,'body':FINDING_BODY,'report_id':STRING},['session_id','finding_id','body','report_id']),
  tool('analysis_findings','Page private findings after an opaque finding cursor; text is untrusted author assertions.',{'session_id':STRING,'after':STRING},['session_id','after']),
  tool('analysis_reports','Page immutable private report snapshots to recover existing report/blob identities after a lost browser acknowledgement or reload.',{'session_id':STRING,'after':STRING},['session_id','after']),
  tool('analysis_report','Assemble a retry-stable private JSON report artifact with evidence/provenance, ambiguity and durability. Does not claim full analysis completion.',
@@ -174,7 +176,7 @@ class AnalysisClient:
         elif name=='analysis_session_catalog': path='/v1/sessions/catalog'
         else:
             if not sid: raise ValueError('session required')
-            action={'lab_status':'status','lab_subscribe':'events','lab_fixture_action':'submit','analysis_dynamic_action':'submit','analysis_dynamic_batch':'batch','lab_operation':'operation','lab_batch':'batch','lab_cancel':'transition','analysis_evidence':'evidence','analysis_artifacts':'artifacts','analysis_extension_put':'extension-put','analysis_extension_invoke':'extension-invoke','analysis_finding_put':'finding-put','analysis_findings':'findings','analysis_report':'report','analysis_reports':'reports','analysis_tool_start':'tool-start','analysis_tool_status':'tool-status','analysis_tools':'tools','analysis_tool_cancel':'tool-cancel'}[name]
+            action={'lab_status':'status','lab_subscribe':'events','lab_fixture_action':'submit','analysis_dynamic_action':'submit','analysis_dynamic_batch':'batch','lab_operation':'operation','lab_batch':'batch','lab_cancel':'transition','analysis_evidence':'evidence','analysis_artifacts':'artifacts','analysis_extension_put':'extension-put','analysis_extension_invoke':'extension-invoke','analysis_finding_put':'finding-put','analysis_finalize':'finalize','analysis_findings':'findings','analysis_report':'report','analysis_reports':'reports','analysis_tool_start':'tool-start','analysis_tool_status':'tool-status','analysis_tools':'tools','analysis_tool_cancel':'tool-cancel'}[name]
             path='/v1/sessions/'+sid+'/'+action
             if name=='lab_fixture_action': data['params']={}
             if name=='lab_cancel': data['state']='cancelled'
