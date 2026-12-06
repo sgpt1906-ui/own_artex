@@ -77,12 +77,16 @@ def main():
                     '-v',str(root/'secrets/caller-agent')+':/run/lab/caller-token:ro',
                     '-v',str(root/'client.json')+':/run/lab/client.json:ro',
                     '-v',str(Path(__file__).parent.resolve())+':/app/lab:ro',APP_IMAGE)
+            PHASE = 'application-inspection'
             info = json.loads(command('docker','inspect',app).stdout)[0]
+            PHASE = 'application-mount-validation'
             assert not info['HostConfig']['Privileged']
             assert all('pat' not in mount['Destination'].lower() and 'docker.sock' not in mount['Destination'] for mount in info['Mounts'])
             assert all(not value.startswith('ARTEX_LAB_PAT=') for value in info['Config']['Env'])
+            PHASE = 'application-port-binding'
             port = info['NetworkSettings']['Ports']['8787/tcp'][0]
             assert port['HostIp'] == '127.0.0.1'
+            PHASE = 'bootstrap-module-import'
             path = Path(__file__).parents[1]/'bootstrap-artex.py'
             spec = importlib.util.spec_from_file_location('bootstrap', path)
             bootstrap = importlib.util.module_from_spec(spec); spec.loader.exec_module(bootstrap)
@@ -116,6 +120,6 @@ def main():
 
 if __name__ == '__main__':
     try: main()
-    except Exception:
-        print('::error title=Disposable ARTEX MCP::Fixed phase '+PHASE+' failed; private details withheld')
+    except Exception as exc:
+        print('::error title=Disposable ARTEX MCP::Fixed phase '+PHASE+' failed ('+type(exc).__name__+'); private details withheld')
         raise SystemExit('Disposable ARTEX registration test failed; no automatic redispatch') from None
