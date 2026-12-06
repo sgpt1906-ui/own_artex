@@ -49,6 +49,10 @@ def exercise(bootstrap,auth,app,controller):
         bootstrap.upsert_profile(auth,backup,backup_key.strip(),activate=False)
     del entries,extra
     bootstrap.request('PUT','/api/settings',{'llm_pool_enabled':True,'llm_pool_bind_fallback':True,'web_search_enabled':False},token=auth)
+    if use_github:
+        # Narrow disposable fixture, not the owner's managed prompt. Avoid
+        # wasting a free provider's small request quota on unrelated playbooks.
+        bootstrap.request('PUT','/api/agents/binary_mobile/prompt',{'template':'You are the owned evidence verification agent. Use only analysis_evidence and analysis_finalize through SearchExtraTools and ExecuteExtraTool. Read the specified private blob, accurately describe its synthetic content, persist one evidence-linked finding and its report using the exact supplied IDs. No shell, targets, planning, allocation, containment or completeness claims. Never replay uncertain actions.','note':'Disposable compact free-provider fixture only'},token=auth)
     bootstrap.request('PUT','/api/agents/binary_mobile/config',{'interactive_shell':False,'web_search':False,'max_turns':12,'run_seconds':360},token=auth)
     seed='''import json,uuid,hashlib,io
 from evidence_store import EvidenceStore
@@ -87,6 +91,9 @@ store.db.close()
         'provider_auth_error':any(marker in transcript for marker in ('unauthorized','invalid api key','http 401','status 401')),
         'provider_rate_limit':any(marker in transcript for marker in ('rate limit','too many requests','http 429','status 429')),
         'provider_model_error':any(marker in transcript for marker in ('model not found','model_not_found','no endpoints')),
+        'provider_context_error':any(marker in transcript for marker in ('context length','context window','tokens per request','too many tokens','request too large','max_input_tokens')),
+        'provider_entitlement_error':any(marker in transcript for marker in ('status 403','http 403','models permission','not authorized','permission denied','access denied')),
+        'provider_request_error':any(marker in transcript for marker in ('status 400','http 400','status 413','status 422')),
         'provider_transport_error':any(marker in transcript for marker in ('connection refused','context deadline','tls handshake timeout','unexpected eof')),
         'mentions_finding_tool':'analysis_finding_put' in transcript,'mentions_report_tool':'analysis_report' in transcript,
         'has_activities':bool(messages.get('items'))},sort_keys=True))

@@ -51,7 +51,7 @@ def main():
         process_names=[]
         try:
             PHASE='actual-controller-gateway'
-            command('docker','network','create','--internal',network)
+            command('docker','network','create',network)
             command('docker','run','-d','--name',controller,'--network',network,'--network-alias','lab-analysis',
                 '--user',str(os.getuid())+':'+str(os.getgid()),'--read-only','--cap-drop','ALL','--security-opt','no-new-privileges:true',
                 '-p','127.0.0.1::8793','-v',str(state)+':/state','-v',str(workspace)+':/workspace:ro',
@@ -64,8 +64,13 @@ def main():
                 '-p',private_ip+':8793:8793','--entrypoint','python3','artex-lab-analysis:test',
                 '-I','-B','-c',"import sys;sys.path.insert(0,'/opt/lab');from worker_gateway import main;main()",'--mode','dynamic')
             process_names.append(gateway)
+            PHASE='inspect-controller-bindings'
             info=json.loads(command('docker','inspect',controller).stdout)[0]
-            bindings=info['NetworkSettings']['Ports']['8793/tcp']
+            if info.get('State',{}).get('Running') is not True:
+                raw=command('docker','logs',controller).stderr.decode(errors='ignore').lower()
+                print('::notice title=Owned controller startup diagnosis::'+json.dumps({key:marker in raw for key,marker in {'permission_error':'permission denied','policy_error':'dynamic policy','sqlite_error':'sqlite','import_error':'modulenotfounderror'}.items()},sort_keys=True))
+                raise ValueError('owned controller did not remain running')
+            bindings=info.get('NetworkSettings',{}).get('Ports',{}).get('8793/tcp') or []
             if len(bindings)!=1 or bindings[0]['HostIp']!='127.0.0.1':raise ValueError('private caller binding required')
             origin='http://127.0.0.1:'+bindings[0]['HostPort']
             token=root/'caller';token.write_text(caller);token.chmod(0o600)

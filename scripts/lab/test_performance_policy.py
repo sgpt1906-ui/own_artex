@@ -29,6 +29,27 @@ class PerformancePolicyContracts(unittest.TestCase):
         sid=str(uuid.uuid4());key=master(seed,'windows-host','123','a'*40)
         self.assertNotEqual(worker_token(key,sid,'windows-host'),key)
         self.assertEqual(len(boundary('a'*40)),64)
+    def test_actual_worker_materializer_consumes_bootstrap_and_writes_only_scoped_config(self):
+        from prepare_performance_worker import main
+        from types import SimpleNamespace
+        import sys
+        seed='GENERATED-MATERIALIZER-SEED-ONLY'*2
+        sid=str(uuid.uuid4())
+        with tempfile.TemporaryDirectory() as temporary:
+            directory=Path(temporary)/'fresh'
+            argv=['prepare_performance_worker.py','--directory',str(directory),'--session-id',sid,'--profile','android-network','--controller-run-id','123']
+            status={'Self':{'DNSName':'worker.owned.ts.net.'}}
+            with patch.dict(os.environ,{**ENV,'ARTEX_PERFORMANCE_BOOTSTRAP_SEED':seed},clear=True),patch.object(sys,'argv',argv),patch('prepare_performance_worker.subprocess.run',return_value=SimpleNamespace(stdout=json.dumps(status).encode())),patch('performance_policy.socket.gethostbyname',return_value='100.64.1.2'):
+                main()
+                self.assertNotIn('ARTEX_PERFORMANCE_BOOTSTRAP_SEED',os.environ)
+                self.assertNotIn('ARTEX_DYNAMIC_WORKER_MASTER',os.environ)
+                value=json.loads((directory/'worker.json').read_text())
+                expected=worker_token(master(seed,'android-network','123','a'*40),sid,'android-network')
+                self.assertEqual(value['token'],expected);self.assertEqual(value['profile'],'android-network')
+                self.assertNotIn(seed,(directory/'worker.json').read_text())
+                self.assertNotIn(master(seed,'android-network','123','a'*40),(directory/'worker.json').read_text())
+                self.assertEqual((directory/'worker.json').stat().st_mode&0o777,0o600)
+
     def test_origin_is_fixed_to_parent_tailnet_node_and_port(self):
         status={'Self':{'DNSName':'worker.owned.ts.net.'}}
         with patch('performance_policy.socket.gethostbyname',return_value='100.64.1.2') as resolver:

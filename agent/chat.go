@@ -90,7 +90,7 @@ func chatWorkDirSpec(workDir string) string {
 // orchestrator that dispatches work through platform/task tools instead of
 // running shell, file, or HTTP tools itself.
 func isOrchestrationChatAgent(agentKey string) bool {
-	return agentKey == "auto"
+	return agentKey == "auto" || agentKey == "binary_mobile" || agentKey == "binary_mobile_performance"
 }
 
 // chatSystem renders the DB-managed prompt body for agentKey. Custom agents have
