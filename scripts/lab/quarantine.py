@@ -74,7 +74,7 @@ class Store:
             with os.fdopen(lock_fd,'wb') as lock:
                 fcntl.flock(lock,fcntl.LOCK_EX)
                 # Include staged/orphaned payloads in backpressure accounting.
-                objects = list(self.root.glob('*/payload'))
+                objects = [p for p in self.root.iterdir() if p.is_dir() or p.is_symlink()]
                 if len(objects) >= self.max_samples: raise QuarantineError('quarantine object capacity')
                 used = sum(p.stat().st_size for p in self.root.glob('*/*') if p.is_file() and not p.is_symlink())
                 if used+before.st_size+4096 > self.max_store: raise QuarantineError('quarantine storage pressure')
@@ -92,8 +92,8 @@ class Store:
                             if count > self.max_file or used+count+4096 > self.max_store:
                                 raise QuarantineError('quarantine storage pressure')
                             digest.update(chunk); target.write(chunk)
-                        target.flush(); os.fsync(target.fileno())
-                        os.fchmod(target.fileno(),0o400)
+                        target.flush(); os.fchmod(target.fileno(),0o400)
+                        os.fsync(target.fileno())
                     after = os.fstat(source.fileno())
                     if (before.st_ino,before.st_size,before.st_mtime_ns,before.st_ctime_ns) != (after.st_ino,after.st_size,after.st_mtime_ns,after.st_ctime_ns) or count != before.st_size:
                         raise QuarantineError('source changed during import')
@@ -145,7 +145,7 @@ class Store:
             files = [p for p in self.root.glob('*/*') if p.is_file() and not p.is_symlink()]
             if sum(p.stat().st_size for p in files)+len(raw)>self.max_store:
                 raise QuarantineError('quarantine storage pressure')
-            if sum(p.name.startswith('analysis-') for p in files)>=self.max_samples*10:
+            if sum(p.name.startswith(('analysis-','.analysis-')) for p in files)>=self.max_samples*10:
                 raise QuarantineError('report object capacity')
             identity = str(uuid.uuid4())
             path = self.root/metadata['sample_id']/('analysis-'+identity+'.json')
