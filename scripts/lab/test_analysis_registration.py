@@ -74,7 +74,7 @@ class AnalysisRegistrationTests(unittest.TestCase):
         key='binary_mobile_performance';api=FakeAPI()
         api.agents[key]={'key':key,'name':AGENT_NAME,'description':DESCRIPTION+' (provisioning incomplete)'}
         api.prompt[key]={'template':PROMPT};api.config[key]={'max_turns':27,'web_search':False}
-        api.visibility[key]={'mcp':[],'skill':[]}
+        api.visibility[key]={'mcp':None,'skill':[]}
         api.servers=[{**SPEC,'id':10,'enabled':False}]
         result=install(api,'private-token',agent_key=key)
         self.assertTrue(result['recovered_incomplete']);self.assertFalse(result['created'])

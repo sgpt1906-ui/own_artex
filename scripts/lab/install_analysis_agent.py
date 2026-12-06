@@ -52,7 +52,8 @@ def install(request,token,agent_key=KEY):
         if not pending:raise ValueError('existing analysis agent requires owner review')
         saved=api('GET','/api/agents/'+KEY)
         visibility=api('GET','/api/agents/'+KEY+'/visibility')
-        if saved.get('prompt')!=PROMPT or visibility!={'mcp':[],'skill':[]}:
+        if (saved.get('prompt')!=PROMPT or set(visibility)!={'mcp','skill'}
+                or visibility['mcp'] not in (None,[]) or visibility['skill'] not in (None,[])):
             raise ValueError('incomplete analysis agent has owner edits; review required')
     if not pending:api('POST','/api/agents',{'key':KEY,'name':NAME,'description':DESCRIPTION+' (provisioning incomplete)'})
     try:
