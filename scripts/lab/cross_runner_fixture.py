@@ -95,10 +95,12 @@ def controller(directory):
                 if time.monotonic()>deadline: raise ValueError('controller did not start')
                 time.sleep(.25)
         counters=[]
-        for action in ('prepare','launch','observe','advance','observe','screen','logs','stop'):
+        actions=('prepare','launch','observe','advance','observe','screen','logs','stop')
+        PHASE='atomic-fixture-macro'
+        macro=client.call('lab_batch',{'session_id':sid,'batch_id':str(uuid.uuid4()),'steps':['fixture.'+action for action in actions]})
+        if len(macro.get('operation_ids',[]))!=len(actions): raise ValueError('incomplete macro acceptance')
+        for action,identity in zip(actions,macro['operation_ids']):
             PHASE='fixture-'+action
-            identity=str(uuid.uuid4())
-            client.call('lab_fixture_action',{'session_id':sid,'operation_id':identity,'method':'fixture.'+action})
             deadline=time.monotonic()+900
             while True:
                 operation=client.call('lab_operation',{'session_id':sid,'operation_id':identity})
@@ -108,12 +110,14 @@ def controller(directory):
                 time.sleep(1)
             if action=='observe': counters.append(operation['result']['observation']['counter_labels'])
         if counters!=[['Counter: 0'],['Counter: 1']]: raise ValueError('fixture UI transition not observed')
+        waited=client.call('lab_wait',{'session_id':sid,'operation_id':macro['operation_ids'][-1],'seconds':1})
+        if not waited['reached_terminal']: raise ValueError('terminal wait not observed')
         events=client.call('lab_subscribe',{'session_id':sid,'after':0})['events']
         if not any(row['kind']=='evidence.created' and row['body']['kind']=='screenshot' for row in events):
             raise ValueError('missing private screenshot evidence')
         session=client.call('lab_status',{'session_id':sid})
         if session['state']!='finished': raise ValueError('fixture session not finished')
-        print('PASS: private cross-runner fixture actions, cursor events and evidence collection; no unknown-file execution')
+        print('PASS: private cross-runner atomic fixture macro, terminal wait, cursor events and evidence collection; no unknown-file execution')
         return state
     finally:
         process.terminate()
