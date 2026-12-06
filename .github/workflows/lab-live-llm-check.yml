@@ -1,0 +1,42 @@
+name: Real LLM owned-evidence integration (manual opt-in)
+on:
+  workflow_dispatch:
+    inputs:
+      confirm_generated_evidence_only:
+        description: Use configured Numes key for one bounded generated-text investigation; no user state or samples
+        type: boolean
+        default: false
+        required: true
+  push:
+    branches: [arena/e83b5908-own-artex]
+    paths: [.github/workflows/lab-live-llm-check.yml]
+permissions:
+  contents: read
+  packages: read
+jobs:
+  verify:
+    if: github.repository == 'sgpt1906-ui/own_artex' && github.actor == github.repository_owner && inputs.confirm_generated_evidence_only == true
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - name: Prepare disposable app, database and private controller
+        run: |
+          docker pull ghcr.io/sgpt1906-ui/own_artex:latest
+          docker pull postgres:16-alpine@sha256:f2f98726820d0342055351c6e9d36e705f5bfffb3dd53ff556325114b08afb6d
+          docker build -f Dockerfile.lab-analysis -t artex-lab-analysis:test .
+      - name: One real configured model turn with generated evidence and private tools
+        env:
+          NUMES_API_KEY: ${{ secrets.NUMES_API_KEY }}
+          ARTEX_LIVE_LLM_FIXTURE: 'true'
+        run: |
+          sudo --preserve-env=NUMES_API_KEY,ARTEX_LIVE_LLM_FIXTURE python3 scripts/lab/analysis_runtime_test.py
+# No user snapshot restore, PAT, Drive, tailnet, submitted files or published
+# transcripts/artifacts. Provider key is never passed into the analysis controller.

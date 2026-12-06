@@ -1,0 +1,68 @@
+"""Opt-in real model → private MCP → evidence-linked finding/report fixture.
+
+Uses only fixed generated observations in a disposable ARTEX database. The
+provider key stays in trusted-host/app configuration, never the controller or
+sample worker. No user evidence, Drive, PAT, deployment or submitted execution.
+"""
+import json
+import os
+from pathlib import Path
+import time
+import uuid
+
+from runtime_registration_test import command
+
+
+def exercise(bootstrap,auth,app,controller):
+    key=os.environ.pop('NUMES_API_KEY','').strip()
+    if not key:raise ValueError('configured provider key required for explicit live fixture')
+    profile=json.loads((Path(__file__).parents[2]/'config/numes-optimized-profile.json').read_text())
+    profile.update({'name':'Disposable owned-evidence live fixture','max_tokens':2048,
+                    'retry':{'connect':{'attempts':1,'interval_ms':0},'empty':{'attempts':1,'interval_ms':0},'stream':{'attempts':1,'interval_ms':0}}})
+    pid=int(bootstrap.upsert_profile(auth,profile,key,activate=True));del key
+    bootstrap.request('PUT','/api/agents/binary_mobile/config',{'interactive_shell':False,'web_search':False,'max_turns':12,'run_seconds':180},token=auth)
+    seed='''import json,uuid,hashlib,io
+from evidence_store import EvidenceStore
+store=EvidenceStore('/state/evidence')
+sid=store.create(str(uuid.uuid4()),'static')['session_id']
+raw=b'Owned synthetic observation: fixture counter equals 2. This is generated text, not an EXE/APK execution observation.'
+blob=store.put_blob(sid,'log',io.BytesIO(raw),len(raw),hashlib.sha256(raw).hexdigest())
+print(json.dumps({'session_id':sid,'blob_id':blob['blob_id']}))
+store.db.close()
+'''
+    seeded=json.loads(command('docker','exec','-i',controller,'python3','-B','-',input=seed.encode()).stdout)
+    sid=seeded['session_id'];blob=seeded['blob_id'];finding=str(uuid.uuid4());report=str(uuid.uuid4())
+    _,conversation=bootstrap.request('POST','/api/conversations',{'agent_key':'binary_mobile','title':'Owned evidence integration fixture','llm_profile_id':pid,'target_gate':False},token=auth)
+    cid=conversation['id']
+    prompt=(f'Complete one owned synthetic-evidence integration exercise, not malware analysis. Existing session UUID {sid}; known log blob UUID {blob}. '
+            f'Call analysis_capabilities, lab_status and analysis_evidence to read this evidence. Do not create a session, plan, worker, shell, network target or recipe. '
+            f'Then call analysis_finding_put for this session with finding_id {finding}, category static_indicator, certainty observed, '
+            f'blob_ids containing only {blob}, operation_ids empty. State accurately that the blob is synthetic text reporting a counter of 2, NOT proof of executable behavior. '
+            f'Call analysis_report for session {sid} with report_id {report}. Finish with the limitations: no EXE/APK execution, no containment proof, no remote durability proof. '
+            'Use only the dedicated private analysis tools. Preserve the supplied immutable IDs on any tool retry.')
+    # Non-idempotent ingress happens once. No network-error or timeout replay.
+    code,_=bootstrap.request('POST',f'/api/conversations/{cid}/messages',{'message':prompt},token=auth,timeout=30)
+    if code!=202:raise ValueError('live fixture turn not accepted')
+    deadline=time.monotonic()+210;finished=False
+    while time.monotonic()<deadline:
+        _,messages=bootstrap.request('GET',f'/api/conversations/{cid}/messages?since=0',token=auth,timeout=15)
+        if messages.get('running') is False:finished=True;break
+        time.sleep(2)
+    if not finished:raise ValueError('live fixture deadline; no resend attempted')
+    verify=f'''import json,hashlib
+from evidence_store import EvidenceStore
+store=EvidenceStore('/state/evidence')
+sid={sid!r};blob={blob!r};fid={finding!r};rid={report!r}
+row=store.db.execute('SELECT body FROM analysis_findings WHERE id=? AND session=?',(fid,sid)).fetchone()
+assert row,'model did not persist the requested finding'
+body=json.loads(row[0]);assert blob in body['blob_ids'] and body['certainty']=='observed'
+row=store.db.execute('SELECT blob FROM analysis_reports WHERE id=? AND session=?',(rid,sid)).fetchone()
+assert row,'model did not persist the requested report'
+meta,path=store.blob(sid,row[0]);raw=path.read_bytes();assert hashlib.sha256(raw).hexdigest()==meta['sha256']
+report=json.loads(raw);assert any(item['finding_id']==fid for item in report['findings'])
+assert report['scope']['full_analysis_complete'] is False
+store.db.close()
+print('PASS: real configured model persisted same-session evidence-linked finding and immutable report through private tools; generated text only, not sample execution or autonomous allocation')
+'''
+    result=command('docker','exec','-i',controller,'python3','-B','-',input=verify.encode())
+    print(result.stdout.decode().strip())

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Real disposable ARTEX dedicated-agent/MCP integration, no PAT or LLM calls."""
+"""Real disposable ARTEX integration. No PAT; real LLM fixture is explicit opt-in."""
 import importlib.util
 import json
 import os
@@ -85,7 +85,11 @@ print('PASS: actual ARTEX executor private MCP import, static session and eviden
 '''
             result=command('docker','exec','--user','10001:10001','--workdir','/app/lab','-i',app,'python3','-B','-',input=source.encode())
             print(result.stdout.decode().strip())
-            print('PASS: actual ARTEX auth, dedicated no-shell analysis agent, MCP discovery, visibility and idempotent installation; no LLM or sample execution')
+            if os.environ.get('ARTEX_LIVE_LLM_FIXTURE')=='true':
+                PHASE='live-owned-evidence-model-tools-report'
+                from live_llm_fixture import exercise
+                exercise(bootstrap,auth,app,controller)
+            print('PASS: actual ARTEX auth, dedicated no-shell analysis agent, MCP discovery, visibility and idempotent installation; registration checks alone do not prove LLM reasoning or sample execution')
         finally:
             for name in (app,controller,pg): subprocess.run(['docker','rm','-fv',name],capture_output=True,timeout=45)
             for name in reversed(networks): subprocess.run(['docker','network','rm',name],capture_output=True,timeout=30)
