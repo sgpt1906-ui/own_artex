@@ -135,6 +135,21 @@ class WorkflowSecurity(unittest.TestCase):
         self.assertNotIn('subprocess',step['run']);self.assertNotIn('urllib',step['run'])
         self.assertNotIn('os.environ.items',step['run']);self.assertNotIn('GITHUB_TOKEN',step['run'])
 
+    def test_independent_browser_requires_owned_opt_in_and_separates_two_runners(self):
+        data=yaml.safe_load((ROOT/'.github/workflows/lab-private-browser-check.yml').read_text())
+        self.assertEqual(data['permissions'],{'contents':'read','packages':'read'})
+        self.assertEqual(set(data['jobs']),{'host','peer'})
+        for name,job in data['jobs'].items():
+            self.assertEqual(job['runs-on'],'ubuntu-24.04')
+            self.assertNotIn('needs',job)
+            self.assertIn('github.actor == github.repository_owner',job['if'])
+            self.assertIn('inputs.confirm_owned_private_http == true',job['if'])
+            self.assertNotIn('env',job)
+            self.assertEqual(sum('LAB_BROWSER_BOOTSTRAP_SEED' in step.get('env',{}) for step in job['steps']),1)
+            for step in job['steps']:
+                self.assertNotIn('ARTEX_LAB_PAT',str(step));self.assertNotIn('ARTEX_DRIVE',str(step))
+                self.assertNotIn('upload-artifact',step.get('uses',''))
+
     def test_worker_key_bootstrap_is_owner_exact_sha_and_never_overwrites(self):
         data=yaml.safe_load((ROOT/'.github/workflows/lab-worker-key-bootstrap.yml').read_text())
         self.assertEqual(data['permissions'],{'contents':'read'})
