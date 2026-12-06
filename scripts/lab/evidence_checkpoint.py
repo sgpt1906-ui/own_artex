@@ -5,11 +5,14 @@ Remote cursor advances only after encrypted upload AND remote size verification.
 Uses an existing private rclone config and age recipient. No credentials in args.
 """
 import argparse
+import fcntl
 import hashlib
 import json
 import os
 from pathlib import Path
 import shutil
+import signal
+import time
 import subprocess
 import tarfile
 import tempfile
@@ -20,12 +23,37 @@ from quarantine import Store
 
 
 def command(args,timeout=300):
-    result=subprocess.run(args,stdout=subprocess.PIPE,stderr=subprocess.DEVNULL,timeout=timeout)
-    if result.returncode: raise ValueError('checkpoint command failed: '+Path(args[0]).name+' '+args[1]+' exit='+str(result.returncode))
-    return result.stdout
+    # Trusted external tools still get bounded output and process-group cleanup.
+    # Spool privately so an unexpected rclone response cannot exhaust memory.
+    with tempfile.TemporaryFile() as output:
+        process=subprocess.Popen(args,stdout=output,stderr=subprocess.DEVNULL,start_new_session=True)
+        try:
+            deadline=time.monotonic()+timeout
+            while process.poll() is None:
+                if time.monotonic()>=deadline or os.fstat(output.fileno()).st_size>8*1024**2:
+                    raise ValueError('trusted persistence command deadline/output capacity')
+                time.sleep(.05)
+            if process.returncode or os.fstat(output.fileno()).st_size>8*1024**2:
+                raise ValueError('trusted persistence command failed: '+Path(args[0]).name)
+            output.seek(0);return output.read(8*1024**2+1)
+        finally:
+            if process.poll() is None:
+                try:os.killpg(process.pid,signal.SIGKILL)
+                except ProcessLookupError:pass
+                process.wait(timeout=10)
 
 
-def publish(state,remote,recipient_file):
+def publish(state,remote,recipient_file,publish_catalog=False):
+    state=Path(state)
+    if not state.is_absolute() or any(p.is_symlink() for p in (state,*state.parents)) or state.stat().st_mode&0o077 or state.stat().st_uid!=os.getuid():
+        raise ValueError('private owned checkpoint state required')
+    fd=os.open(state/'.evidence-uploader.lock',os.O_WRONLY|os.O_CREAT|os.O_NOFOLLOW,0o600)
+    with os.fdopen(fd,'wb') as lock:
+        fcntl.flock(lock,fcntl.LOCK_EX|fcntl.LOCK_NB)
+        return _publish(state,remote,recipient_file,publish_catalog)
+
+
+def _publish(state,remote,recipient_file,publish_catalog=False):
     state=Path(state)
     store=EvidenceStore(state/'evidence')
     try:
@@ -96,6 +124,10 @@ def publish(state,remote,recipient_file):
             verified=command(['rclone','hashsum','SHA-256',destination,'--download'],timeout=600).decode().split()
             if not verified or verified[0].lower()!=expected.hexdigest():
                 raise ValueError('remote checkpoint integrity mismatch')
+            if publish_catalog:
+                from evidence_catalog import publish_locator
+                publish_locator(remote,recipient,identity,expected.hexdigest(),encrypted.stat().st_size,
+                                manifest['sequence'],temporary)
             store.acknowledge(manifest['sequence'],identity)
             return {'bundle_id':identity,'sequence':manifest['sequence'],'encrypted_bytes':encrypted.stat().st_size}
     finally:

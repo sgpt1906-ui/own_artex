@@ -33,7 +33,9 @@ def allowed(name):
     return False
 
 
-def restore(archive_path,destination,max_bytes=10*1024**3,max_objects=200000):
+def restore(archive_path,destination,max_bytes=10*1024**3,max_objects=200000,expected_sequence=None):
+    if expected_sequence is not None and (type(expected_sequence) is not int or expected_sequence<0):
+        raise ValueError('expected restore cursor required')
     destination=Path(destination)
     if not destination.is_absolute() or destination.exists() or any(p.is_symlink() for p in destination.parents):
         raise ValueError('fresh private restore destination required')
@@ -45,6 +47,10 @@ def restore(archive_path,destination,max_bytes=10*1024**3,max_objects=200000):
                 if member.isdir() and member.name in ('index','samples','blobs'): continue
                 if not member.isfile() or not allowed(member.name) or member.name in seen:
                     raise ValueError('unsupported archive member')
+                parts=PurePosixPath(member.name).parts
+                limit=512*1024**2 if member.name=='index/evidence.sqlite3' or parts[-1]=='payload' else 32*1024**2
+                if parts[-1]=='metadata.json':limit=65536
+                if member.size>limit:raise ValueError('restore member capacity')
                 seen.add(member.name); used+=member.size; count+=1
                 if member.size<0 or used>max_bytes or count>max_objects: raise ValueError('restore capacity')
                 target=stage/member.name
@@ -58,13 +64,18 @@ def restore(archive_path,destination,max_bytes=10*1024**3,max_objects=200000):
                     output.flush(); os.fsync(output.fileno())
                 target.chmod(0o600)
         manifest=json.loads((stage/'index/manifest.json').read_text())
-        if not isinstance(manifest,dict) or manifest.get('version')!=1 or not isinstance(manifest.get('blobs'),list):
+        if not isinstance(manifest,dict) or manifest.get('version')!=1 or not isinstance(manifest.get('blobs'),list) or len(manifest['blobs'])>100000 or type(manifest.get('sequence')) is not int or manifest['sequence']<0:
             raise ValueError('invalid checkpoint manifest')
+        if expected_sequence is not None and manifest['sequence']!=expected_sequence:
+            raise ValueError('restored locator cursor mismatch before state installation')
         dbpath=stage/'index/evidence.sqlite3'
         from contextlib import closing
         with closing(sqlite3.connect('file:'+str(dbpath)+'?mode=ro',uri=True)) as db:
             if db.execute('PRAGMA integrity_check').fetchone()!=('ok',): raise ValueError('invalid restored database')
-            rows=db.execute('SELECT id,sha256,length FROM blobs ORDER BY id').fetchall()
+            sequence=db.execute('SELECT coalesce(max(seq),0) FROM events').fetchone()[0]
+            if sequence!=manifest['sequence']:raise ValueError('checkpoint manifest journal cursor mismatch')
+            sample_ids=[row[0] for row in db.execute('SELECT DISTINCT sample_id FROM sessions WHERE sample_id IS NOT NULL')]
+            rows=db.execute('SELECT id,sha256,length FROM blobs ORDER BY id LIMIT 100001').fetchall()
             indexed=[{'id':r[0],'sha256':r[1],'length':r[2]} for r in rows]
             if manifest['blobs']!=indexed: raise ValueError('checkpoint index mismatch')
         expected=set()
@@ -87,6 +98,7 @@ def restore(archive_path,destination,max_bytes=10*1024**3,max_objects=200000):
                 for chunk in iter(lambda:source.read(1024**2),b''): digest.update(chunk)
             if digest.hexdigest()!=metadata['sha256']: raise ValueError('restored sample integrity mismatch')
             payload.chmod(0o400)
+        for sample_id in sample_ids:samples.item(opaque(sample_id))
         evidence=stage/'evidence'; evidence.mkdir(mode=0o700)
         (stage/'blobs').mkdir(mode=0o700,exist_ok=True)
         os.rename(stage/'blobs',evidence/'blobs')
@@ -97,6 +109,24 @@ def restore(archive_path,destination,max_bytes=10*1024**3,max_objects=200000):
             with db:
                 db.execute('DELETE FROM worker_keys')
                 db.execute("UPDATE operations SET state='ambiguous' WHERE state='running'")
+                tables={row[0] for row in db.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+                if 'allocations' in tables:
+                    # Restored credentials are revoked. Never silently provision
+                    # a new worker for a prior in-flight dynamic allocation.
+                    db.execute("UPDATE allocations SET state='restored_blocked' WHERE state NOT IN ('completed','rejected')")
+                    db.execute("UPDATE sessions SET state='lost',revision=revision+1 WHERE state='requested' AND id IN (SELECT session FROM allocations WHERE state='restored_blocked')")
+                db.execute("UPDATE sessions SET state='lost',revision=revision+1 WHERE state IN ('starting','ready','active','draining')")
+                db.execute("UPDATE operations SET state='cancelled' WHERE state='queued' AND session IN (SELECT id FROM sessions WHERE state='lost')")
+                if 'tool_worker_keys' in tables:
+                    db.execute('DELETE FROM tool_worker_keys')
+                if 'tool_allocations' in tables:
+                    db.execute("UPDATE tool_allocations SET state='restored_blocked' WHERE state NOT IN ('completed','rejected')")
+                if 'trusted_services' in tables:
+                    db.execute('UPDATE trusted_services SET enabled=0')
+                if 'static_tool_jobs' in tables:
+                    db.execute("UPDATE static_tool_jobs SET state='ambiguous' WHERE state IN ('allocated','running','cancel_requested')")
+                if 'analysis_plans' in tables:
+                    db.execute("UPDATE analysis_plans SET state='blocked',revision=revision+1,reason='restored in-flight worker requires explicit reconciliation' WHERE state NOT IN ('finished','failed','cancelled','lost','blocked') AND session IN (SELECT id FROM sessions WHERE state='lost')")
         (stage/'index/manifest.json').unlink(); (stage/'index').rmdir()
         os.rename(stage,destination)
         # TemporaryDirectory tolerates its original path having been renamed.

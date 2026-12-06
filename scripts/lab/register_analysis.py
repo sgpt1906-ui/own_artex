@@ -53,3 +53,11 @@ def register(request,token,agents=('pentest','planner','worker')):
         if sorted(verified.get('mcp') or [])!=sorted(desired) or (verified.get('skill') or [])!=skills:
             raise ValueError('analysis binding verification failed')
     return {'registered':True,'mcp_id':identity,'tools':len(TOOLS),'unknown_file_execution':False}
+
+
+def refresh_existing(request,token):
+    status,listed=request('GET','/api/mcp',token=token,timeout=65)
+    matches=[row for row in listed.get('servers',[]) if row.get('name')==NAME]
+    if len(matches)!=1 or not matches[0].get('enabled'):
+        raise ValueError('only an existing owner-enabled analysis integration may be refreshed')
+    return register(request,token,agents=())

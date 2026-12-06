@@ -11,13 +11,16 @@ import json
 import os
 from pathlib import Path
 import time
+import signal
+import threading
 
 from evidence_store import EvidenceStore
 from quarantine import Store
 from static_runner import analyze_stored
+from trusted_services import Lease
 
 
-def process_one(root):
+def process_one(root,cancel=None):
     root=Path(root)
     evidence=EvidenceStore(root/'evidence')
     samples=Store(root/'samples')
@@ -32,7 +35,8 @@ def process_one(root):
     phase='restricted_worker'
     try:
         if not session['sample_id']: raise ValueError('static session requires sample')
-        report=analyze_stored(samples,session['sample_id'])
+        report=analyze_stored(samples,session['sample_id'],cancel=cancel)
+        if cancel is not None and cancel.is_set():raise ValueError('trusted static service stopping')
         session=evidence.transition(sid,'ready',session['revision'])
         session=evidence.transition(sid,'active',session['revision'])
         phase='save_report'
@@ -47,7 +51,7 @@ def process_one(root):
         current=evidence.session(sid)
         if current['state'] not in ('cancelled','failed','finished'):
             evidence.event(sid,'warning',{'message':'Static worker failed or session changed; partial evidence may exist','failure_phase':phase,'failure_category':type(exc).__name__})
-            evidence.transition(sid,'failed',current['revision'])
+            evidence.transition(sid,'lost' if cancel is not None and cancel.is_set() else 'failed',current['revision'])
     finally: evidence.db.close()
     return True
 
@@ -57,9 +61,15 @@ def main():
     parser.add_argument('--state-dir',required=True)
     parser.add_argument('--once',action='store_true')
     args=parser.parse_args(); os.umask(0o077)
-    while True:
-        process_one(args.state_dir)
-        if args.once: break
-        time.sleep(2)
+    stop=threading.Event()
+    for number in (signal.SIGTERM,signal.SIGINT):signal.signal(number,lambda *_:stop.set())
+    health=EvidenceStore(Path(args.state_dir)/'evidence')
+    try:
+        with Lease(health,'static-base',['bounded-static-triage']):
+            while not stop.is_set():
+                process_one(args.state_dir,cancel=stop)
+                if args.once: break
+                stop.wait(2)
+    finally:health.db.close()
 
 if __name__=='__main__': main()

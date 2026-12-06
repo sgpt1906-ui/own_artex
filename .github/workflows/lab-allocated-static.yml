@@ -1,0 +1,69 @@
+name: Allocated private static toolbox (disabled until reviewed)
+run-name: Allocated private static ${{ inputs.job_id }}
+on:
+  workflow_dispatch:
+    inputs:
+      job_id:
+        description: Controller-reserved canonical tool job UUID; no filenames or credentials
+        required: true
+        type: string
+      expected_sha:
+        description: Exact reviewed source commit; moved branch refused
+        required: true
+        type: string
+      image_ref:
+        description: Exact independently approved toolbox OCI digest
+        required: true
+        type: string
+      confirm_static_only:
+        description: Fixed no-network static parser only; never sample execution
+        required: true
+        type: boolean
+        default: false
+permissions:
+  contents: read
+  packages: read
+jobs:
+  worker:
+    if: vars.ARTEX_ALLOCATED_STATIC_ENABLED == 'true' && github.actor == github.repository_owner && inputs.confirm_static_only == true && github.sha == inputs.expected_sha && inputs.image_ref == vars.ARTEX_STATIC_TOOLBOX_IMAGE
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - name: Join private static-worker network
+        uses: tailscale/github-action@064b10558093f38325e838ddea35486bdc6b1d5c
+        with:
+          log-mode: quiet
+          args: --accept-dns=false --accept-routes=false
+          oauth-client-id: ${{ secrets.TS_STATIC_OAUTH_CLIENT_ID }}
+          oauth-secret: ${{ secrets.TS_STATIC_OAUTH_CLIENT_SECRET }}
+          tags: ${{ vars.ARTEX_ALLOCATED_STATIC_TAG }}
+          hostname: artex-static-${{ github.run_id }}-${{ github.run_attempt }}
+      - name: Fetch independently approved static parser image before sample ingress
+        env:
+          APPROVED_IMAGE: ${{ vars.ARTEX_STATIC_TOOLBOX_IMAGE }}
+          GHCR_READ_TOKEN: ${{ github.token }}
+        run: |
+          python3 -c 'import os,re; assert re.fullmatch(r"ghcr\.io/[a-z0-9_.-]+/[a-z0-9_./-]+@sha256:[0-9a-f]{64}",os.environ["APPROVED_IMAGE"])'
+          printf '%s' "$GHCR_READ_TOKEN" | docker --config "$RUNNER_TEMP/artex-static-registry" login ghcr.io -u "$GITHUB_ACTOR" --password-stdin > /dev/null
+          docker --config "$RUNNER_TEMP/artex-static-registry" pull "$APPROVED_IMAGE" > /dev/null
+          rm -rf "$RUNNER_TEMP/artex-static-registry"
+      - name: Write only job-scoped private worker authority
+        env:
+          ARTEX_WORKER_DERIVATION_KEY: ${{ secrets.ARTEX_STATIC_WORKER_DERIVATION_KEY }}
+          ARTEX_ALLOCATED_CONTROLLER_ORIGIN: ${{ vars.ARTEX_ALLOCATED_CONTROLLER_ORIGIN }}
+          ARTEX_STATIC_TOOLBOX_IMAGE: ${{ vars.ARTEX_STATIC_TOOLBOX_IMAGE }}
+          ARTEX_STATIC_JOB: ${{ inputs.job_id }}
+        run: python3 scripts/lab/prepare_allocated_tool_worker.py --job-id "$ARTEX_STATIC_JOB" --output "$RUNNER_TEMP/static-worker.json"
+      - name: Enforce actual allocation requirements then serve one private static job
+        run: python3 scripts/lab/remote_static_worker.py --config "$RUNNER_TEMP/static-worker.json" --state-dir "$RUNNER_TEMP/artex-static-state"
+      - name: Delete private worker authority and local sample
+        if: always()
+        run: |
+          rm -f "$RUNNER_TEMP/static-worker.json"
+          rm -rf "$RUNNER_TEMP/artex-static-state" "$RUNNER_TEMP/artex-static-registry"
+# BUILD ONLY / UNVERIFIED. Manual dispatch only; no automatic push/PR trigger.
+# Independent static-worker OAuth client/tag and derivation master required.
+# No PAT, Drive key, public artifacts, cache upload or sample command inputs.

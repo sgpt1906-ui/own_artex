@@ -131,6 +131,8 @@ def main() -> int:
                     help="Explicit experimental analysis MCP registration; requires separately provisioned private controller")
     ap.add_argument("--install-analysis-agent", action="store_true",
                     help="Explicitly install a capability-gated dedicated analysis agent after private-controller provisioning")
+    ap.add_argument("--refresh-analysis-tools", action="store_true",
+                    help="Refresh an existing enabled analysis integration without changing agent visibility or owner prompts")
     args = ap.parse_args()
     BASE = args.base_url.rstrip("/")
 
@@ -264,6 +266,11 @@ def main() -> int:
         from lab.install_analysis_agent import install as install_analysis_agent
         installed = install_analysis_agent(request, token)
         print(f"Dedicated analysis agent configured (created={installed['created']}, unknown_file_execution=False)")
+
+    if args.refresh_analysis_tools:
+        from lab.register_analysis import refresh_existing as refresh_analysis_tools
+        refreshed = refresh_analysis_tools(request, token)
+        print(f"Existing analysis tool discovery refreshed (tools={refreshed['tools']}); owner agent configuration preserved")
 
     if args.enable_analysis_lab:
         from lab.register_analysis import register as register_analysis

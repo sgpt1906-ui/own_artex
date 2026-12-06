@@ -22,6 +22,13 @@ from evidence_store import EvidenceStore, encoded
 from quarantine import Store, opaque
 from transport import BoundedServer
 from worker import unique_object
+from extension_registry import Registry
+from analysis_plans import Plans
+from sample_inventory import Inventory
+from analysis_findings import Findings
+from static_tool_jobs import ToolJobs
+from trusted_services import status as trusted_service_status
+from tool_worker_protocol import ToolWorkerProtocol
 
 ACTIONS = {
     'fixture.prepare':set(), 'fixture.launch':set(), 'fixture.observe':set(),
@@ -42,6 +49,29 @@ class Controller:
         self.evidence = EvidenceStore(self.root/'evidence',recover=True)
         self.workspace = Path(workspace)
         self.upload_lock = threading.Lock()
+        self.inventory = Inventory(self.evidence,self.samples)
+        self.registry = Registry(self.evidence)
+        self.plans = Plans(self)
+        self.findings = Findings(self.evidence)
+        self.tool_jobs = ToolJobs(self.evidence)
+        self.tool_workers = ToolWorkerProtocol(self)
+        self.plan_engine_enabled = False
+        self.static_plan_tools_enabled = False
+
+    def capabilities(self):
+        services=trusted_service_status(self.evidence)
+        allocation=services.get('allocator',{}).get('host_service_active',False)
+        return {'experimental':True,'unknown_file_execution':False,'profiles':['static','android-fixture'],
+                'transport':'private network required','automatic_dispatch':allocation,
+                'fixture_worker_provisioning':'trusted allocator active; guest readiness not implied' if allocation else 'trusted operator or independently configured allocator required',
+                'deterministic_plan_engine':self.plan_engine_enabled,
+                'new_static_plans_request_supplemental_tools':self.static_plan_tools_enabled,
+                'remote_static_tool_allocator_active':services.get('static-allocator',{}).get('host_service_active',False),
+                'private_extensions':['declarative-static-recipe','declarative-fixture-recipe','skill-markdown'],
+                'executable_plugins':False,'supplemental_static_tools':['pefile','lief','yara','disassemble'],
+                'tool_installation_implied':False,'trusted_host_services':services,
+                'draft_profiles':{'android-offline':'unverified; disabled; not registered','windows-offline':'unverified; disabled; not registered'},
+                'durability':self.evidence.durability()}
 
     def reconcile(self,stale_seconds=120):
         if type(stale_seconds) is not int or stale_seconds<60: raise ValueError('heartbeat grace policy')
@@ -213,11 +243,11 @@ def handler(controller,config):
             # supplied in private config; production provisioning uses expiring rows.
             expected=config['workers'].get(sid,'')
             return bool(expected) and hmac.compare_digest(supplied.encode(),expected.encode())
-        def body(self):
+        def body(self,limit=65536):
             lengths = self.headers.get_all('Content-Length',[])
             if len(lengths)!=1 or self.headers.get('Transfer-Encoding'): raise ValueError('ambiguous framing')
             length = int(lengths[0])
-            if not 0<length<=65536 or self.headers.get_content_type()!='application/json': raise ValueError('invalid message')
+            if not 0<length<=limit or self.headers.get_content_type()!='application/json': raise ValueError('invalid message')
             raw = self.rfile.read(length)
             if len(raw)!=length: raise ValueError('short body')
             return json.loads(raw,object_pairs_hook=unique_object,
@@ -245,6 +275,7 @@ def handler(controller,config):
                                     if not raw: raise ValueError('incomplete sample upload')
                                     target.write(raw); remaining-=len(raw)
                             result=controller.samples.import_file(Path(directory),'payload.bin')
+                            controller.inventory.record(result)
                     return self.reply(200,result)
                 if len(parts)!=6 or parts[1:3]!=['v1','worker'] or parts[4]!='blob':
                     raise ValueError('unknown upload route')
@@ -265,6 +296,19 @@ def handler(controller,config):
         def do_POST(self):
             try:
                 parts = self.path.split('/')
+                if len(parts)==5 and parts[1:3]==['v1','tool-worker']:
+                    job_id=opaque(parts[3]);action=parts[4]
+                    authorization=self.headers.get('Authorization','')
+                    if len(authorization)>1024 or not controller.tool_workers.authorize(job_id,authorization):
+                        return self.reply(401,{'error':'unauthorized'})
+                    data=self.body(2*1024**2+4096 if action=='complete' else 65536)
+                    if action=='describe':exact(data,());result=controller.tool_workers.describe(job_id)
+                    elif action=='read':exact(data,('offset',));result=controller.tool_workers.read(job_id,data['offset'])
+                    elif action=='heartbeat':exact(data,());result=controller.tool_workers.heartbeat(job_id)
+                    elif action=='complete':exact(data,('report',));result=controller.tool_workers.complete(job_id,data['report'])
+                    elif action=='fail':exact(data,('category',));result=controller.tool_workers.fail(job_id,data['category'])
+                    else:raise ValueError('unknown tool worker route')
+                    return self.reply(200,result)
                 worker = len(parts)>=5 and parts[1:3]==['v1','worker']
                 sid = opaque(parts[3]) if worker else None
                 if not self.authorized(sid): return self.reply(401,{'error':'unauthorized'})
@@ -285,10 +329,24 @@ def handler(controller,config):
                         result=controller.evidence.put_blob(sid,data['kind'],io.BytesIO(raw),len(raw),data['sha256'])
                     else: raise ValueError('unknown worker route')
                 elif self.path=='/v1/capabilities':
-                    exact(data,()); result={'experimental':True,'unknown_file_execution':False,'profiles':['static','android-fixture'],
-                        'transport':'private network required','automatic_dispatch':False,'fixture_worker_provisioning':'trusted operator required','durability':controller.evidence.durability()}
+                    exact(data,()); result=controller.capabilities()
+                elif self.path=='/v1/extensions/list':
+                    exact(data,('after',)); result=controller.registry.catalog(data['after'])
+                elif self.path=='/v1/extensions/get':
+                    exact(data,('name','revision')); result=controller.registry.get(**data)
+                elif self.path=='/v1/plans/create':
+                    exact(data,('plan_id','profile','sample_id')); result=controller.plans.create(**data)
+                elif self.path=='/v1/plans/list':
+                    exact(data,('after',)); result=controller.plans.catalog(data['after'])
+                elif self.path=='/v1/plans/status':
+                    exact(data,('plan_id',)); result=controller.plans.get(data['plan_id'])
+                elif self.path=='/v1/plans/cancel':
+                    exact(data,('plan_id','revision')); result=controller.plans.cancel(**data)
+                elif self.path=='/v1/samples/list':
+                    exact(data,('after',)); result=controller.inventory.catalog(data['after'])
                 elif self.path=='/v1/samples/import':
                     exact(data,('relative_path',)); result=controller.samples.import_file(controller.workspace,data['relative_path'])
+                    controller.inventory.record(result)
                 elif self.path=='/v1/sessions/create':
                     exact(data,('task_id','profile','sample_id'))
                     if data['sample_id'] is not None: controller.samples.item(data['sample_id'])
@@ -309,6 +367,26 @@ def handler(controller,config):
                         exact(data,('operation_id','method','params')); result=controller.submit(sid,**data)
                     elif action=='batch':
                         exact(data,('batch_id','steps')); result=controller.batch(sid,**data)
+                    elif action=='extension-put':
+                        exact(data,('name','kind','body','expected_revision')); result=controller.registry.put(sid,**data)
+                    elif action=='extension-invoke':
+                        exact(data,('name','revision','batch_id')); result=controller.registry.invoke(controller,sid,**data)
+                    elif action=='finding-put':
+                        exact(data,('finding_id','body')); result=controller.findings.put(sid,**data)
+                    elif action=='findings':
+                        exact(data,('after',)); result=controller.findings.catalog(sid,data['after'])
+                    elif action=='reports':
+                        exact(data,('after',)); result=controller.findings.reports(sid,data['after'])
+                    elif action=='report':
+                        exact(data,('report_id',)); result=controller.findings.report(sid,data['report_id'])
+                    elif action=='tool-start':
+                        exact(data,('job_id','tool')); result=controller.tool_jobs.enqueue(sid,**data)
+                    elif action=='tool-status':
+                        exact(data,('job_id',)); result=controller.tool_jobs.get(sid,data['job_id'])
+                    elif action=='tools':
+                        exact(data,('after',)); result=controller.tool_jobs.catalog(sid,data['after'])
+                    elif action=='tool-cancel':
+                        exact(data,('job_id','expected_state')); result=controller.tool_jobs.cancel(sid,**data)
                     elif action=='operation':
                         exact(data,('operation_id',)); result=controller.operation(sid,data['operation_id'])
                     elif action=='evidence':
@@ -335,6 +413,8 @@ def main():
     parser.add_argument('--workspace',required=True)
     parser.add_argument('--bind',default='127.0.0.1')
     parser.add_argument('--port',type=int,default=8793)
+    parser.add_argument('--enable-plan-engine',action='store_true',help='Unverified opt-in deterministic static/harmless-fixture coordinator')
+    parser.add_argument('--enable-static-plan-tools',action='store_true',help='Unverified opt-in fixed parser selection for newly reserved static plans; requires separate trusted toolbox consumer')
     args=parser.parse_args(); os.umask(0o077)
     import fcntl
     root=Path(args.state_dir)
@@ -343,12 +423,17 @@ def main():
     lock=os.open(root/'.controller-lock',os.O_WRONLY|os.O_CREAT|os.O_NOFOLLOW,0o600)
     fcntl.flock(lock,fcntl.LOCK_EX|fcntl.LOCK_NB)
     controller=Controller(args.state_dir,args.workspace)
+    controller.plan_engine_enabled=args.enable_plan_engine
+    controller.static_plan_tools_enabled=args.enable_plan_engine and args.enable_static_plan_tools
     server=BoundedServer((args.bind,args.port),handler(controller,read_config(args.config)))
     stop=threading.Event()
     def supervise():
         while not stop.wait(15):
-            try: controller.reconcile()
-            except Exception: pass  # Never emit private state or replay an action.
+            activities=[controller.reconcile,controller.inventory.reconcile,controller.tool_jobs.reconcile]
+            if controller.plan_engine_enabled:activities.append(controller.plans.tick)
+            for activity in activities:
+                try:activity()
+                except Exception:pass  # One optional subsystem cannot stall other supervision.
     thread=threading.Thread(target=supervise,daemon=True); thread.start()
     try: server.serve_forever()
     finally:

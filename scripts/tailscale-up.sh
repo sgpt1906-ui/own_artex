@@ -134,6 +134,12 @@ if ! docker compose -f "$COMPOSE_FILE" exec -T tailscale wget -qO- "${TARGET_URL
   exit 1
 fi
 
+# BUILD-ONLY candidate: never enabled implicitly. Certificate-service errors
+# remain failures, not a reason to expose unauthenticated HTTP or switch modes.
+if [ "$MODE" = "funnel" ] && [ "${TS_PREFETCH_CERTIFICATE:-false}" = "true" ]; then
+  python3 scripts/funnel_certificate.py --compose-file "$COMPOSE_FILE" >&2
+fi
+
 case "$MODE" in
   funnel)
     if ! docker compose -f "$COMPOSE_FILE" exec -T tailscale tailscale funnel --bg "$TARGET_URL" >/dev/null 2>&1; then

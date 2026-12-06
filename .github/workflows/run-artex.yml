@@ -19,6 +19,11 @@ on:
         options:
           - funnel
           - serve
+      prefetch_funnel_certificate:
+        description: "Unverified opt-in certificate warm-up before public Funnel exposure; never falls back to private Serve"
+        type: boolean
+        required: false
+        default: false
       confirm_fresh_install:
         description: "Allow starting an empty database ONLY if Google Drive has no existing snapshot yet"
         required: false
@@ -34,6 +39,27 @@ on:
         required: false
         default: false
         type: boolean
+      enable_analysis_experimental:
+        description: "BUILD-ONLY experimental private static/harmless-fixture overlay; additionally requires exact reviewed-SHA repository gate"
+        type: boolean
+        required: false
+        default: false
+      analysis_worker_mode:
+        description: "UNVERIFIED private worker allocation; additionally requires reviewed ingress SHA, ACL policy, matching independent secrets and child-workflow gates"
+        type: choice
+        required: false
+        default: none
+        options: [none, fixture, static, both]
+      analysis_static_plan_tools:
+        description: "UNVERIFIED deterministic supplemental parser selection for new static plans; requires a separately configured toolbox worker"
+        type: boolean
+        required: false
+        default: false
+      analysis_allow_empty:
+        description: "Permit first-install analysis state only if dedicated encrypted evidence locator is absent"
+        type: boolean
+        required: false
+        default: false
       image_tag:
         description: "GHCR image tag to run"
         required: false
@@ -296,6 +322,46 @@ jobs:
           docker compose -f /tmp/artex-compose-lab.json pull lab-broker
           docker compose -f /tmp/artex-compose-lab.json up -d lab-broker
 
+      - name: Restore and configure explicitly reviewed experimental analysis overlay
+        if: inputs.enable_analysis_experimental
+        env:
+          REVIEWED_ANALYSIS_SHA: ${{ vars.ARTEX_ANALYSIS_REVIEWED_SHA }}
+          ARTEX_DRIVE_RCLONE_CONFIG: ${{ secrets.ARTEX_DRIVE_RCLONE_CONFIG }}
+          ARTEX_SNAPSHOT_AGE_RECIPIENT: ${{ secrets.ARTEX_SNAPSHOT_AGE_RECIPIENT }}
+          ANALYSIS_ALLOW_EMPTY: ${{ inputs.analysis_allow_empty }}
+          ANALYSIS_WORKER_MODE: ${{ inputs.analysis_worker_mode }}
+          ANALYSIS_STATIC_PLAN_TOOLS: ${{ inputs.analysis_static_plan_tools }}
+        run: |
+          set -euo pipefail
+          if [ "$REVIEWED_ANALYSIS_SHA" != "$GITHUB_SHA" ]; then
+            echo "Experimental analysis is unreviewed for this immutable source revision; refusing activation."
+            exit 1
+          fi
+          image_revision="$(docker image inspect "$ARTEX_IMAGE" --format '{{ index .Config.Labels "org.opencontainers.image.revision" }}')"
+          if [ "$image_revision" != "$GITHUB_SHA" ]; then
+            echo "Experimental analysis requires an application image built from the exact reviewed source SHA."
+            exit 1
+          fi
+          analysis_state="/tmp/artex-analysis-state"
+          sudo install -d -m 0700 -o 10002 -g 10002 /tmp/artex-analysis-inbox
+          restore_flags=()
+          if [ "$ANALYSIS_ALLOW_EMPTY" = "true" ]; then restore_flags+=(--allow-empty); fi
+          RCLONE_CONFIG="$ARTEX_RCLONE_CONFIG" python3 scripts/lab/analysis_persistence.py restore             --state-dir "$analysis_state" --remote "$ARTEX_DRIVE_REMOTE"             --identity-file /tmp/artex-age.key "${restore_flags[@]}"
+          touch /tmp/artex-analysis-restore-ok
+          analysis_overlay_flags=()
+          case "$ANALYSIS_WORKER_MODE" in
+            none|'') ;;
+            static|fixture|both) analysis_overlay_flags+=(--worker-gateway "$ANALYSIS_WORKER_MODE") ;;
+            *) echo "Unsupported private worker configuration"; exit 1 ;;
+          esac
+          if [ "$ANALYSIS_STATIC_PLAN_TOOLS" = "true" ]; then analysis_overlay_flags+=(--enable-static-plan-tools); fi
+          sudo --preserve-env=ARTEX_DRIVE_RCLONE_CONFIG,ARTEX_SNAPSHOT_AGE_RECIPIENT,ARTEX_IMAGE,ARTEX_RUNNER_IMAGE,ARTEX_WORKER_IMAGE,ARTEX_EGRESS_PROXY_IMAGE,ARTEX_LAB_CONTROL_IMAGE             python3 scripts/lab/prepare_analysis_overlay.py             --runtime-dir /tmp/artex-analysis-runtime --state-dir "$analysis_state"             --workspace /tmp/artex-analysis-inbox --base-compose "$ARTEX_COMPOSE_FILE"             --output /tmp/artex-compose-analysis.json --enable-plan-engine "${analysis_overlay_flags[@]}"
+          docker build -f Dockerfile.lab-analysis -t artex-lab-analysis:session .
+          docker build -f Dockerfile.lab-static -t artex-lab-static:test .
+          echo "ARTEX_COMPOSE_FILE=/tmp/artex-compose-analysis.json" >> "$GITHUB_ENV"
+          docker compose -f /tmp/artex-compose-analysis.json up -d lab-analysis
+          sudo python3 scripts/lab/start_host_service.py --runtime-dir /tmp/artex-analysis-runtime --state-dir "$analysis_state" --service static-daemon
+
       - name: Start ARTEX privately and bootstrap auth + LLM pool
         env:
           ARTEX_ADMIN_PASSWORD: ${{ secrets.ARTEX_ADMIN_PASSWORD }}
@@ -303,6 +369,7 @@ jobs:
           EXTRA_API_KEYS_JSON: ${{ secrets.EXTRA_API_KEYS_JSON }}
           APPLY_NUMES_CONFIG: ${{ inputs.apply_numes_config }}
           ENABLE_LAB_PREFLIGHT: ${{ inputs.enable_lab_preflight }}
+          ENABLE_ANALYSIS_EXPERIMENTAL: ${{ inputs.enable_analysis_experimental }}
         run: |
           set -euo pipefail
           docker compose -f "$ARTEX_COMPOSE_FILE" up -d artex-runner artex
@@ -313,6 +380,9 @@ jobs:
           fi
           if [ "$ENABLE_LAB_PREFLIGHT" = "true" ]; then
             boot_flags+=(--enable-lab-preflight)
+          fi
+          if [ "$ENABLE_ANALYSIS_EXPERIMENTAL" = "true" ]; then
+            boot_flags+=(--install-analysis-agent --refresh-analysis-tools)
           fi
           python3 scripts/bootstrap-artex.py \
             --base-url "http://127.0.0.1:8787" \
@@ -326,6 +396,7 @@ jobs:
           TS_OAUTH_CLIENT_SECRET: ${{ secrets.TS_OAUTH_CLIENT_SECRET }}
           TS_OAUTH_TAG: ${{ vars.TS_OAUTH_TAG || 'tag:artex' }}
           TS_EXPOSE_MODE: ${{ inputs.tailscale_mode }}
+          TS_PREFETCH_CERTIFICATE: ${{ inputs.prefetch_funnel_certificate }}
         run: |
           set -euo pipefail
           ts_url="$(bash scripts/tailscale-up.sh)"
@@ -349,6 +420,29 @@ jobs:
               echo "- Public URL: ${ts_url}"
             fi
           } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Configure independently reviewed private worker allocation
+        if: inputs.enable_analysis_experimental && inputs.analysis_worker_mode != 'none' && inputs.analysis_worker_mode != ''
+        env:
+          ANALYSIS_WORKER_MODE: ${{ inputs.analysis_worker_mode }}
+          ARTEX_WORKER_INGRESS_REVIEWED_SHA: ${{ vars.ARTEX_WORKER_INGRESS_REVIEWED_SHA }}
+          ARTEX_WORKER_ACL_REVIEWED: ${{ vars.ARTEX_WORKER_ACL_REVIEWED }}
+          ARTEX_ALLOCATED_CONTROLLER_ORIGIN: ${{ vars.ARTEX_ALLOCATED_CONTROLLER_ORIGIN }}
+          ARTEX_STATIC_TOOLBOX_IMAGE: ${{ vars.ARTEX_STATIC_TOOLBOX_IMAGE }}
+          ARTEX_LAB_PAT: ${{ secrets.ARTEX_LAB_PAT }}
+          ARTEX_WORKER_DERIVATION_KEY: ${{ secrets.ARTEX_WORKER_DERIVATION_KEY }}
+          ARTEX_STATIC_WORKER_DERIVATION_KEY: ${{ secrets.ARTEX_STATIC_WORKER_DERIVATION_KEY }}
+        run: |
+          set -euo pipefail
+          sudo --preserve-env=ARTEX_LAB_PAT,ARTEX_WORKER_DERIVATION_KEY,ARTEX_STATIC_WORKER_DERIVATION_KEY,ARTEX_WORKER_INGRESS_REVIEWED_SHA,ARTEX_WORKER_ACL_REVIEWED,ARTEX_ALLOCATED_CONTROLLER_ORIGIN,ARTEX_STATIC_TOOLBOX_IMAGE,GITHUB_SHA,GITHUB_REPOSITORY,GITHUB_REF_NAME \
+            python3 scripts/lab/prepare_analysis_allocators.py --runtime-dir /tmp/artex-analysis-runtime --mode "$ANALYSIS_WORKER_MODE"
+          bash scripts/lab/configure_worker_ingress.sh enable
+          case "$ANALYSIS_WORKER_MODE" in
+            fixture|both) sudo python3 scripts/lab/start_host_service.py --runtime-dir /tmp/artex-analysis-runtime --state-dir /tmp/artex-analysis-state --service fixture-allocator ;;
+          esac
+          case "$ANALYSIS_WORKER_MODE" in
+            static|both) sudo python3 scripts/lab/start_host_service.py --runtime-dir /tmp/artex-analysis-runtime --state-dir /tmp/artex-analysis-state --service static-allocator ;;
+          esac
 
       - name: Run session watch loop (10m checkpoints + Stop & Save signal polling)
         env:
@@ -386,6 +480,9 @@ jobs:
                 --compose-file "$ARTEX_COMPOSE_FILE" \
                 --work-dir "$PWD" \
                 --retention "$ARTEX_DRIVE_RETENTION"
+              if [ -f /tmp/artex-analysis-restore-ok ]; then
+                sudo -u '#10002' -g '#10002' -- env -i PATH=/usr/bin:/bin HOME=/tmp/artex-analysis-runtime/uploader LANG=C.UTF-8 RCLONE_CONFIG=/tmp/artex-analysis-runtime/uploader/rclone.conf                   python3 /tmp/artex-analysis-runtime/host-code/analysis_persistence.py save                   --state-dir "/tmp/artex-analysis-state" --remote "$ARTEX_DRIVE_REMOTE"                   --recipient-file /tmp/artex-analysis-runtime/uploader/recipient
+              fi
               last_ckpt=$(date +%s)
             fi
 
@@ -408,8 +505,27 @@ jobs:
             echo "Stopping artex cleanly before final encrypted snapshot..."
             docker compose -f "$ARTEX_COMPOSE_FILE" stop -t 30 artex || true
             docker compose -f "$ARTEX_COMPOSE_FILE" stop -t 15 artex-runner || true
-            if [ "$ARTEX_COMPOSE_FILE" = /tmp/artex-compose-lab.json ]; then
+            if [ "${{ inputs.enable_lab_preflight }}" = "true" ]; then
               docker compose -f "$ARTEX_COMPOSE_FILE" stop -t 20 lab-broker || true
+            fi
+
+            if [ -f /tmp/artex-analysis-restore-ok ]; then
+              docker compose -f "$ARTEX_COMPOSE_FILE" stop -t 20 lab-analysis || true
+              analysis_stop_rc=0
+              for analysis_service in fixture-allocator static-allocator static-daemon; do
+                sudo python3 scripts/lab/stop_host_service.py --runtime-dir /tmp/artex-analysis-runtime --service "$analysis_service" --seconds 45
+                stopped_rc=$?
+                if [ "$stopped_rc" -ne 0 ]; then analysis_stop_rc="$stopped_rc"; fi
+              done
+              sudo -u '#10002' -g '#10002' -- env -i PATH=/usr/bin:/bin HOME=/tmp/artex-analysis-runtime LANG=C.UTF-8 \
+                python3 /tmp/artex-analysis-runtime/host-code/quiesce_analysis.py --runtime-dir /tmp/artex-analysis-runtime --state-dir /tmp/artex-analysis-state
+              quiesce_rc=$?
+              if [ "$quiesce_rc" -ne 0 ]; then analysis_stop_rc="$quiesce_rc"; fi
+              sudo -u '#10002' -g '#10002' -- env -i PATH=/usr/bin:/bin HOME=/tmp/artex-analysis-runtime/uploader LANG=C.UTF-8 RCLONE_CONFIG=/tmp/artex-analysis-runtime/uploader/rclone.conf                 python3 /tmp/artex-analysis-runtime/host-code/analysis_persistence.py save                 --state-dir "/tmp/artex-analysis-state" --remote "$ARTEX_DRIVE_REMOTE"                 --recipient-file /tmp/artex-analysis-runtime/uploader/recipient
+              analysis_save_rc=$?
+              if [ "$analysis_stop_rc" -ne 0 ]; then analysis_save_rc="$analysis_stop_rc"; fi
+            else
+              analysis_save_rc=0
             fi
 
             python3 scripts/snapshot_manager.py save \
@@ -421,6 +537,7 @@ jobs:
               --work-dir "$PWD" \
               --retention "$ARTEX_DRIVE_RETENTION"
             save_rc=$?
+            if [ "$analysis_save_rc" -ne 0 ]; then save_rc="$analysis_save_rc"; fi
 
             python3 scripts/snapshot_manager.py control clear-stop \
               --remote "$ARTEX_DRIVE_REMOTE" \
@@ -433,4 +550,9 @@ jobs:
           docker compose -f "$ARTEX_COMPOSE_FILE" --profile tailscale down --volumes --remove-orphans || true
           rm -rf /tmp/artex-rclone.conf /tmp/artex-age.key /tmp/artex-current-url.txt /tmp/artex-restore-ok .env data keys
           sudo rm -rf /tmp/artex-compose-lab.json "$RUNNER_TEMP/artex-lab-runtime" .lab-runtime-state
+          if [ "${save_rc:-1}" -eq 0 ]; then
+            sudo rm -rf /tmp/artex-analysis-runtime /tmp/artex-compose-analysis.json "/tmp/artex-analysis-state" /tmp/artex-analysis-inbox /tmp/artex-analysis-restore-ok
+          else
+            echo "A final save failed; private analysis state retained until runner disposal, never uploaded publicly."
+          fi
           exit "$save_rc"

@@ -65,8 +65,16 @@ class WorkflowSecurity(unittest.TestCase):
         self.assertNotIn('ARTEX_LAB_PAT',job.get('env',{}))
         steps = job['steps']
         token_steps = [step for step in steps if 'ARTEX_LAB_PAT' in step.get('env',{})]
-        self.assertEqual(len(token_steps),1)
+        self.assertEqual(len(token_steps),2)
         self.assertEqual(token_steps[0]['if'],'inputs.enable_lab_preflight')
+        self.assertEqual(token_steps[1]['if'],"inputs.enable_analysis_experimental && inputs.analysis_worker_mode != 'none' && inputs.analysis_worker_mode != ''")
+        self.assertIs(triggers['workflow_dispatch']['inputs']['enable_analysis_experimental']['default'],False)
+        self.assertEqual(triggers['workflow_dispatch']['inputs']['analysis_worker_mode']['default'],'none')
+        allocation = token_steps[1]['run']
+        self.assertIn('prepare_analysis_allocators.py',allocation)
+        self.assertNotIn('GITHUB_ENV',allocation)
+        self.assertNotIn('docker run',allocation)
+        self.assertNotIn('docker compose',allocation)
         restore = next(i for i,step in enumerate(steps) if step.get('name','').startswith('Restore encrypted'))
         bootstrap = steps.index(token_steps[0])
         start = next(i for i,step in enumerate(steps) if step.get('name','').startswith('Start ARTEX privately'))

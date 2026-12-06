@@ -11,6 +11,8 @@ import socket
 import stat
 import uuid
 
+from quarantine import opaque
+
 MAX_MESSAGE=256*1024
 
 class GuestMonitor:
@@ -20,11 +22,21 @@ class GuestMonitor:
             raise ValueError('private local guest directory required')
         mode=self.root.stat()
         if mode.st_uid!=os.getuid() or mode.st_mode&0o077: raise ValueError('private owned guest directory required')
+        if type(timeout) not in (int,float) or not 0<timeout<=60:raise ValueError('bounded monitor RPC timeout required')
         self.timeout=timeout
 
     def command(self,name,arguments=None):
         if name not in ('query-status','screendump','system_powerdown','quit'):
             raise ValueError('unsupported guest monitor operation')
+        if name=='screendump':
+            if not isinstance(arguments,dict) or set(arguments)!={'filename','format'} or arguments['format']!='ppm':
+                raise ValueError('fixed private screenshot arguments required')
+            target=Path(arguments['filename'])
+            if target.parent!=self.root or not target.name.startswith('screen-') or not target.name.endswith('.ppm'):
+                raise ValueError('private generated screenshot path required')
+            opaque(target.name[7:-4])
+            if target.exists() or target.is_symlink():raise ValueError('fresh private screenshot path required')
+        elif arguments not in (None,{}):raise ValueError('guest monitor operation accepts no arguments')
         path=self.root/'qmp.sock'; info=path.lstat()
         if not stat.S_ISSOCK(info.st_mode) or info.st_uid!=os.getuid(): raise ValueError('private local monitor socket required')
         with socket.socket(socket.AF_UNIX,socket.SOCK_STREAM) as connection:

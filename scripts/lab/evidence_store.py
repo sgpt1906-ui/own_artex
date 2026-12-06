@@ -195,15 +195,19 @@ CREATE TABLE IF NOT EXISTS operations(id TEXT PRIMARY KEY, session TEXT NOT NULL
                     'remote_committed_at':row[1] if row else None,'bundle_id':row[2] if row else None,
                     'evidence_at_risk':maximum>(row[0] if row else 0)}
 
-    def checkpoint(self,destination):
+    def checkpoint(self,destination,deadline_seconds=120):
         """Online database snapshot + immutable-blob manifest; caller encrypts bundle."""
+        if type(deadline_seconds) is not int or not 1<=deadline_seconds<=600:raise ValueError('checkpoint RPC deadline policy')
+        deadline=time.monotonic()+deadline_seconds
+        def progress(*_):
+            if time.monotonic()>deadline:raise TimeoutError('online checkpoint deadline')
         destination = Path(destination)
         destination.mkdir(mode=0o700,parents=True,exist_ok=False)
         with self.lock:
             dbpath = destination/'evidence.sqlite3'
             from contextlib import closing
             with closing(sqlite3.connect(dbpath)) as target:
-                self.db.backup(target)
+                self.db.backup(target,pages=128,progress=progress,sleep=.05)
                 target.execute('PRAGMA journal_mode=DELETE')
                 rows = target.execute('SELECT id,sha256,length FROM blobs ORDER BY id').fetchall()
                 sequence = target.execute('SELECT coalesce(max(seq),0) FROM events').fetchone()[0]

@@ -27,7 +27,7 @@ func analysisRoute(method, action string) bool {
 		return false
 	}
 	switch action {
-	case "capabilities", "samples/import", "sessions/create", "sessions/list":
+	case "capabilities", "samples/import", "samples/list", "sessions/create", "sessions/list", "extensions/list", "extensions/get", "plans/create", "plans/list", "plans/status", "plans/cancel":
 		return true
 	}
 	parts := strings.Split(action, "/")
@@ -39,7 +39,7 @@ func analysisRoute(method, action string) bool {
 		return false
 	}
 	switch parts[2] {
-	case "status", "events", "transition", "submit", "batch", "operation", "evidence":
+	case "status", "events", "transition", "submit", "batch", "operation", "evidence", "extension-put", "extension-invoke", "finding-put", "findings", "report", "reports", "tool-start", "tool-status", "tools", "tool-cancel":
 		return true
 	}
 	return false

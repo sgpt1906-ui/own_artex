@@ -4,6 +4,12 @@ import { useEffect, useRef, useState } from "react";
 
 import { apiFetch } from "@/lib/api-fetch";
 
+import { AnalysisAgentLaunch } from "./analysis-agent-launch";
+import { AnalysisResultsPanel } from "./analysis-results-panel";
+import { AnalysisWorkbench } from "./analysis-workbench";
+import { assertPrivatePngPreview } from "./evidence-image";
+import { LiveEvidenceScreen } from "./live-evidence-screen";
+
 type Session = {
   session_id: string;
   task_id: string;
@@ -42,6 +48,7 @@ function EvidenceAttachment({ sessionId, body }: { sessionId: string; body: unkn
   if (
     typeof metadata.blob_id !== "string" ||
     typeof metadata.length !== "number" ||
+    !Number.isSafeInteger(metadata.length) ||
     metadata.length > 32 * 1024 * 1024 ||
     metadata.length < 0 ||
     typeof metadata.sha256 !== "string"
@@ -56,15 +63,21 @@ function EvidenceAttachment({ sessionId, body }: { sessionId: string; body: unkn
       const parts: Uint8Array<ArrayBuffer>[] = [];
       let offset = 0;
       while (offset < length) {
-        const chunk = await request<{ base64: string; offset: number; length: number }>(
-          `sessions/${sessionId}/evidence`,
-          { blob_id: blobId, offset },
-        );
+        const chunk = await request<{
+          blob_id: string;
+          sha256: string;
+          base64: string;
+          offset: number;
+          length: number;
+        }>(`sessions/${sessionId}/evidence`, { blob_id: blobId, offset });
         const binary = atob(chunk.base64);
         if (
+          chunk.blob_id !== blobId ||
+          chunk.sha256 !== metadata.sha256 ||
           chunk.offset !== offset ||
           chunk.length !== length ||
           binary.length === 0 ||
+          binary.length > 256 * 1024 ||
           offset + binary.length > length
         )
           throw new Error("Evidence transfer integrity failure");
@@ -72,7 +85,9 @@ function EvidenceAttachment({ sessionId, body }: { sessionId: string; body: unkn
         offset += binary.length;
       }
       const blob = new Blob(parts, { type: metadata.kind === "screenshot" ? "image/png" : "application/octet-stream" });
-      const digest = await crypto.subtle.digest("SHA-256", await blob.arrayBuffer());
+      const bytes = await blob.arrayBuffer();
+      if (metadata.kind === "screenshot") assertPrivatePngPreview(bytes);
+      const digest = await crypto.subtle.digest("SHA-256", bytes);
       const hash = Array.from(new Uint8Array(digest), (value) => value.toString(16).padStart(2, "0")).join("");
       if (hash !== metadata.sha256) throw new Error("Evidence hash mismatch");
       setUrl(URL.createObjectURL(blob));
@@ -91,7 +106,7 @@ function EvidenceAttachment({ sessionId, body }: { sessionId: string; body: unkn
           className="rounded border px-3 py-1 text-xs"
           onClick={() => void load()}
         >
-          {loading ? "Loading private evidence…" : "Load verified evidence"}
+          {loading ? "Loading private evidence…" : "Load hash-checked evidence"}
         </button>
       )}
       {error && <p className="text-destructive text-xs">{error}</p>}
@@ -125,6 +140,13 @@ export default function AnalysisPage() {
   const [sample, setSample] = useState<string | null>(null);
   const [profile, setProfile] = useState("static");
   const [operation, setOperation] = useState<string | null>(null);
+  const [uncertainAction, setUncertainAction] = useState<{
+    sessionId: string;
+    operationId: string;
+    method: string;
+  } | null>(null);
+  const [operationOutcome, setOperationOutcome] = useState("");
+  const pendingMacro = useRef(new Map<string, string>());
   const cursor = useRef(0);
   const session = sessions.find((row) => row.session_id === selected);
   useEffect(() => {
@@ -155,12 +177,15 @@ export default function AnalysisPage() {
     setEvents([]);
     setDurability(null);
     setOperation(null);
+    setUncertainAction(null);
+    setOperationOutcome("");
     if (!selected) return;
     const abort = new AbortController();
     let timer: ReturnType<typeof setTimeout>;
     const poll = async () => {
+      let caughtUp = true;
       try {
-        const value = await request<{ events: Event[]; cursor: number; durability: Durability }>(
+        const value = await request<{ events: Event[]; cursor: number; has_more: boolean; durability: Durability }>(
           `sessions/${selected}/events`,
           { after: cursor.current },
           abort.signal,
@@ -168,12 +193,13 @@ export default function AnalysisPage() {
         if (!abort.signal.aborted) {
           setEvents((previous) => [...previous, ...value.events].slice(-500));
           cursor.current = value.cursor;
+          caughtUp = !value.has_more;
           setDurability(value.durability);
         }
       } catch (e) {
         if (!abort.signal.aborted) setError(e instanceof Error ? e.message : "Event stream unavailable");
       }
-      if (!abort.signal.aborted) timer = setTimeout(poll, 2000);
+      if (!abort.signal.aborted) timer = setTimeout(poll, caughtUp ? 2000 : 150);
     };
     void poll();
     return () => {
@@ -278,6 +304,13 @@ export default function AnalysisPage() {
           Create session
         </button>
       </section>
+      <AnalysisAgentLaunch
+        profile={selected && session ? session.profile : profile}
+        sampleId={selected && session ? session.sample_id : sample}
+        sessionId={selected}
+        targetReady={!selected || Boolean(session)}
+      />
+      <AnalysisWorkbench profile={profile} sampleId={sample} sessionId={selected} onSelectSession={setSelected} />
       <div className="grid min-h-96 gap-5 lg:grid-cols-[300px_1fr]">
         <aside className="rounded-xl border bg-card p-3">
           <h2 className="p-2 font-medium text-sm">Sessions</h2>
@@ -302,7 +335,7 @@ export default function AnalysisPage() {
         <section className="flex min-w-0 flex-col gap-4 rounded-xl border bg-card p-5">
           <div className="flex flex-wrap items-center justify-between gap-3">
             <h2 className="font-medium">{session ? `${session.profile} · ${session.state}` : "Select a session"}</h2>
-            {session && !["finished", "cancelled", "failed"].includes(session.state) && (
+            {session && !["finished", "cancelled", "failed", "lost"].includes(session.state) && (
               <button
                 type="button"
                 disabled={busy}
@@ -331,10 +364,13 @@ export default function AnalysisPage() {
                 : "Indexed evidence remotely committed"}
             </p>
           )}
+          <LiveEvidenceScreen sessionId={selected} events={events} />
+          <AnalysisResultsPanel sessionId={selected} profile={session?.profile} />
           {session?.profile === "android-fixture" && (
             <div className="space-y-2">
               <p className="text-muted-foreground text-xs">
-                A privately provisioned fixture worker is required. Automatic dispatch is not enabled.
+                A private fixture worker is required. Allocation remains disabled unless a separately reviewed host
+                allocator is configured.
               </p>
               <button
                 type="button"
@@ -343,7 +379,13 @@ export default function AnalysisPage() {
                 onClick={() =>
                   void perform(async () => {
                     await request(`sessions/${session.session_id}/batch`, {
-                      batch_id: crypto.randomUUID(),
+                      batch_id:
+                        pendingMacro.current.get(session.session_id) ??
+                        (() => {
+                          const id = crypto.randomUUID();
+                          pendingMacro.current.set(session.session_id, id);
+                          return id;
+                        })(),
                       steps: [
                         "fixture.prepare",
                         "fixture.launch",
@@ -358,7 +400,7 @@ export default function AnalysisPage() {
                   })
                 }
               >
-                Queue harmless walkthrough
+                Queue harmless walkthrough (same identity on retry)
               </button>
             </div>
           )}
@@ -368,17 +410,23 @@ export default function AnalysisPage() {
                 <button
                   type="button"
                   key={action}
-                  disabled={busy}
+                  disabled={busy || uncertainAction !== null}
                   className="rounded border px-3 py-2 text-xs capitalize disabled:opacity-40"
                   onClick={() =>
                     void perform(async () => {
                       const id = crypto.randomUUID();
                       setOperation(id);
+                      setUncertainAction({
+                        sessionId: session.session_id,
+                        operationId: id,
+                        method: `fixture.${action}`,
+                      });
                       await request(`sessions/${session.session_id}/submit`, {
                         operation_id: id,
                         method: `fixture.${action}`,
                         params: {},
                       });
+                      setUncertainAction(null);
                     })
                   }
                 >
@@ -386,6 +434,53 @@ export default function AnalysisPage() {
                 </button>
               ))}
             </div>
+          )}
+          {uncertainAction && (
+            <div className="space-y-2 rounded border border-amber-500/60 p-3 text-xs">
+              <p>
+                The last action acknowledgement is uncertain. New action identities are blocked until the original
+                request is reconciled.
+              </p>
+              <button
+                type="button"
+                disabled={busy}
+                className="rounded border px-3 py-1"
+                onClick={() =>
+                  void perform(async () => {
+                    const original = uncertainAction;
+                    const value = await request(`sessions/${original.sessionId}/submit`, {
+                      operation_id: original.operationId,
+                      method: original.method,
+                      params: {},
+                    });
+                    setOperationOutcome(JSON.stringify(value, null, 2));
+                    setUncertainAction(null);
+                  })
+                }
+              >
+                Reconcile using the SAME operation identity
+              </button>
+            </div>
+          )}
+          {operation && selected && (
+            <button
+              type="button"
+              disabled={busy}
+              className="self-start rounded border px-3 py-1 text-xs"
+              onClick={() =>
+                void perform(async () => {
+                  const value = await request(`sessions/${selected}/operation`, { operation_id: operation });
+                  setOperationOutcome(JSON.stringify(value, null, 2));
+                })
+              }
+            >
+              Read last action outcome
+            </button>
+          )}
+          {operationOutcome && (
+            <pre className="max-h-64 overflow-auto whitespace-pre-wrap break-all rounded bg-muted/50 p-3 text-xs">
+              {operationOutcome}
+            </pre>
           )}
           {operation && (
             <p className="break-all text-muted-foreground text-xs">

@@ -32,3 +32,57 @@ description: "Private static triage and repository-owned harmless live Android a
 No tool in this integration enables arbitrary APK/EXE execution. Do not bypass
 that by invoking ADB, Docker, QEMU, GitHub, Drive or deployment tools from the
 agent. Richer analysis may use separately approved tools within their scope.
+
+## Supplemental static tools and private recipes
+
+- `analysis_tool_start` accepts only `pefile`, `lief`, `yara`, or `disassemble`.
+  Keep the same job UUID when an acknowledgement is lost. Read
+  `analysis_tool_status`; page `analysis_tools` using `next_after` while
+  `has_more` is true. Do not substitute a new UUID for a queued/ambiguous job.
+- Installation and worker allocation are trusted-owner responsibilities. A job
+  reservation or live host-service lease does not prove a working parser,
+  reachable runner, ready guest, valid containment or successful sample ingress.
+  Supplemental jobs may run on a separately enabled GitHub-hosted runner; that
+  does not authorize sample execution or arbitrary dependency installation.
+- PE imports, YARA matches and disassembly are static indicators. A linear
+  bounded decode is not a full control-flow graph, decompilation or runtime
+  behavior. Preserve truncation and tool/image provenance in conclusions.
+- Private extensions can contain untrusted markdown or declarative recipes with
+  fixed permitted actions. Pin name/revision and preserve batch UUID. Static
+  recipes resume deterministic per-step jobs; submission is not atomic and a
+  partial response must be reconciled with the same batch, not a fresh batch.
+  Extensions cannot grant shell, network, credentials or new execution profiles.
+
+## Evidence-linked findings and final reports
+
+1. Use `analysis_finding_put` with a new immutable finding UUID and the exact body
+   keys `category`, `certainty`, `title`, `detail`, `blob_ids`, `operation_ids`.
+   Categories: `behavior`, `static_indicator`, `risk`, `question`, `limitation`.
+   Certainties: `observed`, `inferred`, `unverified`. An observed assertion needs
+   cited same-session evidence; a static blob is not evidence of execution.
+2. Freeze the full body for a retry. A lost acknowledgement does not justify a
+   changed assertion under the same ID. Read `analysis_findings` through all pages
+   before claiming the findings inventory is complete. Author assertions are not
+   automatically validated conclusions even when their references exist.
+3. Use `analysis_report` with a stable report UUID to publish a private immutable
+   JSON snapshot. Retry that same ID after uncertainty. An intentionally newer
+   snapshot requires a new ID. Read the returned artifact through
+   `analysis_evidence`; cite the report blob ID and relevant source blob IDs.
+4. Explain missing tools, failed/ambiguous/cancelled operations, unexamined code,
+   truncation, absent runtime evidence and local-only evidence explicitly.
+   Cancellation never proves rollback or cleanup. A generated report does not
+   mean the sample is benign, malicious, fully analyzed or remotely persisted.
+5. Never send samples, screenshots, logs or findings to public Actions artifacts,
+   repository commits or unapproved third-party services. The trusted encrypted
+   Drive checkpoint path is separate from the caller's tool authority.
+
+The installer leaves existing owner prompts and visibility unchanged. Updated
+skill guidance does not silently rewrite an already configured agent prompt.
+
+`analysis_reports` pages immutable report snapshots by report UUID. Use it to
+recover an accepted snapshot after an interrupted response or browser reload,
+instead of creating an unnecessary new report. A plan's `final_report` identifies
+its deterministic scoped snapshot when available. Optional supplemental plan
+selection is frozen at reservation; missing workers leave `waiting_tools`,
+ambiguous jobs block the plan, and failed tools are included as limitations.
+Existing plans are not silently upgraded by enabling a new plan policy.

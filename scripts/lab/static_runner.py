@@ -15,12 +15,13 @@ IMAGE = 'artex-lab-static:test'
 MAX_OUTPUT = 2*1024**2
 
 
-def bounded_output(process,limit=MAX_OUTPUT,timeout=120):
+def bounded_output(process,limit=MAX_OUTPUT,timeout=120,cancel=None):
     deadline = time.monotonic()+timeout
     data = bytearray()
     with selectors.DefaultSelector() as selector:
         selector.register(process.stdout,selectors.EVENT_READ)
         while selector.get_map():
+            if cancel is not None and cancel.is_set():raise ValueError('static worker cancelled')
             remaining = deadline-time.monotonic()
             if remaining <= 0: raise TimeoutError('static triage deadline')
             for key,_ in selector.select(min(remaining,1)):
@@ -43,7 +44,7 @@ def sandbox_args(name,path,image=IMAGE):
             '-v',str(path)+':/input/payload:ro',image]
 
 
-def analyze_stored(store,sample_id):
+def analyze_stored(store,sample_id,cancel=None):
     if os.getuid() == 0:
         raise ValueError('static host adapter requires an unprivileged controller UID')
     metadata,path = store.item(sample_id)
@@ -54,7 +55,7 @@ def analyze_stored(store,sample_id):
     args = sandbox_args(name,path,image)
     process = subprocess.Popen(args,stdout=subprocess.PIPE,stderr=subprocess.DEVNULL)
     try:
-        raw = bounded_output(process)
+        raw = bounded_output(process,cancel=cancel)
         result = json.loads(raw)
         expected = {'schema_version','tool','tool_version','length','sha256','content','strings','scope'}
         if not isinstance(result,dict) or set(result) != expected or result.get('schema_version') != 1:

@@ -1,0 +1,61 @@
+name: Publish reviewed static toolbox candidate (manual, disabled until reviewed)
+on:
+  workflow_dispatch:
+    inputs:
+      expected_sha:
+        description: Exact independently reviewed source commit
+        type: string
+        required: true
+      python_base:
+        description: Independently reviewed python 3.12.12 slim-bookworm image with exact sha256 digest
+        type: string
+        required: true
+      confirm_tooling_build:
+        description: Explicit future authorization to build/publish parser tooling, never run a sample or activate a worker
+        type: boolean
+        required: true
+        default: false
+permissions:
+  contents: read
+jobs:
+  publish:
+    if: github.actor == github.repository_owner && inputs.confirm_tooling_build == true && github.sha == inputs.expected_sha && vars.ARTEX_STATIC_IMAGE_BUILD_REVIEWED_SHA == github.sha && vars.ARTEX_STATIC_IMAGE_BASE == inputs.python_base
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - name: Require an immutable independently reviewed Python base
+        env:
+          APPROVED_BASE: ${{ inputs.python_base }}
+        run: |
+          python3 -c 'import os,re; assert re.fullmatch(r"python:3\.12\.12-slim-bookworm@sha256:[0-9a-f]{64}",os.environ["APPROVED_BASE"])'
+      - name: Build and publish tooling only; do not run the parser or activate deployment
+        env:
+          APPROVED_BASE: ${{ inputs.python_base }}
+          GHCR_PUBLISH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          image="ghcr.io/${GITHUB_REPOSITORY,,}-lab-toolbox"
+          tag="$image:source-$GITHUB_SHA"
+          printf '%s' "$GHCR_PUBLISH_TOKEN" | docker --config "$RUNNER_TEMP/artex-toolbox-publish" login ghcr.io -u "$GITHUB_ACTOR" --password-stdin > /dev/null
+          docker --config "$RUNNER_TEMP/artex-toolbox-publish" build \
+            --build-arg "TOOLBOX_PYTHON_BASE=$APPROVED_BASE" \
+            --label "org.opencontainers.image.source=https://github.com/$GITHUB_REPOSITORY" \
+            --label "org.opencontainers.image.revision=$GITHUB_SHA" \
+            --label "io.artex.scope=static-tooling-only-unverified" \
+            -f Dockerfile.lab-toolbox -t "$tag" .
+          docker --config "$RUNNER_TEMP/artex-toolbox-publish" push "$tag"
+          echo 'Toolbox candidate published. No samples executed, gates changed or workers dispatched.' >> "$GITHUB_STEP_SUMMARY"
+          echo 'Review the registry immutable digest and dependency/boundary behavior separately before any activation.' >> "$GITHUB_STEP_SUMMARY"
+      - name: Remove short-lived registry authority
+        if: always()
+        run: rm -rf "$RUNNER_TEMP/artex-toolbox-publish"
+# SOURCE ONLY in the current build-only/no-testing window: do not dispatch.
+# There are no push, pull_request, schedule or workflow_run triggers.
+# Publishing does not set ARTEX_STATIC_TOOLBOX_IMAGE or any enablement variable.
+# Dependency pins/wheels/licenses and this entire build path remain unverified.

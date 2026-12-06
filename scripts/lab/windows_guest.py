@@ -13,6 +13,8 @@ import os
 from pathlib import Path
 import shutil
 import subprocess
+import signal
+import time
 
 from preflight import probe
 
@@ -27,6 +29,7 @@ def media(path):
         raise ValueError('owner rights review required')
     if value['format'] not in ('qcow2','raw'): raise ValueError('unsupported base format')
     image=Path(value['base_image'])
+    if any(character in str(image) for character in (',','\n','\r','\x00')):raise ValueError('QEMU path delimiters are not permitted')
     if not image.is_absolute() or image.is_symlink() or not image.is_file(): raise ValueError('private local base image required')
     digest=hashlib.sha256()
     with image.open('rb') as source:
@@ -35,9 +38,10 @@ def media(path):
     return value
 
 
-def launch(manifest,directory,memory_mib=6144):
+def launch(manifest,directory,memory_mib=6144,bootstrap_dir=None):
     if os.getuid()==0: raise ValueError('unprivileged guest supervisor required')
     directory=Path(directory)
+    if any(character in str(directory) for character in (',','\n','\r','\x00')):raise ValueError('QEMU socket path delimiters are not permitted')
     if not directory.is_absolute() or directory.exists() or any(p.is_symlink() for p in directory.parents):
         raise ValueError('fresh private guest directory required')
     if not 4096<=memory_mib<=8192: raise ValueError('guest memory policy')
@@ -60,20 +64,47 @@ def launch(manifest,directory,memory_mib=6144):
           '-vnc','unix:'+str(directory/'vnc.sock'),
           '-monitor','none','-serial','file:'+str(directory/'serial.log'),
           '-sandbox','on,obsolete=deny,elevateprivileges=deny,spawn=deny,resourcecontrol=deny']
+    if bootstrap_dir is not None:
+        from windows_guest_seed import reviewed_iso
+        iso=reviewed_iso(bootstrap_dir)
+        # Fixed local COM1 channel; no TCP, virtiofs, clipboard, USB or host share.
+        serial=args.index('-serial');args[serial+1]='none'
+        args.extend(['-chardev','socket,id=artexguest,path='+str(directory/'guest-agent.sock')+',server=on,wait=off',
+                     '-device','isa-serial,chardev=artexguest',
+                     '-drive','file='+str(iso)+',media=cdrom,readonly=on,if=ide,format=raw'])
     # Do not inherit controller, CI or storage credential environment.
     env={'PATH':os.environ.get('PATH','/usr/bin:/bin'),'HOME':str(directory),'LANG':'C.UTF-8'}
     with (directory/'qemu.private.log').open('xb') as log:
-        process=subprocess.Popen(args,env=env,stdout=log,stderr=log)
-        try: return process.wait()
+        process=subprocess.Popen(args,env=env,stdout=log,stderr=log,start_new_session=True)
+        stopping=False
+        def request_stop(*_):
+            nonlocal stopping
+            stopping=True
+        previous={number:signal.signal(number,request_stop) for number in (signal.SIGTERM,signal.SIGINT)}
+        try:
+            while process.poll() is None:
+                if stopping:
+                    process.terminate()
+                    try:return process.wait(timeout=20)
+                    except subprocess.TimeoutExpired:raise ValueError('guest did not stop gracefully') from None
+                if shutil.disk_usage(directory).free<2*1024**3 or os.fstat(log.fileno()).st_size>64*1024**2:
+                    raise ValueError('guest host disk/log reserve exhausted; stopping allocation')
+                time.sleep(1)
+            return process.returncode
         finally:
-            if process.poll() is None: process.terminate(); process.wait(timeout=20)
+            if process.poll() is None:
+                try:os.killpg(process.pid,signal.SIGKILL)
+                except ProcessLookupError:pass
+                process.wait(timeout=10)
+            for number,handler in previous.items():signal.signal(number,handler)
 
 
 def main():
     parser=argparse.ArgumentParser(); parser.add_argument('--reviewed-media-manifest',required=True)
     parser.add_argument('--guest-dir',required=True); parser.add_argument('--memory-mib',type=int,default=6144)
+    parser.add_argument('--bootstrap-dir',help='Unverified private guest-only ISO and COM1 agent channel')
     args=parser.parse_args(); os.umask(0o077)
-    raise SystemExit(launch(args.reviewed_media_manifest,args.guest_dir,args.memory_mib))
+    raise SystemExit(launch(args.reviewed_media_manifest,args.guest_dir,args.memory_mib,args.bootstrap_dir))
 
 if __name__=='__main__':
     try: main()
