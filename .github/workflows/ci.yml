@@ -232,6 +232,7 @@ jobs:
       - run: npm ci
       - run: npx biome ci .
       - run: npx tsc --noEmit
+      - run: npm run test:analysis-evidence
       - run: npm run test:polling
       - run: npm run test:replay
       - run: npm run test:upload
@@ -270,4 +271,5 @@ jobs:
       - run: python3 -m unittest discover -s scripts/lab -p 'test_*.py' -v
       - run: python3 scripts/test-numes-config.py
       - run: python3 scripts/test_snapshot_restore.py
+      - run: python3 scripts/test_serve_policy.py
       - run: python3 -m unittest discover -s scripts/benchmark -p 'test_*.py' -v

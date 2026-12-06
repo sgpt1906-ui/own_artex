@@ -13,6 +13,8 @@ import struct
 import sys
 import zipfile
 
+from static_formats import pe_details,apk_details,dex_metadata,elf_details,indicators
+
 MAX_FILE = 512*1024**2
 STRING_SCAN = 2*1024**2
 MAX_STRINGS = 100
@@ -96,24 +98,49 @@ def analyze(path):
         strings = []
         matches = re.finditer(rb'[\x20-\x7e]{6,}',prefix)
         for match in matches:
-            if len(strings) >= MAX_STRINGS: break
+            if len(strings) >= MAX_STRINGS//2: break
             strings.append({'offset':match.start(),'encoding':'ascii','value':match.group()[:200].decode('ascii'),
                             'truncated':len(match.group())>200})
+        ascii_count=len(strings);wide_count=0
+        for match in re.finditer(rb'(?:[\x20-\x7e]\x00){6,256}',prefix):
+            if wide_count>=MAX_STRINGS//2:break
+            raw=match.group();strings.append({'offset':match.start(),'encoding':'utf-16le',
+                'value':raw[:400].decode('utf-16le'),'truncated':len(raw)>400})
+            wide_count+=1
+        strings.sort(key=lambda row:row['offset'])
         content = {'header_kind':'PE_candidate' if prefix.startswith(b'MZ') else 'ELF' if prefix.startswith(b'\x7fELF') else 'DEX' if prefix.startswith(b'dex\n') else 'other'}
         if prefix.startswith(b'MZ'): content['pe'] = pe_traits(source,info.st_size)
         archive = zip_traits(source,info.st_size)
         if archive: content['zip'] = archive
-        return {'schema_version':1,'tool':'artex-bounded-triage','tool_version':'0.1.0',
+        # These bounded decoders add evidence only; unsupported structures do
+        # not erase the original file hash/header and basic triage observations.
+        decoders=[]
+        if prefix.startswith(b'MZ'):decoders.append(('pe_details',lambda:pe_details(source,info.st_size)))
+        if prefix.startswith(b'\x7fELF'):decoders.append(('elf',lambda:elf_details(prefix)))
+        if prefix.startswith(b'dex\n'):decoders.append(('dex',lambda:dex_metadata(prefix)))
+        if archive and archive.get('status')=='directory_read' and archive.get('apk_manifest_present'):
+            decoders.append(('apk',lambda:apk_details(source,info.st_size)))
+        for key,decoder in decoders:
+            try:content[key]=decoder()
+            except (ValueError,IndexError,KeyError,OverflowError,OSError,struct.error,RuntimeError,NotImplementedError,zipfile.BadZipFile):
+                content[key]={'status':'malformed_unsupported_or_parser_budget','untrusted':True}
+        content['literal_indicators']=indicators(prefix)
+        return {'schema_version':1,'tool':'artex-bounded-triage','tool_version':'0.3.0-unverified',
                 'length':info.st_size,'sha256':digest.hexdigest(),'content':content,'strings':strings,
                 'scope':{'static_only':True,'sample_execution':False,'archive_extraction':False,
-                         'strings_scan_bytes':len(prefix),'strings_limit_reached':len(strings)==MAX_STRINGS,
-                         'full_analysis_complete':False,'strings_and_metadata_are_untrusted':True}}
+                         'strings_scan_bytes':len(prefix),'strings_limit_reached':ascii_count>=MAX_STRINGS//2 or wide_count>=MAX_STRINGS//2,
+                         'string_selection':'up to 50 ASCII and 50 printable UTF-16LE candidates ordered by offset',
+                         'ascii_candidates_returned':ascii_count,'utf16le_candidates_returned':wide_count,
+                         'full_analysis_complete':False,'strings_and_metadata_are_untrusted':True,'bounded_in_memory_archive_metadata_decoding':True,'archive_files_written':False}}
 
 
-if __name__ == '__main__':
+def main():
     try:
         # Fixed container mount, not an arbitrary path/URL supplied by an agent.
         if len(sys.argv) != 1: raise ValueError('no arguments accepted')
         print(json.dumps(analyze('/input/payload'),sort_keys=True))
     except Exception:
         raise SystemExit('Bounded static triage failed; no sample execution performed') from None
+
+
+if __name__ == '__main__': main()

@@ -37,3 +37,15 @@ secret.key
 .lab-secrets
 
 .lab-runtime-state
+
+# Runtime caches, journals and private allocator/controller material never belong
+# in application or parser build contexts. These files remain in the workspace.
+.cache
+**/__pycache__
+**/*.pyc
+**/*.sqlite3
+**/*.sqlite3-wal
+**/*.sqlite3-shm
+.lab-secrets*
+.lab-runtime*
+private-analysis*

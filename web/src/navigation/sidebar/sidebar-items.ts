@@ -67,6 +67,13 @@ export interface NavGroup {
 
 export const sidebarItems: NavGroup[] = [
   {
+    id: 90,
+    label: "Analysis",
+    items: [
+      { id: "binary-mobile-analysis", title: "Binary & mobile lab", url: "/analysis", icon: Terminal, badge: "new" },
+    ],
+  },
+  {
     id: 1,
     label: t("Functions"),
     items: [

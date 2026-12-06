@@ -1,0 +1,114 @@
+name: Private cross-runner Android session (harmless fixture)
+on:
+  workflow_dispatch:
+    inputs:
+      confirm_harmless_fixture:
+        description: Run the repository-owned harmless private fixture (not submitted-file execution)
+        type: boolean
+        default: false
+      persist_fixture_evidence:
+        description: Encrypt and verify harmless fixture evidence through the existing private Drive configuration
+        type: boolean
+        default: true
+  push:
+    branches: [arena/e83b5908-own-artex]
+    paths: [".github/workflows/lab-private-session.yml"]
+permissions:
+  contents: read
+concurrency:
+  group: lab-private-fixture
+  cancel-in-progress: false
+jobs:
+  controller:
+    if: github.repository == 'sgpt1906-ui/own_artex' && github.actor == github.repository_owner && (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/arena/e83b5908-own-artex') && (vars.LAB_PRIVATE_FIXTURE_ENABLED == 'true' || inputs.confirm_harmless_fixture == true || github.event_name == 'push')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - name: Join private fixture network
+        uses: tailscale/github-action@064b10558093f38325e838ddea35486bdc6b1d5c # v4
+        with:
+          log-mode: quiet
+          oauth-client-id: ${{ secrets.TS_OAUTH_CLIENT_ID }}
+          oauth-secret: ${{ secrets.TS_OAUTH_CLIENT_SECRET }}
+          tags: ${{ vars.LAB_TAILSCALE_TAG || 'tag:artex' }}
+          hostname: artex-fc-${{ github.run_id }}-${{ github.run_attempt }}
+      - name: Measure controller allocation before session ingress
+        run: python3 scripts/lab/preflight.py --profile controller-preflight
+      - name: Run private session controller and orchestrate harmless fixture
+        env:
+          LAB_BOOTSTRAP_SEED: ${{ secrets.TS_OAUTH_CLIENT_SECRET }}
+        run: python3 scripts/lab/cross_runner_fixture.py controller --path "$RUNNER_TEMP/private-fixture-controller"
+      - name: Install trusted persistence tools after session service exits
+        if: github.event_name == 'push' || inputs.persist_fixture_evidence == true
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends rclone
+          curl -fsSL -o /tmp/age.tar.gz https://github.com/FiloSottile/age/releases/download/v1.4.0/age-v1.4.0-linux-amd64.tar.gz
+          echo '63d2f666efd5456eff86c956449ecb322f2b6eb6c5a5af4714ebb318650867cd  /tmp/age.tar.gz' | sha256sum -c -
+          tar -xzf /tmp/age.tar.gz -C /tmp
+          sudo install -m 0755 /tmp/age/age /tmp/age/age-keygen /usr/local/bin/
+          rm -rf /tmp/age /tmp/age.tar.gz
+      - name: Encrypt harmless evidence to Drive and verify fresh restore
+        if: github.event_name == 'push' || inputs.persist_fixture_evidence == true
+        env:
+          ARTEX_DRIVE_RCLONE_CONFIG: ${{ secrets.ARTEX_DRIVE_RCLONE_CONFIG }}
+          ARTEX_SNAPSHOT_AGE_IDENTITY: ${{ secrets.ARTEX_SNAPSHOT_AGE_IDENTITY }}
+          ARTEX_SNAPSHOT_AGE_RECIPIENT: ${{ secrets.ARTEX_SNAPSHOT_AGE_RECIPIENT }}
+          ARTEX_FIXTURE_DRIVE_REMOTE: ${{ vars.ARTEX_DRIVE_REMOTE || 'gdrive:own_artex_state' }}
+        run: python3 scripts/lab/drive_fixture_roundtrip.py --state-dir "$RUNNER_TEMP/private-fixture-controller/state"
+      - name: Remove private session data
+        if: always()
+        run: rm -rf "$RUNNER_TEMP/private-fixture-controller"
+  android:
+    if: github.repository == 'sgpt1906-ui/own_artex' && github.actor == github.repository_owner && (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/arena/e83b5908-own-artex') && (vars.LAB_PRIVATE_FIXTURE_ENABLED == 'true' || inputs.confirm_harmless_fixture == true || github.event_name == 'push')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - name: Join private fixture network
+        uses: tailscale/github-action@064b10558093f38325e838ddea35486bdc6b1d5c # v4
+        with:
+          log-mode: quiet
+          oauth-client-id: ${{ secrets.TS_OAUTH_CLIENT_ID }}
+          oauth-secret: ${{ secrets.TS_OAUTH_CLIENT_SECRET }}
+          tags: ${{ vars.LAB_TAILSCALE_TAG || 'tag:artex' }}
+          hostname: artex-fw-${{ github.run_id }}-${{ github.run_attempt }}
+      - name: Provision short-lived session-bound worker identity privately
+        env:
+          LAB_BOOTSTRAP_SEED: ${{ secrets.TS_OAUTH_CLIENT_SECRET }}
+        run: python3 scripts/lab/cross_runner_fixture.py worker-config --path "$RUNNER_TEMP/private-fixture-worker.json"
+      - name: Require KVM and measure this allocation before guest work
+        run: |
+          test -c /dev/kvm
+          sudo chown root:"$(id -gn)" /dev/kvm
+          sudo chmod 0660 /dev/kvm
+          python3 scripts/lab/preflight.py --profile android-preflight
+      - name: Boot clean emulator and serve only fixed harmless fixture actions
+        uses: ReactiveCircus/android-emulator-runner@4c44018e59b437e86cdfc41da381398f93ed8808
+        with:
+          api-level: 35
+          target: default
+          arch: x86_64
+          cores: 2
+          ram-size: 4096M
+          disk-size: 4G
+          emulator-boot-timeout: 600
+          emulator-options: -no-window -gpu swiftshader_indirect -no-snapshot-load -no-snapshot-save -noaudio -no-boot-anim -camera-back none
+          script: python3 scripts/lab/android_session_worker.py --config "$RUNNER_TEMP/private-fixture-worker.json" --seconds 1200
+      - name: Remove private worker configuration and evidence
+        if: always()
+        run: |
+          rm -f "$RUNNER_TEMP/private-fixture-worker.json"
+          rm -rf .lab-state/android-fixture
+# Revision 3: case-insensitive Android button label and predicate-based observation.
+# Production dispatch requires explicit opt-in. Development-branch workflow edits
+# run the harmless fixture using the existing authorized bootstrap tag. This is
+# not proof of narrowly scoped production lab ACLs. Configure those before promotion. No artifacts/caches,
+# submitted samples or PAT. Drive authority is injected only into a separate
+# trusted controller persistence step, after the session service has exited. This fixture does not prove unknown-file
+# containment. Live-session production workflows are unchanged.

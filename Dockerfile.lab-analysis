@@ -1,0 +1,7 @@
+# Experimental controller only; no Docker/ADB/Drive/GitHub credentials or tools.
+FROM python:3.12.12-slim-bookworm
+ENV PYTHONDONTWRITEBYTECODE=1 PYTHONUNBUFFERED=1
+WORKDIR /opt/lab
+COPY scripts/lab/ ./
+USER 10002:10002
+ENTRYPOINT ["python", "-I", "-B", "-c", "import sys; sys.path.insert(0, '/opt/lab'); import session_controller; session_controller.main()"]

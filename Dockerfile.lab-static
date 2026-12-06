@@ -2,6 +2,6 @@
 FROM python:3.12.12-slim-bookworm
 ENV PYTHONDONTWRITEBYTECODE=1 PYTHONUNBUFFERED=1
 WORKDIR /opt/triage
-COPY scripts/lab/static_worker.py ./
+COPY scripts/lab/static_worker.py scripts/lab/static_formats.py ./
 USER 65532:65532
-ENTRYPOINT ["python", "-I", "-B", "/opt/triage/static_worker.py"]
+ENTRYPOINT ["python", "-I", "-B", "-c", "import sys; sys.path.insert(0, '/opt/triage'); import static_worker; static_worker.main()"]
