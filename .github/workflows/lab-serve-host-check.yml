@@ -1,6 +1,9 @@
 name: Private Serve owned fixture (no user data)
 on:
   workflow_dispatch:
+  push:
+    branches: [arena/e83b5908-own-artex]
+    paths: [scripts/lab/serve_host_fixture.py, scripts/serve_policy.py, .github/workflows/lab-serve-host-check.yml]
 permissions:
   contents: read
 concurrency:
