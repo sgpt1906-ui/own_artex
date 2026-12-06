@@ -60,16 +60,46 @@ def tcp(values, family):
 def curl_probe(hostname, family, env):
     try:
         result = subprocess.run(['curl','-'+str(family),'--noproxy','*','-s','-o','/dev/null',
-                                  '-w','%{http_code}','--connect-timeout','3','--max-time','5',
+                                  '-w','%{http_code}|%{time_connect}|%{time_appconnect}|%{time_starttransfer}','--connect-timeout','3','--max-time','5',
                                   'https://'+hostname+'/api/ready'],capture_output=True,timeout=7,env=env)
-        code = result.stdout.decode('ascii',errors='ignore')
+        pieces = result.stdout.decode('ascii',errors='ignore').split('|')
+        code = pieces[0]
+        timing = [float(value) for value in pieces[1:]] if len(pieces) == 4 else [0,0,0]
         return {'http':code if re.fullmatch(r'[0-9]{3}',code) else 'unknown',
+                'tcp_connected':timing[0] > 0, 'tls_handshake_complete':timing[1] > 0,
+                'response_started':timing[2] > 0,
                 'exit':result.returncode if result.returncode in (0,5,6,7,28,35,60) else 'other'}
     except (OSError, subprocess.TimeoutExpired): return {'http':'unknown','exit':'timeout_or_unavailable'}
 
 
 def emit(value):
     print("::notice title=Funnel diagnostics::"+json.dumps(value,sort_keys=True))
+
+
+def log_summary(raw):
+    text = raw.lower()
+    return {'log_mentions_rate_limit':any(value in text for value in ('rate limit','too many certificates','retry-after')),
+            'log_mentions_certificate_failure':any(value in text for value in ('error getting cert','failed to get cert','acme: error','getcert failed')),
+            'log_mentions_derp_error':any(value in text for value in ('derphttp.client.connect','derp connection failed','derphttp: failed'))}
+
+
+def local_context(env):
+    path = os.environ.get('ARTEX_COMPOSE_FILE','docker-compose.deploy.yml')
+    command = ['docker','compose','-f',path]
+    result = {}
+    try:
+        logs = subprocess.run([*command,'logs','--no-color','--tail','150','tailscale'],capture_output=True,timeout=10,env=env)
+        result.update(log_summary(logs.stdout.decode(errors='ignore')[:1048576]+logs.stderr.decode(errors='ignore')[:1048576]))
+    except (OSError,subprocess.TimeoutExpired): result['local_logs_available'] = False
+    try:
+        probe = subprocess.run([*command,'exec','-T','tailscale','tailscale','netcheck','--format=json'],capture_output=True,timeout=20,env=env)
+        data = json.loads(probe.stdout)
+        result['netcheck_readable'] = True
+        for key in ('UDP','IPv4','IPv6','MappingVariesByDestIP'):
+            if type(data.get(key)) is bool: result['netcheck_'+key] = data[key]
+        result['netcheck_derp_reachable'] = bool(data.get('RegionLatency'))
+    except (OSError,subprocess.TimeoutExpired,ValueError,TypeError): result['netcheck_readable'] = False
+    return result
 
 
 def main():
@@ -85,6 +115,7 @@ def main():
         result.update(classify(values))
         result['tcp_ipv4'],result['tcp_ipv6'] = tcp(values,4),tcp(values,6)
     except (OSError, subprocess.TimeoutExpired): result['dns_probe'] = 'timeout_or_unavailable'
+    result.update(local_context(env))
     result['direct_ipv4'] = curl_probe(hostname,4,env)
     result['direct_ipv6'] = curl_probe(hostname,6,env)
     emit(result)
