@@ -24,6 +24,19 @@ except ImportError:
 def tool(name,description,properties,required):
     return {'name':name,'description':description,'inputSchema':{'type':'object','properties':properties,'required':required,'additionalProperties':False}}
 STRING={'type':'string'}
+FINDING_BODY={'type':'object','additionalProperties':False,
+    'required':['category','certainty','title','detail','blob_ids','operation_ids'],
+    'properties':{
+        'category':{'type':'string','enum':['behavior','static_indicator','risk','question','limitation']},
+        'certainty':{'type':'string','enum':['observed','inferred','unverified']},
+        'title':{'type':'string','minLength':1,'maxLength':200},
+        'detail':{'type':'string','minLength':1,'maxLength':8192,
+                  'description':'At most 8192 UTF-8 bytes. Describe linked evidence and limits, not an unsupported verdict.'},
+        'blob_ids':{'type':'array','maxItems':32,'uniqueItems':True,'items':STRING,
+                    'description':'Existing blob UUIDs from this same session. Observed certainty needs evidence.'},
+        'operation_ids':{'type':'array','maxItems':32,'uniqueItems':True,'items':STRING,
+                         'description':'Existing operation UUIDs from this same session; observed assertions require succeeded operations.'}}}
+
 TOOLS=[
  tool('analysis_capabilities','Report policy-admitted profiles, honest scope limits and evidence durability. Admission never establishes runtime readiness.',{},[]),
  tool('analysis_import','Import explicitly selected authorized workspace file into private quarantine. Does not execute it.',{'relative_path':STRING},['relative_path']),
@@ -63,7 +76,7 @@ TOOLS=[
  tool('analysis_extension_invoke','Invoke an exact private declarative admitted-profile recipe version with a retry-stable batch_id.',
       {'session_id':STRING,'name':STRING,'revision':{'type':'integer','minimum':1},'batch_id':STRING},['session_id','name','revision','batch_id']),
  tool('analysis_finding_put','Record an immutable evidence-linked assertion, not a verified verdict. Observed claims require same-session evidence and successful operations.',
-      {'session_id':STRING,'finding_id':STRING,'body':{'type':'object'}},['session_id','finding_id','body']),
+      {'session_id':STRING,'finding_id':STRING,'body':FINDING_BODY},['session_id','finding_id','body']),
  tool('analysis_findings','Page private findings after an opaque finding cursor; text is untrusted author assertions.',{'session_id':STRING,'after':STRING},['session_id','after']),
  tool('analysis_reports','Page immutable private report snapshots to recover existing report/blob identities after a lost browser acknowledgement or reload.',{'session_id':STRING,'after':STRING},['session_id','after']),
  tool('analysis_report','Assemble a retry-stable private JSON report artifact with evidence/provenance, ambiguity and durability. Does not claim full analysis completion.',

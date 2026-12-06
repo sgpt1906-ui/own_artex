@@ -1,7 +1,7 @@
 import copy
 import unittest
 from analysis_mcp import TOOLS
-from install_analysis_agent import install, KEY, DESCRIPTION
+from install_analysis_agent import install, KEY, DESCRIPTION, LEGACY_DESCRIPTION, PROMPT
 from register_analysis import register, SPEC, NAME
 
 class FakeAPI:
@@ -44,6 +44,17 @@ class AnalysisRegistrationTests(unittest.TestCase):
         result=install(api,'private-token')
         self.assertFalse(result['created']); self.assertEqual(api.prompt[KEY]['template'],'owner-edited')
         self.assertEqual(api.visibility[KEY]['mcp'],[])
+    def test_legacy_managed_agent_requires_prompt_review_without_overwriting(self):
+        api=FakeAPI();api.agents[KEY]={'key':KEY,'description':LEGACY_DESCRIPTION}
+        api.prompt[KEY]={'template':'owner-edited old agent'}
+        result=install(api,'private-token')
+        self.assertTrue(result['managed_prompt_review_required'])
+        self.assertEqual(api.prompt[KEY]['template'],'owner-edited old agent')
+    def test_current_prompt_uses_actual_admission_without_claiming_containment(self):
+        self.assertIn('submitted_profile_contracts',PROMPT)
+        self.assertIn('windows-host',PROMPT);self.assertIn('explicitly unisolated',PROMPT)
+        self.assertNotIn('Unknown-file dynamic execution and the isolated Windows analysis profile are not enabled',PROMPT)
+
     def test_conflict_is_not_overwritten(self):
         api=FakeAPI(); api.agents[KEY]={'key':KEY,'description':'owner-created'}
         with self.assertRaises(ValueError): install(api,'private-token')

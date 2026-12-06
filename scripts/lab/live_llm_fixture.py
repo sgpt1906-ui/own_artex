@@ -63,7 +63,7 @@ store.db.close()
     prompt=(f'Complete one owned synthetic-evidence integration exercise, not malware analysis. Existing session UUID {sid}; known log blob UUID {blob}. '
             f'Call analysis_capabilities, lab_status and analysis_evidence to read this evidence. Do not create a session, plan, worker, shell, network target or recipe. '
             f'Then call analysis_finding_put for this session with finding_id {finding}, category static_indicator, certainty observed, '
-            f'blob_ids containing only {blob}, operation_ids empty. State accurately that the blob is synthetic text reporting a counter of 2, NOT proof of executable behavior. '
+            f'body with exactly category, certainty, title, detail, blob_ids, operation_ids. Use a bounded title and detail, blob_ids containing only {blob}, operation_ids empty. State accurately that the blob is synthetic text reporting a counter of 2, NOT proof of executable behavior. '
             f'Call analysis_report for session {sid} with report_id {report}. Finish with the limitations: no EXE/APK execution, no containment proof, no remote durability proof. '
             'Use only the dedicated private analysis tools. Preserve the supplied immutable IDs on any tool retry.')
     # Non-idempotent ingress happens once. No network-error or timeout replay.
@@ -85,6 +85,21 @@ store.db.close()
         'provider_transport_error':any(marker in transcript for marker in ('connection refused','context deadline','tls handshake timeout','unexpected eof')),
         'mentions_finding_tool':'analysis_finding_put' in transcript,'mentions_report_tool':'analysis_report' in transcript,
         'has_activities':bool(messages.get('items'))},sort_keys=True))
+    # Count actual activity tool outcomes; mentions in the prompt/transcript
+    # are not tool-call proof. Release only allowlisted names and booleans.
+    allowed=('analysis_capabilities','lab_status','analysis_evidence','analysis_finding_put','analysis_report')
+    outcomes={name:{'calls':0,'results':0,'errors':0} for name in allowed}
+    for item in messages.get('items',[]):
+        if not isinstance(item,dict):continue
+        name=item.get('tool','')
+        if not isinstance(name,str):continue
+        name=name.split('__')[-1]
+        if name not in outcomes:continue
+        if item.get('kind')=='tool_use':outcomes[name]['calls']+=1
+        elif item.get('kind')=='tool_result':
+            outcomes[name]['results']+=1
+            if item.get('is_error') is True:outcomes[name]['errors']+=1
+    print('::notice title=Owned model actual tool outcomes::'+json.dumps(outcomes,sort_keys=True))
     PHASE='verify-persisted-model-artifacts'
     verify=f'''import json,hashlib
 from evidence_store import EvidenceStore

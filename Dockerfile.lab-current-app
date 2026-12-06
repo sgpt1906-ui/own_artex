@@ -3,5 +3,6 @@
 FROM artex-source-build:test AS source
 FROM ghcr.io/sgpt1906-ui/own_artex:latest
 COPY --from=source /out/artex /app/artex
+COPY skills/binary-mobile-analysis /app/skills/binary-mobile-analysis
 ARG ARTEX_REVISION
 LABEL org.opencontainers.image.revision=$ARTEX_REVISION

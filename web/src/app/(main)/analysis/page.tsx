@@ -280,7 +280,9 @@ export default function AnalysisPage() {
           <p className="text-muted-foreground text-xs uppercase tracking-widest">Private analysis workspace</p>
           <h1 className="font-semibold text-3xl">Binary & mobile lab</h1>
         </div>
-        <span className="rounded-full border px-3 py-1 text-xs">Experimental · execution requires trusted admission</span>
+        <span className="rounded-full border px-3 py-1 text-xs">
+          Experimental · execution requires trusted admission
+        </span>
       </header>
       <p className="max-w-3xl text-muted-foreground text-sm">
         Static sessions inspect submitted bytes without executing them. Submitted APK and EXE execution requires

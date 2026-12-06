@@ -158,4 +158,13 @@ Windows runtime progression: fixed unnamed-job signature, fixed PATHEXT in clean
 
 **Expanded run 47678885796 SUCCESS on `68b3ab3`**: extended fixed benign EXE bytes through the actual `Runtime.execute` methods for prepare/chunked hash ingress/staging, launch, UI observation, repeated live screenshots/logs, process stdout, bounded workspace file export and stop. This is direct ordinary-user executor proof on a hosted Windows allocation, but uses local fixture byte transport and cannot establish gateway authentication, worker allocation, arbitrary submitted payload success or isolation.
 
-The same local-transport actual-executor extension is now under owned APK verification in **47678921556** on `1022363`, including the previously unproven `package=auto` path. Last observed running; outcome not yet known.
+The same local-transport actual-executor extension **PASSED in 47678921556 on `1022363`**, including `package=auto`, real APK installation/launch, UI/live screenshots/logs and stop. It used only fixed repository-built APK bytes inside the offline namespace, not an external submitted file or a production allocation.
+
+
+### Current-source browser verification underway
+
+Prior actual-ARTEX integration used the published `latest` application image, so it did not prove that the newly built analysis frontend worked in a real browser. `c2ad7a6` closes that verification gap in source: build only the current-source frontend+Go binary stages, copy that binary with its embedded UI into a local verification image based on the existing runtime toolbox, and run a fresh actual ARTEX/controller/Postgres fixture. No image publication or production state is involved. A Chromium check uses only a disposable JWT passed on stdin, uploads fixed inert bytes, reserves a static session through the actual API, reloads/reselects it, cancels it, checks browser exceptions and hashes a real rendered screenshot. All browser requests are confined to that local application origin; no screenshot, token or browser storage is published. Run **47679387411** is queued/running at last observation; not yet a browser PASS.
+
+The top-level UI copy no longer incorrectly says all unknown-file execution is disabled even when a dynamic profile is admitted; it accurately states trusted admission is required and distinguishes offline Android from unisolated Windows.
+
+Dispatched bounded generated-evidence provider/tool verification **47679401429** using the existing opt-in workflow. Only a disposable fixture app receives configured provider authority; no real user state, samples, Drive, PAT or tailnet authority. Outcome pending.

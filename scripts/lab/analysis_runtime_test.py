@@ -103,6 +103,9 @@ print('PASS: actual ARTEX executor private MCP import, static session and eviden
 if __name__=='__main__':
     try: main()
     except Exception as exc:
+        if PHASE=='current-source-browser':
+            for line in getattr(exc,'stderr',b'').decode(errors='replace').splitlines():
+                if line.startswith('::error title=Current-source browser fixture::'):print(line[:400],flush=True)
         if PHASE=='live-owned-evidence-model-tools-report':
             import live_llm_fixture
             PHASE+=':'+live_llm_fixture.PHASE

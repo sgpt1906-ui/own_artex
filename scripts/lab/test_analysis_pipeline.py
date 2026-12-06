@@ -37,6 +37,14 @@ class PipelineTests(unittest.TestCase):
         self.sid=self.session['session_id']
     def tearDown(self):
         self.store.db.close(); self.temp.cleanup()
+    def test_finding_tool_schema_exposes_exact_body_contract(self):
+        body=next(tool for tool in TOOLS if tool['name']=='analysis_finding_put')['inputSchema']['properties']['body']
+        self.assertEqual(set(body['required']),{'category','certainty','title','detail','blob_ids','operation_ids'})
+        self.assertFalse(body['additionalProperties'])
+        self.assertIn('observed',body['properties']['certainty']['enum'])
+        self.assertEqual(body['properties']['title']['maxLength'],200)
+        self.assertEqual(body['properties']['blob_ids']['maxItems'],32)
+
     def test_session_state_revision_and_terminal(self):
         current=self.store.transition(self.sid,'starting',0)
         with self.assertRaises(ValueError): self.store.transition(self.sid,'ready',0)
