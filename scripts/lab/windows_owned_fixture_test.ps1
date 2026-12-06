@@ -40,7 +40,16 @@ try {
     $hresult = $_.Exception.HResult
     $compilerCodes = @([regex]::Matches(($compilerOutput -join ' '), 'CS[0-9]{4}') | ForEach-Object { $_.Value } | Select-Object -Unique) -join ','
     $nativeExit = $LASTEXITCODE
-    Write-Output "::error title=Owned Windows desktop runtime::phase=$phase child_exit=$exitCode exception=$exceptionType hresult=$hresult native_exit=$nativeExit compiler_codes=$compilerCodes; fixed fixture only"
+    # Only this repository-owned fixture is involved. Preserve the fixed tool
+    # failure reason but remove its temporary/source locations and annotation
+    # control characters; never print environment or compiler output wholesale.
+    $reason = $_.Exception.Message
+    foreach ($privatePath in @($compiler, $source, $executable, $root)) {
+        if ($privatePath) { $reason = $reason.Replace([string]$privatePath, '<fixture-path>') }
+    }
+    $reason = $reason.Replace('%','%25').Replace("`r",'%0D').Replace("`n",'%0A')
+    if ($reason.Length -gt 300) { $reason = $reason.Substring(0,300) }
+    Write-Output "::error title=Owned Windows desktop runtime::phase=$phase child_exit=$exitCode exception=$exceptionType hresult=$hresult native_exit=$nativeExit compiler_codes=$compilerCodes reason=$reason; fixed fixture only"
     throw
 } finally {
     if ($null -ne $process -and -not $process.HasExited) {
