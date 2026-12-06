@@ -120,6 +120,21 @@ class WorkflowSecurity(unittest.TestCase):
             self.assertNotIn('ARTEX_DRIVE_RCLONE_CONFIG',step.get('env',{}))
             self.assertFalse(step.get('uses','').startswith('actions/upload-artifact@'))
 
+    def test_configuration_inventory_receives_only_boolean_expressions(self):
+        data=yaml.safe_load((ROOT/'.github/workflows/lab-configuration-inventory.yml').read_text())
+        self.assertEqual(data['permissions'],{'contents':'read'})
+        job=data['jobs']['inventory']
+        self.assertIn('github.actor == github.repository_owner',job['if'])
+        self.assertEqual(len(job['steps']),1)
+        step=job['steps'][0];self.assertEqual(step['shell'],'python')
+        self.assertNotIn('uses',step)
+        for name,expression in step['env'].items():
+            self.assertTrue(name.startswith(('HAS_','GATE_')))
+            self.assertTrue(expression.startswith('${{ '));self.assertTrue(expression.endswith(' }}'))
+            self.assertTrue(" != ''" in expression or " == " in expression)
+        self.assertNotIn('subprocess',step['run']);self.assertNotIn('urllib',step['run'])
+        self.assertNotIn('os.environ.items',step['run']);self.assertNotIn('GITHUB_TOKEN',step['run'])
+
     def test_ci_read_only(self):
         data = yaml.safe_load((ROOT / '.github/workflows/ci.yml').read_text())
         self.assertEqual(data['permissions'], {'contents': 'read'})

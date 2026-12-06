@@ -1,0 +1,58 @@
+name: Private analysis configuration inventory (presence only)
+on:
+  workflow_dispatch:
+  push:
+    branches: [arena/e83b5908-own-artex]
+    paths: [.github/workflows/lab-configuration-inventory.yml]
+permissions:
+  contents: read
+jobs:
+  inventory:
+    if: github.repository == 'sgpt1906-ui/own_artex' && github.actor == github.repository_owner
+    runs-on: ubuntu-24.04
+    timeout-minutes: 2
+    steps:
+      - name: Report only configuration presence and exact-source gate matches
+        env:
+          HAS_DISPATCH: ${{ secrets.ARTEX_LAB_PAT != '' }}
+          HAS_ANDROID_MASTER: ${{ secrets.ARTEX_ANDROID_WORKER_DERIVATION_KEY != '' }}
+          HAS_WINDOWS_MASTER: ${{ secrets.ARTEX_WINDOWS_WORKER_DERIVATION_KEY != '' }}
+          HAS_ANDROID_OAUTH_ID: ${{ secrets.TS_ANDROID_OAUTH_CLIENT_ID != '' }}
+          HAS_ANDROID_OAUTH_SECRET: ${{ secrets.TS_ANDROID_OAUTH_CLIENT_SECRET != '' }}
+          HAS_WINDOWS_OAUTH_ID: ${{ secrets.TS_WINDOWS_OAUTH_CLIENT_ID != '' }}
+          HAS_WINDOWS_OAUTH_SECRET: ${{ secrets.TS_WINDOWS_OAUTH_CLIENT_SECRET != '' }}
+          HAS_PEER_OAUTH_ID: ${{ secrets.TS_PROBE_OAUTH_CLIENT_ID != '' }}
+          HAS_PEER_OAUTH_SECRET: ${{ secrets.TS_PROBE_OAUTH_CLIENT_SECRET != '' }}
+          HAS_PEER_ORIGIN: ${{ secrets.ARTEX_PRIVATE_UI_PROBE_ORIGIN != '' }}
+          HAS_CONTROLLER_ORIGIN: ${{ vars.ARTEX_ALLOCATED_CONTROLLER_ORIGIN != '' }}
+          HAS_ANDROID_TAG: ${{ vars.ARTEX_DYNAMIC_ANDROID_TAG != '' }}
+          HAS_WINDOWS_TAG: ${{ vars.ARTEX_DYNAMIC_WINDOWS_TAG != '' }}
+          HAS_PEER_TAG: ${{ vars.ARTEX_PRIVATE_PEER_PROBE_TAG != '' }}
+          HAS_ANDROID_BOUNDARY: ${{ vars.ARTEX_ANDROID_BOUNDARY_REVIEW != '' }}
+          HAS_WINDOWS_BOUNDARY: ${{ vars.ARTEX_WINDOWS_BOUNDARY_REVIEW != '' }}
+          GATE_ANDROID_ENABLED: ${{ vars.ARTEX_DYNAMIC_ANDROID_ENABLED == 'true' }}
+          GATE_WINDOWS_ENABLED: ${{ vars.ARTEX_DYNAMIC_WINDOWS_ENABLED == 'true' }}
+          GATE_WINDOWS_RISK: ${{ vars.ARTEX_WINDOWS_HOST_RISK_ACCEPTED == 'true' }}
+          GATE_ACL_REVIEWED: ${{ vars.ARTEX_WORKER_ACL_REVIEWED == 'true' }}
+          GATE_SOURCE_REVIEWED: ${{ vars.ARTEX_DYNAMIC_REVIEWED_SHA == github.sha }}
+          GATE_INGRESS_REVIEWED: ${{ vars.ARTEX_WORKER_INGRESS_REVIEWED_SHA == github.sha }}
+          GATE_OVERLAY_REVIEWED: ${{ vars.ARTEX_ANALYSIS_REVIEWED_SHA == github.sha }}
+          GATE_PEER_ENABLED: ${{ vars.ARTEX_PRIVATE_PEER_PROBE_ENABLED == 'true' }}
+          GATE_PEER_REVIEWED: ${{ vars.ARTEX_PRIVATE_PEER_PROBE_REVIEWED_SHA == github.sha }}
+        shell: python
+        run: |
+          import json, os
+          # Only boolean expressions enter this step, never secret/variable
+          # values. No checkout, network, artifacts, caches or mutations.
+          names = ('DISPATCH','ANDROID_MASTER','WINDOWS_MASTER','ANDROID_OAUTH_ID',
+                   'ANDROID_OAUTH_SECRET','WINDOWS_OAUTH_ID','WINDOWS_OAUTH_SECRET',
+                   'PEER_OAUTH_ID','PEER_OAUTH_SECRET','PEER_ORIGIN','CONTROLLER_ORIGIN',
+                   'ANDROID_TAG','WINDOWS_TAG','PEER_TAG','ANDROID_BOUNDARY','WINDOWS_BOUNDARY')
+          gates = ('ANDROID_ENABLED','WINDOWS_ENABLED','WINDOWS_RISK','ACL_REVIEWED',
+                   'SOURCE_REVIEWED','INGRESS_REVIEWED','OVERLAY_REVIEWED','PEER_ENABLED','PEER_REVIEWED')
+          value = {'present': {name: os.environ['HAS_'+name] == 'true' for name in names},
+                   'gate_matches': {name: os.environ['GATE_'+name] == 'true' for name in gates},
+                   'scope': 'presence only, not validity, independent keys, ACL proof or activation'}
+          print('::notice title=Analysis configuration presence::'+json.dumps(value,sort_keys=True))
+# Missing configuration is a diagnostic, not an invitation to bypass a review
+# gate. This job cannot dispatch workers, write variables or read secret values.
