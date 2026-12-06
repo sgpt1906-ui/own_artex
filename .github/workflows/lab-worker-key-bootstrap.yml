@@ -1,0 +1,61 @@
+name: Provision independent worker derivation keys (trusted host only)
+on:
+  workflow_dispatch:
+    inputs:
+      expected_sha:
+        description: Exact source SHA for this credential-only bootstrap
+        type: string
+        required: true
+      confirm_generate_missing_keys:
+        description: Generate only missing Android/Windows derivation secrets; preserve all existing values; does not enable workers
+        type: boolean
+        required: true
+        default: false
+  push:
+    branches: [arena/e83b5908-own-artex]
+    paths: [.github/workflows/lab-worker-key-bootstrap.yml]
+permissions:
+  contents: read
+concurrency:
+  group: artex-worker-derivation-key-bootstrap
+  cancel-in-progress: false
+jobs:
+  bootstrap:
+    if: github.repository == 'sgpt1906-ui/own_artex' && github.actor == github.repository_owner && inputs.confirm_generate_missing_keys == true && inputs.expected_sha == github.sha
+    runs-on: ubuntu-24.04
+    timeout-minutes: 3
+    steps:
+      - name: Use existing selected-repository authority without exposing it to ARTEX
+        env:
+          GH_TOKEN: ${{ secrets.ARTEX_LAB_PAT }}
+        shell: python
+        run: |
+          import json, os, secrets, subprocess
+          repository = 'sgpt1906-ui/own_artex'
+          names = ('ARTEX_ANDROID_WORKER_DERIVATION_KEY', 'ARTEX_WINDOWS_WORKER_DERIVATION_KEY')
+          if not os.environ.get('GH_TOKEN'): raise SystemExit('Existing dispatch credential absent; nothing changed')
+          def invoke(arguments, value=None):
+              return subprocess.run(['gh', *arguments], input=value, capture_output=True, timeout=30)
+          # List metadata only. Never retrieve existing values (the API cannot
+          # do that), overwrite an existing key, or print CLI error bodies.
+          response = invoke(['api', 'repos/'+repository+'/actions/secrets?per_page=100'])
+          if response.returncode:
+              print('::error title=Worker key bootstrap::Existing selected-repository credential cannot list secret metadata; no keys generated or gates changed')
+              raise SystemExit(1)
+          value = json.loads(response.stdout)
+          if value.get('total_count', 0) > 100: raise SystemExit('Bounded complete secret metadata required; no writes')
+          present = {entry['name'] for entry in value.get('secrets', [])}
+          completed = []
+          for name in names:
+              if name in present: continue
+              generated = secrets.token_urlsafe(48)
+              if generated == os.environ['GH_TOKEN']: raise SystemExit('Independent key generation rejected')
+              result = invoke(['secret', 'set', name, '--repo', repository], generated.encode())
+              del generated
+              if result.returncode:
+                  print('::error title=Worker key bootstrap::Secret write failed or acknowledgement uncertain; no retry or overwrite attempted, inspect presence inventory')
+                  raise SystemExit(1)
+              completed.append(name)
+          print('::notice title=Worker key bootstrap::'+json.dumps({'new_secret_names':completed, 'existing_values_preserved':True, 'workers_enabled':False, 'scope':'credential provisioning only; no OAuth, tags, ACL review or source gates changed'}, sort_keys=True))
+# No checkout, samples, network joins, credential files, caches, artifacts,
+# app/model access, production deployment or automatic key rotation.

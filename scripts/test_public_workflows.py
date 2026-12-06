@@ -135,6 +135,19 @@ class WorkflowSecurity(unittest.TestCase):
         self.assertNotIn('subprocess',step['run']);self.assertNotIn('urllib',step['run'])
         self.assertNotIn('os.environ.items',step['run']);self.assertNotIn('GITHUB_TOKEN',step['run'])
 
+    def test_worker_key_bootstrap_is_owner_exact_sha_and_never_overwrites(self):
+        data=yaml.safe_load((ROOT/'.github/workflows/lab-worker-key-bootstrap.yml').read_text())
+        self.assertEqual(data['permissions'],{'contents':'read'})
+        job=data['jobs']['bootstrap']
+        for guard in ('github.actor == github.repository_owner','inputs.expected_sha == github.sha','inputs.confirm_generate_missing_keys == true'):
+            self.assertIn(guard,job['if'])
+        self.assertNotIn('env',job);self.assertEqual(len(job['steps']),1)
+        step=job['steps'][0];self.assertEqual(set(step['env']),{'GH_TOKEN'})
+        self.assertEqual(step['shell'],'python');self.assertNotIn('uses',step)
+        self.assertIn('if name in present: continue',step['run'])
+        self.assertIn('generated.encode()',step['run']);self.assertNotIn("'--body'",step['run'])
+        self.assertNotIn('GITHUB_OUTPUT',step['run']);self.assertNotIn('GITHUB_ENV',step['run'])
+
     def test_ci_read_only(self):
         data = yaml.safe_load((ROOT / '.github/workflows/ci.yml').read_text())
         self.assertEqual(data['permissions'], {'contents': 'read'})
