@@ -25,6 +25,7 @@ def exercise(bootstrap,auth,app,controller):
     profile.update({'name':'Disposable owned-evidence live fixture','max_tokens':2048,
                     'rate_per_second':1,'rate_per_minute':6 if use_github else 2,
                     'retry':{'connect':{'attempts':2,'interval_ms':65000},'empty':{'attempts':1,'interval_ms':0},'stream':{'attempts':1,'interval_ms':0}}})
+    if use_github:profile['streaming']=False
     # Pinned Norma v0.4.13 doStream retries establishment errors only, before
     # consuming assistant/tool stream data. Empty/stream retries stay disabled.
     # Respect free-provider pressure instead of rapidly replaying whole turns.
@@ -95,6 +96,11 @@ store.db.close()
     transcript=json.dumps(messages).lower()
     print('::notice title=Owned model turn diagnosis::'+json.dumps({
         'activity_kinds':{kind:sum(1 for item in messages.get('items',[]) if isinstance(item,dict) and item.get('kind')==kind) for kind in ('user','text','error','result','tool_use','tool_result','assistant','warning')},
+        'terminal_empty':any(isinstance(item,dict) and item.get('kind')=='result' and not item.get('summary','').strip() for item in messages.get('items',[])),
+        'model_input_tokens':sum(item.get('input_tokens') or 0 for item in messages.get('items',[]) if isinstance(item,dict)),
+        'model_output_tokens':sum(item.get('output_tokens') or 0 for item in messages.get('items',[]) if isinstance(item,dict)),
+        'terminal_budget':any(marker in transcript for marker in ('max_turns','max turns','budget','step limit','turn limit','deadline','timed out','stopped')),
+        'terminal_empty_response':any(marker in transcript for marker in ('empty response','no response','no content','empty completion')),
         'provider_missing':any(marker in transcript for marker in ('no llm','no profile','no model','not configured','no api key','no available')),
         'provider_auth_error_code':any(marker in transcript for marker in ('401','403','400','413','429')),
         'error_activities':sum(1 for item in messages.get('items',[]) if isinstance(item,dict) and (item.get('is_error') or item.get('kind')=='error')),

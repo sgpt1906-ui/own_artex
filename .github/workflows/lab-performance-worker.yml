@@ -70,7 +70,6 @@ jobs:
         with:
           log-mode: quiet
           use-cache: false
-          args: --accept-routes=false
           oauth-client-id: ${{ secrets.TS_OAUTH_CLIENT_ID }}
           oauth-secret: ${{ secrets.TS_OAUTH_CLIENT_SECRET }}
           tags: tag:artex
@@ -128,7 +127,6 @@ jobs:
         with:
           log-mode: quiet
           use-cache: false
-          args: --accept-routes=false
           oauth-client-id: ${{ secrets.TS_OAUTH_CLIENT_ID }}
           oauth-secret: ${{ secrets.TS_OAUTH_CLIENT_SECRET }}
           tags: tag:artex
