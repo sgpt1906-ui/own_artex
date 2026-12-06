@@ -27,11 +27,12 @@ from windows_guest_transport import WindowsGuest, GuestOutcomeAmbiguous, READ_ME
 
 
 class WindowsHostProcess(WindowsGuest):
-    def __init__(self, directory, session_id, *, accept_unisolated_host=False,stop_event=None):
+    def __init__(self, directory, session_id, *, accept_unisolated_host=False,stop_event=None,startup_diagnostic=None):
         if os.name != 'nt' or accept_unisolated_host is not True:
             raise ValueError('explicit disposable Windows-host execution required')
         if ctypes.windll.shell32.IsUserAnAdmin():
             raise ValueError('ordinary Windows analysis account required; no elevation fallback')
+        self.startup_diagnostic=startup_diagnostic
         self.stop_event=stop_event
         if stop_event is not None and stop_event.is_set():raise ValueError('Windows startup cancelled before agent launch')
         self.sid = opaque(session_id)
@@ -173,6 +174,17 @@ class WindowsHostProcess(WindowsGuest):
                 return value['result']
             except Exception:
                 self.protocol_matched = False
+                if self.startup_diagnostic is not None:
+                    try:
+                        self.log.seek(0)
+                        diagnostic=self.log.read(8192).decode(errors='replace').lower()
+                        categories={name:marker in diagnostic for name,marker in (
+                            ('execution_policy','pssecurityexception'),('add_type','add-type'),
+                            ('acl_setup','set-acl'),('console_encoding','inputencoding'),
+                            ('object_construction','new-object'),('access_denied','access is denied'))}
+                        self.startup_diagnostic({'stderr_present':bool(diagnostic),
+                            'process_exited':self.process.poll() is not None,**categories})
+                    except Exception:pass
                 try:
                     self.close()
                 except Exception:

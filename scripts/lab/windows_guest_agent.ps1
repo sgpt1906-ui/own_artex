@@ -381,15 +381,18 @@ if ($Transport -eq 'Serial') {
  $port.NewLine="`n";$port.ReadTimeout=1000;$port.WriteTimeout=10000
  $port.Open()
 } else {
- [Console]::InputEncoding=New-Object Text.UTF8Encoding($false)
- [Console]::OutputEncoding=New-Object Text.UTF8Encoding($false)
+ # No console is guaranteed under CreateProcessAsUser. Explicit UTF-8
+ # standard-handle streams avoid console-codepage APIs on a pipe-only child.
+ $encoding=New-Object Text.UTF8Encoding($false)
+ $inputStream=[IO.StreamReader]::new([Console]::OpenStandardInput(),$encoding,$false,4096,$true)
+ $outputStream=[IO.StreamWriter]::new([Console]::OpenStandardOutput(),$encoding,4096,$true)
 }
 try {
  while (-not $script:quit) {
   $builder=New-Object Text.StringBuilder
   while ($true) {
    try {
-    if ($Transport -eq 'Serial') {$character=$port.ReadChar()} else {$character=[Console]::In.Read()}
+    if ($Transport -eq 'Serial') {$character=$port.ReadChar()} else {$character=$inputStream.Read()}
    } catch [TimeoutException] {continue}
    if ($character -lt 0) {$script:quit=$true;break}
    if ($character -eq 10) {break}
@@ -421,7 +424,7 @@ try {
   }
   $raw=ConvertTo-Json -InputObject $response -Depth 24 -Compress
   if ([Text.Encoding]::UTF8.GetByteCount($raw) -gt 1048576) {throw 'Guest response capacity'}
-  if ($Transport -eq 'Serial') {$port.WriteLine($raw)} else {[Console]::Out.WriteLine($raw);[Console]::Out.Flush()}
+  if ($Transport -eq 'Serial') {$port.WriteLine($raw)} else {$outputStream.WriteLine($raw);$outputStream.Flush()}
  }
 } finally {
  if ($null -ne $port) {$port.Close();$port.Dispose()}

@@ -14,6 +14,7 @@ import shutil
 import tempfile
 import uuid
 import traceback
+import json
 
 
 PHASE="child-token"
@@ -52,8 +53,10 @@ def main():
         raise ValueError('owned desktop fixture failed under medium token')
     PHASE='fixed-adapter'
     from windows_host_transport import WindowsHostProcess
+    def diagnostic(value):
+        print('::notice title=Windows fixed adapter diagnosis::'+json.dumps(value,sort_keys=True),flush=True)
     with tempfile.TemporaryDirectory(prefix='artex-medium-probe-') as directory:
-        with WindowsHostProcess(Path(directory)/'agent',str(uuid.uuid4()),accept_unisolated_host=True) as agent:
+        with WindowsHostProcess(Path(directory)/'agent',str(uuid.uuid4()),accept_unisolated_host=True,startup_diagnostic=diagnostic) as agent:
             agent.hello()
             PHASE='adapter-screen'
             record=agent.call('guest.screen',{},str(uuid.uuid4()))
