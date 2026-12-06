@@ -78,9 +78,11 @@ def emit(value):
 
 def log_summary(raw):
     text = raw.lower()
+    derp_lines = [line for line in text.splitlines() if 'derp' in line]
     return {'log_mentions_rate_limit':any(value in text for value in ('rate limit','too many certificates','retry-after')),
             'log_mentions_certificate_failure':any(value in text for value in ('error getting cert','failed to get cert','acme: error','getcert failed')),
-            'log_mentions_derp_error':any(value in text for value in ('derphttp.client.connect','derp connection failed','derphttp: failed')),
+            'log_mentions_derp_activity':bool(derp_lines),
+            'log_mentions_derp_error':any(any(marker in line for marker in ('failed','error','timeout','timed out','unexpected eof','connection reset')) for line in derp_lines),
             **{'log_category_'+key:any(value in text for value in values) for key,values in {
                 'tls_timeout':('tls handshake timeout',),
                 'trust_failure':('x509:','certificate signed by unknown authority'),

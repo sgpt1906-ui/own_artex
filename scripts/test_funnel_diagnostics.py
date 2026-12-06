@@ -31,6 +31,13 @@ class FunnelTests(unittest.TestCase):
         self.assertTrue(result['log_mentions_certificate_failure'])
         self.assertNotIn('secret-token',json.dumps(result))
         self.assertNotIn('private.example',json.dumps(result))
+    def test_normal_derp_connect_log_is_not_error(self):
+        result = funnel.log_summary('derphttp.Client.Connect: connecting to private-relay')
+        self.assertTrue(result['log_mentions_derp_activity'])
+        self.assertFalse(result['log_mentions_derp_error'])
+        result = funnel.log_summary('derphttp.Client.Connect: private-relay connection failed')
+        self.assertTrue(result['log_mentions_derp_error'])
+        self.assertNotIn('private-relay',json.dumps(result))
     def test_missing_addresses(self):
         self.assertEqual(funnel.tcp([],4),'no_address')
         self.assertEqual(funnel.addresses('not-an-ip\n'),[])
