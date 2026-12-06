@@ -25,6 +25,8 @@ from worker import unique_object
 from extension_registry import Registry
 from analysis_plans import Plans
 from sample_inventory import Inventory
+from session_requests import SessionRequests
+from analysis_readiness import snapshot as readiness_snapshot
 from analysis_findings import Findings
 from static_tool_jobs import ToolJobs
 from trusted_services import status as trusted_service_status
@@ -50,6 +52,7 @@ class Controller:
         self.workspace = Path(workspace)
         self.upload_lock = threading.Lock()
         self.inventory = Inventory(self.evidence,self.samples)
+        self.session_requests = SessionRequests(self)
         self.registry = Registry(self.evidence)
         self.plans = Plans(self)
         self.findings = Findings(self.evidence)
@@ -70,6 +73,7 @@ class Controller:
                 'private_extensions':['declarative-static-recipe','declarative-fixture-recipe','skill-markdown'],
                 'executable_plugins':False,'supplemental_static_tools':['pefile','lief','yara','disassemble'],
                 'tool_installation_implied':False,'trusted_host_services':services,
+                'readiness':readiness_snapshot(self,services),
                 'draft_profiles':{'android-offline':'unverified; disabled; not registered','windows-offline':'unverified; disabled; not registered'},
                 'durability':self.evidence.durability()}
 
@@ -355,6 +359,10 @@ def handler(controller,config):
                     if data['profile']=='android-fixture' and data['sample_id'] is not None:
                         raise ValueError('fixture profile cannot accept submitted files')
                     result=controller.evidence.create(**data)
+                elif self.path=='/v1/sessions/reserve':
+                    exact(data,('request_id','task_id','profile','sample_id')); result=controller.session_requests.reserve(**data)
+                elif self.path=='/v1/sessions/catalog':
+                    exact(data,('after','task_id','sample_id','profile')); result=controller.evidence.session_catalog(**data)
                 elif self.path=='/v1/sessions/list':
                     exact(data,('task_id',)); result={'sessions':controller.evidence.list_sessions(data['task_id'])}
                 elif len(parts)==5 and parts[1:3]==['v1','sessions']:
@@ -375,6 +383,8 @@ def handler(controller,config):
                         exact(data,('finding_id','body')); result=controller.findings.put(sid,**data)
                     elif action=='findings':
                         exact(data,('after',)); result=controller.findings.catalog(sid,data['after'])
+                    elif action=='artifacts':
+                        exact(data,('after','kind')); result=controller.evidence.artifact_catalog(sid,**data)
                     elif action=='reports':
                         exact(data,('after',)); result=controller.findings.reports(sid,data['after'])
                     elif action=='report':

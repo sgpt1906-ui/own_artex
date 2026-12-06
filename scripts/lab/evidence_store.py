@@ -54,7 +54,11 @@ class EvidenceStore:
 CREATE TABLE IF NOT EXISTS sessions(id TEXT PRIMARY KEY, task_id TEXT NOT NULL, sample_id TEXT, profile TEXT NOT NULL, state TEXT NOT NULL, created INTEGER NOT NULL, updated INTEGER NOT NULL, revision INTEGER NOT NULL DEFAULT 0);
 CREATE TABLE IF NOT EXISTS events(seq INTEGER PRIMARY KEY AUTOINCREMENT, session TEXT NOT NULL, kind TEXT NOT NULL, body TEXT NOT NULL, created INTEGER NOT NULL);
 CREATE INDEX IF NOT EXISTS event_session ON events(session,seq);
+CREATE INDEX IF NOT EXISTS session_catalog_order ON sessions(created DESC,id ASC);
+CREATE INDEX IF NOT EXISTS session_catalog_task ON sessions(task_id,created DESC,id ASC);
+CREATE INDEX IF NOT EXISTS session_catalog_sample ON sessions(sample_id,created DESC,id ASC);
 CREATE TABLE IF NOT EXISTS blobs(id TEXT PRIMARY KEY, session TEXT NOT NULL, kind TEXT NOT NULL, sha256 TEXT NOT NULL, length INTEGER NOT NULL, created INTEGER NOT NULL);
+CREATE INDEX IF NOT EXISTS blob_catalog_session ON blobs(session,id);
 CREATE TABLE IF NOT EXISTS durable(singleton INTEGER PRIMARY KEY CHECK(singleton=1), sequence INTEGER NOT NULL, committed INTEGER NOT NULL, bundle_id TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS batches(id TEXT PRIMARY KEY, session TEXT NOT NULL, digest TEXT NOT NULL, operations TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS worker_keys(session TEXT PRIMARY KEY, digest TEXT NOT NULL, expires INTEGER NOT NULL, revoked INTEGER NOT NULL DEFAULT 0);
@@ -110,6 +114,29 @@ CREATE TABLE IF NOT EXISTS operations(id TEXT PRIMARY KEY, session TEXT NOT NULL
             if task_id: query += ' WHERE task_id=?'; params = (task_id,)
             rows = self.db.execute(query+' ORDER BY created DESC,id LIMIT 100',params).fetchall()
             return [self.session(row[0]) for row in rows]
+
+    def session_catalog(self,after=None,task_id=None,sample_id=None,profile=None):
+        """Stable newest-first keyset discovery; never offsets into a moving list."""
+        if task_id is not None:opaque(task_id)
+        if sample_id is not None:opaque(sample_id)
+        if profile is not None and profile not in ('static','android-fixture','windows-fixture'):
+            raise ValueError('fixed session profile required')
+        clauses=[];params=[]
+        for field,value in (('task_id',task_id),('sample_id',sample_id),('profile',profile)):
+            if value is not None:clauses.append(field+'=?');params.append(value)
+        if after is not None:
+            if not isinstance(after,dict) or set(after)!={'created_at','session_id'} or type(after['created_at']) is not int or not 0<=after['created_at']<2**63:
+                raise ValueError('typed session cursor required')
+            opaque(after['session_id'])
+            clauses.append('(created<? OR (created=? AND id>?))')
+            params.extend((after['created_at'],after['created_at'],after['session_id']))
+        where=' WHERE '+' AND '.join(clauses) if clauses else ''
+        with self.lock:
+            rows=self.db.execute('SELECT id,created FROM sessions'+where+' ORDER BY created DESC,id ASC LIMIT 101',tuple(params)).fetchall()
+            page=rows[:100]
+            return {'sessions':[self.session(row[0]) for row in page],'has_more':len(rows)>100,
+                    'next_after':{'created_at':page[-1][1],'session_id':page[-1][0]} if page else after,
+                    'order':'created_desc_session_id_asc','snapshot_isolation':False}
 
     def transition(self,sid,state,revision):
         if type(revision) is not int: raise ValueError('revision required')
@@ -186,6 +213,23 @@ CREATE TABLE IF NOT EXISTS operations(id TEXT PRIMARY KEY, session TEXT NOT NULL
             path = self.blobs/identity
             if path.is_symlink() or path.stat().st_size!=row[2]: raise ValueError('evidence unavailable')
             return {'blob_id':identity,'kind':row[0],'sha256':row[1],'length':row[2]},path
+
+    def artifact_catalog(self,sid,after='',kind=None):
+        opaque(sid)
+        if not isinstance(after,str):raise ValueError('artifact cursor must be a string')
+        if after:opaque(after)
+        if kind is not None and kind not in ('screenshot','log','ui-tree','report','file','manifest'):
+            raise ValueError('fixed evidence kind required')
+        with self.lock:
+            self.session(sid)
+            query='SELECT id,kind,sha256,length,created FROM blobs WHERE session=? AND id>?'
+            params=[sid,after]
+            if kind is not None:query+=' AND kind=?';params.append(kind)
+            rows=self.db.execute(query+' ORDER BY id LIMIT 101',params).fetchall();page=rows[:100]
+            return {'artifacts':[{'blob_id':identity,'kind':item_kind,'sha256':sha,'length':length,'created_at':created,'untrusted':True}
+                                 for identity,item_kind,sha,length,created in page],
+                    'has_more':len(rows)>100,'next_after':page[-1][0] if page else after,
+                    'order':'blob_id_asc','new_evidence_requires_first_page_refresh':True}
 
     def durability(self):
         with self.lock:

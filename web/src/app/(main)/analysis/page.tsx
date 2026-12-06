@@ -4,11 +4,17 @@ import { useEffect, useRef, useState } from "react";
 
 import { apiFetch } from "@/lib/api-fetch";
 
+import { AnalysisReadinessPanel } from "./analysis-readiness-panel";
+import { AnalysisSessionRecovery } from "./analysis-session-recovery";
+
+import { AnalysisArtifactBrowser } from "./analysis-artifact-browser";
+
 import { AnalysisAgentLaunch } from "./analysis-agent-launch";
 import { AnalysisResultsPanel } from "./analysis-results-panel";
 import { AnalysisWorkbench } from "./analysis-workbench";
 import { assertPrivatePngPreview } from "./evidence-image";
 import { LiveEvidenceScreen } from "./live-evidence-screen";
+import { acknowledgeReservation, forgetReservation, pendingReservation, reserveIdentity, type Reservation } from "./session-reservation";
 
 type Session = {
   session_id: string;
@@ -137,6 +143,7 @@ export default function AnalysisPage() {
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
   const [task, setTask] = useState("");
+  const [reservationRecovery, setReservationRecovery] = useState(false);
   const [sample, setSample] = useState<string | null>(null);
   const [profile, setProfile] = useState("static");
   const [operation, setOperation] = useState<string | null>(null);
@@ -148,9 +155,20 @@ export default function AnalysisPage() {
   const [operationOutcome, setOperationOutcome] = useState("");
   const pendingMacro = useRef(new Map<string, string>());
   const cursor = useRef(0);
+  const activeSelection = useRef(selected);
+  activeSelection.current = selected;
   const session = sessions.find((row) => row.session_id === selected);
   useEffect(() => {
-    setTask(crypto.randomUUID());
+    try {
+      const pending = pendingReservation();
+      setTask(pending?.task_id ?? crypto.randomUUID());
+      if (pending) {
+        setProfile(pending.profile); setSample(pending.sample_id); setReservationRecovery(true);
+      }
+    } catch (reason) {
+      setReservationRecovery(true);
+      setError(reason instanceof Error ? reason.message : "Browser recovery storage unavailable; no request sent.");
+    }
   }, []);
 
   useEffect(() => {
@@ -159,7 +177,13 @@ export default function AnalysisPage() {
     const poll = async () => {
       try {
         const value = await request<{ sessions: Session[] }>("sessions/list", { task_id: null }, abort.signal);
-        setSessions(value.sessions);
+        const selectedId = activeSelection.current;
+        if (selectedId && !value.sessions.some((row) => row.session_id === selectedId)) {
+          const recovered = await request<Session>(`sessions/${selectedId}/status`, {}, abort.signal);
+          if (recovered.session_id !== selectedId) throw new Error("Recovered session identity mismatch.");
+          value.sessions.push(recovered);
+        }
+        if (!abort.signal.aborted) setSessions(value.sessions);
       } catch (e) {
         if (!abort.signal.aborted) setError(e instanceof Error ? e.message : "Controller unavailable");
       }
@@ -219,6 +243,26 @@ export default function AnalysisPage() {
       setBusy(false);
     }
   }
+
+  async function reserveSession(recover = false) {
+    let body: Reservation;
+    if (recover) {
+      const previous = pendingReservation();
+      if (!previous) throw new Error("No pending same-tab reservation is available; browse existing sessions instead.");
+      body = previous;
+    } else {
+      if (profile !== "static" && profile !== "android-fixture") throw new Error("Unsupported session profile.");
+      body = reserveIdentity({ task_id: task, profile, sample_id: profile === "static" ? sample : null });
+    }
+    setReservationRecovery(true);
+    const value = await request<Session & { request_id: string }>("sessions/reserve", body);
+    if (value.request_id !== body.request_id) throw new Error("Session reservation acknowledgement mismatch; reconcile the existing request.");
+    setSessions((old) => [value, ...old.filter((row) => row.session_id !== value.session_id)]);
+    setSelected(value.session_id);
+    acknowledgeReservation(body.request_id);
+    setReservationRecovery(false);
+  }
+
 
   return (
     <main className="mx-auto flex w-full max-w-7xl flex-col gap-6 p-6">
@@ -291,19 +335,25 @@ export default function AnalysisPage() {
           disabled={busy || !task || (profile === "static" && !sample)}
           onClick={() =>
             void perform(async () => {
-              const value = await request<Session>("sessions/create", {
-                task_id: task,
-                profile,
-                sample_id: profile === "static" ? sample : null,
-              });
-              setSessions((old) => [value, ...old]);
-              setSelected(value.session_id);
+              await reserveSession();
             })
           }
         >
           Create session
         </button>
       </section>
+      {reservationRecovery && <section className="rounded-xl border border-amber-500/60 p-4 text-sm">
+        <p>A same-tab session reservation may have been accepted. Reconcile its exact saved request rather than creating duplicate work. A browser reference is not an acceptance or durability receipt.</p>
+        <div className="mt-3 flex flex-wrap gap-3">
+          <button type="button" disabled={busy} className="rounded border px-3 py-2 text-xs" onClick={() => void perform(() => reserveSession(true))}>Reconcile exact pending reservation</button>
+          <button type="button" disabled={busy} className="rounded border px-3 py-2 text-xs" onClick={() => {
+            if (!window.confirm("Confirm that you inspected existing sessions. Forgetting this local reference does not cancel a session and can permit duplicate work. Prefer exact reconciliation first.")) return;
+            void perform(async () => { forgetReservation(); setReservationRecovery(false); setTask(crypto.randomUUID()); });
+          }}>I inspected sessions — forget only this local reference</button>
+        </div>
+      </section>}
+      <AnalysisReadinessPanel />
+      <AnalysisSessionRecovery onSelectSession={setSelected} />
       <AnalysisAgentLaunch
         profile={selected && session ? session.profile : profile}
         sampleId={selected && session ? session.sample_id : sample}
@@ -366,6 +416,7 @@ export default function AnalysisPage() {
           )}
           <LiveEvidenceScreen sessionId={selected} events={events} />
           <AnalysisResultsPanel sessionId={selected} profile={session?.profile} />
+          <AnalysisArtifactBrowser sessionId={selected} />
           {session?.profile === "android-fixture" && (
             <div className="space-y-2">
               <p className="text-muted-foreground text-xs">

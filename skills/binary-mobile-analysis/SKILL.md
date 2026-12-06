@@ -86,3 +86,12 @@ its deterministic scoped snapshot when available. Optional supplemental plan
 selection is frozen at reservation; missing workers leave `waiting_tools`,
 ambiguous jobs block the plan, and failed tools are included as limitations.
 Existing plans are not silently upgraded by enabling a new plan policy.
+
+
+### Recovery and capability explanation (new source; unverified)
+
+Read `analysis_capabilities.readiness` when present. It explains configured paths, ephemeral host leases and fixed unavailable scopes without granting authority. A fresh host lease is not a working parser, successful allocation, containment or public TLS attestation.
+
+Use `analysis_session_catalog` for older sessions, passing all filters and `after=null` for the first page. Continue with `next_after` only under the same task/sample/profile filters until `has_more=false`. Newer sessions arriving during pagination are found by a new first-page read, not by replaying work. A known UUID may be read directly with `lab_status`.
+
+Use `analysis_session_reserve` with an immutable request UUID for direct session creation when no plan is appropriate. Preserve the exact body on retry. Legacy `analysis_start` is retained for compatibility, not a promise of idempotence. Page `analysis_artifacts` with the same kind filter to discover every indexed private file, including evidence outside the UI's recent events. Refresh its first page for newly arrived UUIDs; downloads never imply execution or trust.

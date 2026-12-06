@@ -1,0 +1,57 @@
+name: Manual offline Android namespace fixture candidate
+on:
+  workflow_dispatch:
+    inputs:
+      expected_sha:
+        description: Exact independently reviewed source SHA (no moved-ref fallback)
+        type: string
+        required: true
+      confirm_owned_fixture_only:
+        description: Build and exercise repository-owned fixture only, not a submitted APK or production promotion
+        type: boolean
+        default: false
+        required: true
+permissions:
+  contents: read
+jobs:
+  fixture:
+    if: github.repository == 'sgpt1906-ui/own_artex' && github.actor == github.repository_owner && inputs.confirm_owned_fixture_only == true && github.sha == inputs.expected_sha
+    runs-on: ubuntu-24.04
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - name: Install namespace tooling and require actual KVM allocation
+        run: |
+          set -euo pipefail
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends bubblewrap
+          test -c /dev/kvm
+          sudo chown root:"$(id -gn)" /dev/kvm
+          sudo chmod 0660 /dev/kvm
+          python3 scripts/lab/preflight.py --profile android-preflight
+      - name: Prepare dedicated reviewed no-Google emulator SDK without starting it on host
+        run: |
+          set -euo pipefail
+          sdk="$RUNNER_TEMP/artex-offline-sdk"
+          test ! -e "$sdk"
+          mkdir -m 700 "$sdk"
+          mkdir -p "$sdk/cmdline-tools"
+          cp -aL "$ANDROID_HOME/cmdline-tools/latest" "$sdk/cmdline-tools/reviewed"
+          manager="$sdk/cmdline-tools/reviewed/bin/sdkmanager"
+          (yes || true) | "$manager" --sdk_root="$sdk" --licenses > /dev/null
+          "$manager" --sdk_root="$sdk" 'platform-tools' 'emulator' 'platforms;android-35' 'build-tools;35.0.0' 'system-images;android-35;default;x86_64' > /dev/null
+      - name: Exercise only owned APK through dormant isolated runtime
+        env:
+          ANDROID_HOME: ${{ runner.temp }}/artex-offline-sdk
+        run: |
+          python3 scripts/lab/android_namespace_fixture_proof.py \
+            --sdk "$RUNNER_TEMP/artex-offline-sdk" --java-home "$(readlink -f "$JAVA_HOME")"
+      - name: Remove fixture state and dedicated SDK
+        if: always()
+        run: |
+          rm -rf "$RUNNER_TEMP/artex-offline-sdk" .lab-state/android-fixture
+# DRAFT / UNVERIFIED. No push/PR trigger, secrets, OAuth, package publication,
+# artifact/cache upload, submitted APK ingress or activation-variable mutation.
+# SDK terms/media and the source must be reviewed before owner dispatch.

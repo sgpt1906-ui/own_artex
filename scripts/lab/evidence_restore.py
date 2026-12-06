@@ -29,6 +29,20 @@ def validate_core(db,max_objects):
     db.execute('PRAGMA trusted_schema=OFF')
     if db.execute("SELECT 1 FROM sqlite_master WHERE type IN ('trigger','view') LIMIT 1").fetchone():
         raise ValueError('unsupported restored executable schema')
+    tables={row[0] for row in db.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+    if 'session_requests' in tables:
+        if db.execute('SELECT count(*) FROM session_requests').fetchone()[0]>max_objects:
+            raise ValueError('restored reservation object capacity')
+        import uuid
+        for request_id,digest,sid,created in db.execute('SELECT id,digest,session,created FROM session_requests'):
+            opaque(request_id);opaque(sid)
+            if type(created) is not int or created<0:raise ValueError('invalid restored session request timestamp')
+            expected=str(uuid.UUID(bytes=hashlib.sha256(('manual-session:'+request_id).encode()).digest()[:16],version=4))
+            row=db.execute('SELECT task_id,profile,sample_id FROM sessions WHERE id=?',(sid,)).fetchone()
+            if sid!=expected or not row:raise ValueError('invalid restored session request identity')
+            from evidence_store import encoded
+            actual=hashlib.sha256(encoded({'task_id':row[0],'profile':row[1],'sample_id':row[2]})).hexdigest()
+            if actual!=digest:raise ValueError('restored reservation body conflict')
     for table in ('sessions','events','operations','batches','worker_keys','blobs'):
         if db.execute('SELECT count(*) FROM '+table).fetchone()[0]>max_objects:
             raise ValueError('restored journal object capacity')

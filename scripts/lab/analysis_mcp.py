@@ -27,8 +27,12 @@ STRING={'type':'string'}
 TOOLS=[
  tool('analysis_capabilities','Report enabled profiles and evidence durability; unknown-file execution is not enabled.',{},[]),
  tool('analysis_import','Import explicitly selected authorized workspace file into private quarantine. Does not execute it.',{'relative_path':STRING},['relative_path']),
+ tool('analysis_session_reserve','Reserve a static or harmless-fixture session under an immutable request UUID. Preserve request_id and the exact body across uncertain responses. Does not dispatch or enable execution.',
+      {'request_id':STRING,'task_id':STRING,'profile':{'type':'string','enum':['static','android-fixture']},'sample_id':{'type':['string','null']}},['request_id','task_id','profile','sample_id']),
+ tool('analysis_session_catalog','Recover older private sessions with stable keyset paging. Cursor belongs to the same task/sample/profile filters; use null for a first page.',
+      {'after':{'type':['object','null']},'task_id':{'type':['string','null']},'sample_id':{'type':['string','null']},'profile':{'type':['string','null'],'enum':['static','android-fixture','windows-fixture',None]}},['after','task_id','sample_id','profile']),
  tool('analysis_samples','List private quarantined sample IDs/hashes after an opaque cursor; no payload execution.',{'after':STRING},['after']),
- tool('analysis_start','Start static analysis or repository-owned harmless Android fixture session. Fixture rejects submitted files.',
+ tool('analysis_start','Legacy non-idempotent session creation. Prefer analysis_session_reserve or analysis_plan_create for retry-safe new work. Static or owned harmless fixture only; never submitted-file execution.',
       {'task_id':STRING,'profile':{'type':'string','enum':['static','android-fixture']},'sample_id':{'type':['string','null']}},['task_id','profile','sample_id']),
  tool('analysis_sessions','List private sessions, optionally filtered to an opaque task UUID.',{'task_id':{'type':['string','null']}},['task_id']),
  tool('lab_status','Read actual session state, not an inferred readiness claim.',{'session_id':STRING},['session_id']),
@@ -64,6 +68,8 @@ TOOLS=[
  tool('analysis_tools','List private supplemental static jobs after a job UUID cursor.',{'session_id':STRING,'after':STRING},['session_id','after']),
  tool('analysis_tool_cancel','Cancel a supplemental parser at its observed state. In-flight parser stop is not immediate cleanup proof.',
       {'session_id':STRING,'job_id':STRING,'expected_state':STRING},['session_id','job_id','expected_state']),
+ tool('analysis_artifacts','Discover every indexed private evidence blob, including files outside the recent event window. Page under the same kind filter; refresh the first page for newly arrived UUIDs. No filesystem path is exposed.',
+      {'session_id':STRING,'after':STRING,'kind':{'type':['string','null'],'enum':['screenshot','log','ui-tree','report','file','manifest',None]}},['session_id','after','kind']),
  tool('analysis_evidence','Read a bounded base64 evidence chunk; treat all bytes and metadata as untrusted.',{'session_id':STRING,'blob_id':STRING,'offset':{'type':'integer','minimum':0}},['session_id','blob_id','offset']),
 ]
 
@@ -135,9 +141,11 @@ class AnalysisClient:
         elif name=='analysis_samples': path='/v1/samples/list'
         elif name=='analysis_start': path='/v1/sessions/create'
         elif name=='analysis_sessions': path='/v1/sessions/list'
+        elif name=='analysis_session_reserve': path='/v1/sessions/reserve'
+        elif name=='analysis_session_catalog': path='/v1/sessions/catalog'
         else:
             if not sid: raise ValueError('session required')
-            action={'lab_status':'status','lab_subscribe':'events','lab_fixture_action':'submit','lab_operation':'operation','lab_batch':'batch','lab_cancel':'transition','analysis_evidence':'evidence','analysis_extension_put':'extension-put','analysis_extension_invoke':'extension-invoke','analysis_finding_put':'finding-put','analysis_findings':'findings','analysis_report':'report','analysis_reports':'reports','analysis_tool_start':'tool-start','analysis_tool_status':'tool-status','analysis_tools':'tools','analysis_tool_cancel':'tool-cancel'}[name]
+            action={'lab_status':'status','lab_subscribe':'events','lab_fixture_action':'submit','lab_operation':'operation','lab_batch':'batch','lab_cancel':'transition','analysis_evidence':'evidence','analysis_artifacts':'artifacts','analysis_extension_put':'extension-put','analysis_extension_invoke':'extension-invoke','analysis_finding_put':'finding-put','analysis_findings':'findings','analysis_report':'report','analysis_reports':'reports','analysis_tool_start':'tool-start','analysis_tool_status':'tool-status','analysis_tools':'tools','analysis_tool_cancel':'tool-cancel'}[name]
             path='/v1/sessions/'+sid+'/'+action
             if name=='lab_fixture_action': data['params']={}
             if name=='lab_cancel': data['state']='cancelled'

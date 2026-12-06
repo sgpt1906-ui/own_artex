@@ -1,0 +1,31 @@
+# Operator handoff — do not confuse implementation with activation
+
+The supported experimental path is private quarantine → bounded static triage or repository-owned harmless Android fixture → immutable evidence/findings/reports → encrypted persistence. The broader user-requested submitted-file dynamic-analysis project is **not complete**. Read `LAB_VERIFICATION_1500.md` for old measured results and `LAB_BUILD_1800.md` for newer unverified source; do not transfer verification between revisions.
+
+## New source API/UI contracts
+
+- `POST /v1/sessions/reserve`: exact `request_id`, `task_id`, `profile`, `sample_id`; returns a deterministic session for the same immutable body or rejects conflicting reuse. It never provisions a worker or enables dynamic execution.
+- `POST /v1/sessions/catalog`: exact `after`, `task_id`, `sample_id`, `profile`. Use null filters/cursor for a first page. Carry `next_after` under the same filters while `has_more`. New arrivals need a new first-page read.
+- `POST /v1/sessions/{UUID}/artifacts`: exact `after` string and nullable fixed `kind`. Discover private blob metadata only. Read bytes through the existing chunked evidence route and verify final hashes.
+- Existing `capabilities` adds a read-only `readiness` explanation. It cannot attest public TLS or guest containment and cannot clear fixed unavailable scopes.
+- Browser reservations and non-idempotent LLM submissions retain account-scoped same-tab recovery references. They are not server receipts. Explicitly forgetting them does not cancel existing server work.
+
+## Trusted-owner encrypted delivery source
+
+`analysis_export.py` is not an MCP/browser tool. It takes a private owned state directory, one session UUID, a private age public-recipient file and a fresh encrypted destination inside a private owned directory. It copies only that session's indexed evidence and bounded records into a private temporary archive, encrypts, then atomically publishes completed ciphertext. It does not copy the raw database, worker credentials, deployment policy, submitted payload or Drive configuration. Evidence itself may contain sensitive/untrusted content. Export creation is neither Drive delivery nor writer authentication.
+
+Do not point an export or persistence command at unrelated state or an unreviewed remote. Do not upload plaintext archives, screenshots, keys, runtime journals or sample files as public GitHub artifacts.
+
+## Conditions that source edits cannot satisfy
+
+1. **Public Funnel:** independently demonstrate public DNS, valid TLS and password protection. Current certificate-service/public TLS failures need tailnet/provider/operator resolution. Do not use private Serve or insecure TLS as a substitute for the requested public UI.
+2. **Windows:** obtain licensed, reviewed media lawfully; keep ordinary-user desktop operation separate from host execution; demonstrate the VM, tooling, tamper boundary, live evidence and shutdown. Windows journal tests and a fake COM protocol do not establish this.
+3. **Android submitted APK:** the dormant namespace runtime and new owner-only fixture workflow source are not an enabled execution profile. Review SDK terms/media and source before manual proof. Demonstrate actual isolation/evidence/resource requirements before any production promotion.
+4. **Remote allocation:** review narrow independent tags/OAuth clients, existing broad tailnet grants, exact source/image identities, scoped credentials, real ingress/revocation and uncertain run reconciliation. An ACL-review boolean is not ACL verification.
+5. **Autonomous investigation:** demonstrate a configured LLM's real plan/tool/findings/report run in the enabled scope, with durable identities and no blind retry after an uncertain side effect. Fixed-action recipes are not arbitrary executable self-extension.
+
+No operator should be asked to paste secrets into chat. The selected-repository PAT remains an Actions secret on the trusted controller side. No raw infrastructure credential belongs inside a parser, emulator, Windows guest, report or public UI.
+
+## Build-only scheduling
+
+The final source window was requested through 18:00 IST. No tests/linters/validation workflows or deployment should be inferred from source edits or the deliberate no-push interval. New verification results, if authorized after implementation is finished, must name their exact revision and scope. Never remove the default-off gates to manufacture a completion claim.

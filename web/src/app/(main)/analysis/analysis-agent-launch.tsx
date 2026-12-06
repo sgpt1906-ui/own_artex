@@ -1,10 +1,12 @@
 "use client";
 
-import { useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 
 import Link from "next/link";
 
 import { apiFetch } from "@/lib/api-fetch";
+
+import { beginLaunchRecord, forgetLaunchRecord, readLaunchRecord, writeLaunchRecord } from "./agent-launch-journal";
 
 type Props = { profile: string; sampleId: string | null; sessionId: string | null; targetReady?: boolean };
 
@@ -17,14 +19,30 @@ export function AnalysisAgentLaunch({ profile, sampleId, sessionId, targetReady 
   const [conversation, setConversation] = useState<number | null>(null);
   const [sent, setSent] = useState(false);
   const uncertain = useRef(false);
+  const [recoveryLoaded, setRecoveryLoaded] = useState(false);
+  useEffect(() => {
+    try {
+      const previous = readLaunchRecord();
+      if (previous) {
+        setConversation(previous.conversation_id);
+        setSent(previous.phase === "accepted");
+        uncertain.current = previous.phase !== "accepted";
+        if (uncertain.current) setError("A previous launch may have reached the server. Read Chat before deliberately starting a separate conversation; automatic replay is disabled.");
+      }
+    } catch (reason) {
+      uncertain.current = true;
+      setError(reason instanceof Error ? reason.message : "Launch recovery is unavailable. No new turn will be sent.");
+    } finally { setRecoveryLoaded(true); }
+  }, []);
 
   async function launch() {
-    if (busy || sent || uncertain.current || !targetReady) return;
+    if (busy || sent || uncertain.current || !targetReady || !recoveryLoaded) return;
     setBusy(true);
     setError("");
     try {
       // Never retry a non-idempotent conversation creation or LLM turn after
       // an uncertain network response. The Chat page provides reconciliation.
+      const record = beginLaunchRecord();
       uncertain.current = true;
       const created = await apiFetch("/conversations", {
         method: "POST",
@@ -37,7 +55,9 @@ export function AnalysisAgentLaunch({ profile, sampleId, sessionId, targetReady 
         }),
       });
       if (!created.ok) {
-        if (created.status >= 400 && created.status < 500) uncertain.current = false;
+        // Keep the persisted pending reference even on a rejection until the
+        // user deliberately reconciles it. apiFetch may itself throw on auth.
+
         throw new Error(
           `Dedicated analysis conversation unavailable (${created.status}). The binary_mobile agent and configured LLM are required.`,
         );
@@ -46,6 +66,8 @@ export function AnalysisAgentLaunch({ profile, sampleId, sessionId, targetReady 
       if (!Number.isSafeInteger(value.id) || value.id < 1)
         throw new Error("Conversation identity unavailable; inspect Chat before retrying.");
       setConversation(value.id);
+      record.conversation_id = value.id; record.phase = "turn_pending"; record.saved_at = Date.now();
+      writeLaunchRecord(record);
       const prompt = [
         "Analyze user-authorized private lab evidence with the dedicated analysis tools only.",
         `Requested available profile: ${profile}.`,
@@ -66,6 +88,7 @@ export function AnalysisAgentLaunch({ profile, sampleId, sessionId, targetReady 
         throw new Error(
           `Analysis turn acceptance uncertain (${response.status}); inspect the conversation, do not resend blindly.`,
         );
+      record.phase = "accepted"; record.saved_at = Date.now(); writeLaunchRecord(record);
       setSent(true);
       uncertain.current = false;
     } catch (e) {
@@ -102,7 +125,7 @@ export function AnalysisAgentLaunch({ profile, sampleId, sessionId, targetReady 
         <button
           type="button"
           disabled={
-            busy || sent || uncertain.current || !targetReady || !goal.trim() || (profile === "static" && !sampleId)
+            busy || !recoveryLoaded || sent || uncertain.current || !targetReady || !goal.trim() || (profile === "static" && !sampleId)
           }
           onClick={() => void launch()}
           className="rounded bg-primary px-4 py-2 text-primary-foreground text-sm disabled:opacity-40"
@@ -113,17 +136,19 @@ export function AnalysisAgentLaunch({ profile, sampleId, sessionId, targetReady 
           Open live agent conversations
         </Link>
       </div>
-      {sent && !busy && (
+      {recoveryLoaded && (sent || uncertain.current) && !busy && (
         <button
           type="button"
           className="rounded border px-3 py-2 text-xs"
           onClick={() => {
-            setSent(false);
-            setConversation(null);
-            setError("");
+            if (!window.confirm("Confirm that you inspected Chat. This forgets only this tab's launch reference; it does not cancel the old run. A new conversation can duplicate analysis if the previous run is still active.")) return;
+            try {
+              forgetLaunchRecord(); uncertain.current = false;
+              setSent(false); setConversation(null); setError("");
+            } catch { setError("Could not clear this tab's launch reference; no new turn was sent."); }
           }}
         >
-          Prepare another intentional analysis conversation
+          I inspected Chat — prepare a separate intentional conversation
         </button>
       )}
       {!targetReady && (
