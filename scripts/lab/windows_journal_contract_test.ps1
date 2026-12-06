@@ -26,6 +26,8 @@ try {
  $rejected = $false
  try { Assert-Id '00000000-0000-1000-8000-000000000000' | Out-Null } catch { $rejected = $true }
  if (-not $rejected) { throw 'Non-UUID4 accepted' }
+ Assert-Keys ([pscustomobject]@{}) @()
+ Assert-Keys ('{}' | ConvertFrom-Json) @()
  Assert-Keys ([pscustomobject]@{alpha=1;beta=2}) @('alpha','beta')
  $rejected = $false
  try { Assert-Keys ([pscustomobject]@{alpha=1;beta=2;extra=3}) @('alpha','beta') } catch { $rejected = $true }

@@ -71,7 +71,9 @@ $script:evidenceBytes = [long]0
 $script:evidenceCache = @{}
 
 function Assert-Keys($value,[string[]]$keys) {
- $actual = @($value.PSObject.Properties.Name | Sort-Object)
+ # Member enumeration of .Properties.Name throws under StrictMode for an
+ # empty object. Fixed no-argument methods (hello/screen/status) require {}.
+ $actual = @($value.PSObject.Properties | ForEach-Object { $_.Name } | Sort-Object)
  $expected = @($keys | Sort-Object)
  if (($actual -join ',') -ne ($expected -join ',')) { throw 'Invalid argument shape' }
 }
