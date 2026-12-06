@@ -90,7 +90,6 @@ def main():
                     success=True; break
             time.sleep(3)
         if not success and not prewarm:
-            import tempfile
             with tempfile.TemporaryDirectory(prefix='artex-cert-probe-') as temporary:
                 try:
                     cert=command(['sudo','tailscale','cert','--cert-file',temporary+'/node.crt','--key-file',temporary+'/node.key',host],timeout=30)
