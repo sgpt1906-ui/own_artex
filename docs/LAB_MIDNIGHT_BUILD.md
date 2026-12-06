@@ -108,3 +108,24 @@ Verification started only after the explicit phase-end checkpoint above.
 A formatter command initially expanded to the whole web tree because its Git pathspec was evaluated from the web subdirectory. All 57 formatter-only changes outside the intended web change set were immediately reverted; only intended analysis/recovery formatting remains. No unrelated web behavior changes were retained.
 
 The local sandbox currently has no Go, Docker or PostgreSQL executable on PATH, so no local Go race/Postgres/container/Android/Windows runtime proof is claimed. Hosted CI is the next verification step. No dynamic profile has been enabled, no submitted payload executed, no independent peer probe dispatched and no production image deployed by these results.
+
+### Hosted verification on `d7d8a2f5e17da889ea7c1c8df9eeeb573d4574d2`
+
+Pushed only the current Arena branch after the build phase ended. No production merge/deployment.
+
+- Expanded analysis boundaries run **47673895790: SUCCESS** (parser/durability plus owned Windows source/journal/desktop fixture).
+- Integrated private analysis pipeline run **47673895807: SUCCESS** (owned-fixture pipeline and actual-ARTEX integration).
+- Foundation run **47673895743**: container isolation, offline Android fixture and native Windows fixture jobs all **SUCCESS** as last observed.
+- Main CI **47673901519**: web, Python, shell and vulnerability scan jobs **SUCCESS**; Go stable and Go race jobs still running at last observation. No all-green claim yet.
+
+Owned fixtures and encrypted local-backend roundtrips are not proofs of general submitted EXE/APK execution, remote Drive service availability, filtered Windows token launcher runtime or the user's browser connectivity.
+
+Read-only GitHub API attempts to list Actions secret names and variable names both returned **403 Resource not accessible by integration**. Existing sandbox GitHub access can push and inspect runs but cannot establish the dynamic-worker/private-peer configuration prerequisites through those metadata endpoints. No secret values were requested or retrieved; no gate was weakened and no new credentials were invented.
+
+### Hosted checkpoint finalized
+
+**All four workflows on `d7d8a2f5e17da889ea7c1c8df9eeeb573d4574d2` succeeded:** main CI **47673901519**, expanded boundaries **47673895790**, integrated pipeline **47673895807**, foundation **47673895743**. Main CI includes pinned Go build/vet/plain tests, release cross-compilation, **race tests PASS**, advisory Go-stable build/vet/tests, frontend, Python and vulnerability checks. Prior CI race failure did not reproduce; its historical root cause remains unknown and is not claimed fixed by the diagnostic wrapper.
+
+Added five mocked-only tests for `go-ci-results.py`: exact argument forwarding/no retry, successful output streaming, original nonzero exit with safe package/test identity, rejection of annotation-injection identity, and non-JSON compiler-output preservation. All **5 PASS** locally; wired into Python CI for subsequent runs. No Go process was started by these mocked tests. Additional private/public ingress diagnostic contracts: **6 PASS** locally.
+
+Still no submitted file execution, production merge/deployment, full-network Android runtime, live private UI peer/browser proof or independently configured dynamic worker ACL proof. The infrastructure metadata API limitation above remains unresolved.

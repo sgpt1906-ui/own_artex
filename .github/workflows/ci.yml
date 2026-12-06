@@ -273,4 +273,5 @@ jobs:
       - run: python3 scripts/test_snapshot_restore.py
       - run: python3 scripts/test_serve_policy.py
       - run: python3 scripts/test_session_peer_probe.py
+      - run: python3 scripts/test_go_ci_results.py
       - run: python3 -m unittest discover -s scripts/benchmark -p 'test_*.py' -v
