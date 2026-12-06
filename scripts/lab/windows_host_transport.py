@@ -132,12 +132,14 @@ class WindowsHostProcess(WindowsGuest):
         if len(frame) > MAX_FRAME:
             raise ValueError('bounded host action required')
         sent = False
+        response=None;value=None;failure_stage='preflight'
         with self.lock:
             try:
                 if (self.stop_event is not None and self.stop_event.is_set()) or self.closed.is_set() or self.process.poll() is not None:
                     raise ValueError('host agent stopped')
                 # Pipe writes run in a daemon thread so an unresponsive peer
                 # cannot indefinitely block the supervisor before its deadline.
+                failure_stage='write-frame'
                 written = queue.Queue(maxsize=1)
                 def write_frame():
                     try:
@@ -156,6 +158,7 @@ class WindowsHostProcess(WindowsGuest):
                 deadline = time.monotonic() + timeout
                 if not written.get(timeout=min(timeout, 15)):
                     raise ValueError('host pipe write failed')
+                failure_stage='read-frame'
                 response = None
                 while time.monotonic() < deadline:
                     if (self.stop_event is not None and self.stop_event.is_set()) or self.closed.is_set() or os.fstat(self.log.fileno()).st_size > 16 * 1024**2:
@@ -167,7 +170,9 @@ class WindowsHostProcess(WindowsGuest):
                         continue
                 if response is None:
                     raise ValueError('host response unavailable')
+                failure_stage='decode-frame'
                 value = decode(response, MAX_FRAME)
+                failure_stage='validate-frame'
                 if (not isinstance(value, dict) or value.get('version') != 1
                         or value.get('id') != identity or value.get('ok') is not True
                         or not isinstance(value.get('result'), dict)):
@@ -184,7 +189,10 @@ class WindowsHostProcess(WindowsGuest):
                             ('acl_setup','set-acl'),('console_encoding','inputencoding'),
                             ('object_construction','new-object'),('access_denied','access is denied'))}
                         stages=[stage for stage in ('assemblies','config','workspace','channel','read-frame','dispatch','response') if 'artex_startup:'+stage in diagnostic]
-                        self.startup_diagnostic({'last_stage':stages[-1] if stages else 'unknown','stderr_present':bool(diagnostic),
+                        self.startup_diagnostic({'failure_stage':failure_stage,'response_present':response is not None,
+                            'response_ok':isinstance(value,dict) and value.get('ok') is True,
+                            'response_id_matches':isinstance(value,dict) and value.get('id')==identity,
+                            'last_stage':stages[-1] if stages else 'unknown','stderr_present':bool(diagnostic),
                             'process_exited':self.process.poll() is not None,**categories})
                     except Exception:pass
                 try:
