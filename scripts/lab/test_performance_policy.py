@@ -66,15 +66,15 @@ class PerformancePolicyContracts(unittest.TestCase):
         sid=str(uuid.uuid4())
         with tempfile.TemporaryDirectory() as temporary:
             directory=Path(temporary)/'fresh'
-            argv=['prepare_performance_worker.py','--directory',str(directory),'--session-id',sid,'--profile','android-network','--controller-run-id','123']
+            argv=['prepare_performance_worker.py','--directory',str(directory),'--session-id',sid,'--profile','android-network','--controller-run-id','123','--expected-sha','a'*40]
             status={'Self':{'DNSName':'worker.owned.ts.net.'}}
-            with patch.dict(os.environ,{**ENV,'ARTEX_PERFORMANCE_BOOTSTRAP_SEED':seed},clear=True),patch.object(sys,'argv',argv),patch('prepare_performance_worker.subprocess.run',return_value=SimpleNamespace(stdout=json.dumps(status).encode())),patch('performance_policy.socket.gethostbyname',return_value='100.64.1.2'):
+            with patch.dict(os.environ,{**ENV,'GITHUB_SHA':'b'*40,'ARTEX_PERFORMANCE_BOOTSTRAP_SEED':seed},clear=True),patch.object(sys,'argv',argv),patch('prepare_performance_worker.GitHub._request',return_value=(200,{'id':123,'head_sha':'a'*40,'status':'in_progress','event':'workflow_dispatch','actor':{'login':'sgpt1906-ui'},'repository':{'full_name':'sgpt1906-ui/own_artex'},'path':'.github/workflows/lab-performance-e2e.yml'})),patch('prepare_performance_worker.subprocess.run',return_value=SimpleNamespace(stdout=json.dumps(status).encode())),patch('performance_policy.socket.gethostbyname',return_value='100.64.1.2'):
                 main()
                 self.assertNotIn('ARTEX_PERFORMANCE_BOOTSTRAP_SEED',os.environ)
                 self.assertNotIn('ARTEX_DYNAMIC_WORKER_MASTER',os.environ)
                 value=json.loads((directory/'worker.json').read_text())
                 expected=worker_token(master(seed,'android-network','123','a'*40),sid,'android-network')
-                self.assertEqual(value['token'],expected);self.assertEqual(value['profile'],'android-network')
+                self.assertEqual(value['token'],expected);self.assertEqual(value['profile'],'android-network');self.assertEqual(value['source_sha'],'a'*40)
                 self.assertNotIn(seed,(directory/'worker.json').read_text())
                 self.assertNotIn(master(seed,'android-network','123','a'*40),(directory/'worker.json').read_text())
                 self.assertEqual((directory/'worker.json').stat().st_mode&0o777,0o600)
@@ -156,6 +156,19 @@ class NetworkAndroidContracts(unittest.TestCase):
         self.assertNotIn('b'*64,json.dumps(values));self.assertNotIn('token',json.dumps(values))
         del policy['performance_parent_run_id'];path.write_text(json.dumps(policy))
         with self.assertRaises(ValueError):policy_file(path)
+    def test_reconciliation_matches_parent_source_in_title_after_dispatch_branch_advances(self):
+        class GitHub:
+            repository='sgpt1906-ui/own_artex'
+        store=self.controller.evidence
+        policy={'profiles':['android-network'],'expected_sha':'a'*40,'performance_parent_run_id':'123','worker_ttl_seconds':3600}
+        allocator=DynamicAllocator(store,GitHub(),{'android-network':'b'*64},policy)
+        sid=store.create(str(uuid.uuid4()),'android-network')['session_id']
+        with store.db:store.db.execute('INSERT INTO dynamic_allocations(session,profile,state,created,updated) VALUES (?,?,?,?,?)',(sid,'android-network','dispatched',1,1))
+        run={'id':37,'display_title':'Allocated private dynamic android-network '+sid+' '+'a'*40,'head_sha':'c'*40,'event':'workflow_dispatch','path':'.github/workflows/lab-performance-worker.yml','actor':{'login':'sgpt1906-ui'},'status':'in_progress'}
+        self.assertEqual(allocator.reconcile(sid,[run]),{'state':'running','run_id':37})
+        invalid={**run,'display_title':'Allocated private dynamic android-network '+sid+' '+'d'*40}
+        result=allocator.reconcile(sid,[invalid]);self.assertFalse(result['remote_run_visible'])
+
     def test_network_namespace_is_explicit_and_offline_is_unchanged_in_source(self):
         source=Path(__file__).with_name('android_isolated_runtime.py').read_text()
         self.assertIn("if not self.network and interfaces!={'lo'}",source)

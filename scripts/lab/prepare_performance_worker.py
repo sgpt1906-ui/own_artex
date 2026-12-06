@@ -21,16 +21,20 @@ def main():
     parser.add_argument('--directory',required=True);parser.add_argument('--session-id',required=True)
     parser.add_argument('--profile',choices=('android-offline','android-network','windows-host'),required=True)
     parser.add_argument('--controller-run-id',required=True)
+    parser.add_argument('--expected-sha',required=True)
     args=parser.parse_args()
     token=os.environ.pop('ARTEX_PARENT_READ_TOKEN','')
-    if os.environ.get('GITHUB_ACTOR')=='github-actions[bot]':
-        import re
-        if not re.fullmatch(r'[1-9][0-9]{0,19}',args.controller_run_id):raise ValueError('parent identity required')
-        repository=os.environ.get('GITHUB_REPOSITORY','')
-        status,parent=GitHub(repository,'',token)._request('GET','/actions/runs/'+args.controller_run_id)
-        if status!=200:raise ValueError('parent read required')
-        verify_parent(parent,args.controller_run_id,repository,os.environ['GITHUB_SHA'])
-        os.environ['ARTEX_VERIFIED_OWNER_PARENT']='true'
+    import re
+    if not re.fullmatch(r'[1-9][0-9]{0,19}',args.controller_run_id) or not re.fullmatch('[0-9a-f]{40}',args.expected_sha):raise ValueError('exact parent/source identity required')
+    repository=os.environ.get('GITHUB_REPOSITORY','')
+    status,parent=GitHub(repository,'',token)._request('GET','/actions/runs/'+args.controller_run_id)
+    if status!=200:raise ValueError('parent read required')
+    verify_parent(parent,args.controller_run_id,repository,args.expected_sha)
+    os.environ['ARTEX_VERIFIED_OWNER_PARENT']='true'
+    # This scoped bootstrap prepares authority for the parent's immutable source,
+    # not whichever commit the dispatch branch happens to point at now. The job
+    # checks out exactly this verified SHA before running any payload worker.
+    os.environ['GITHUB_SHA']=args.expected_sha
     del token
     if not enabled():raise ValueError('explicit disposable-host acceptance required')
     seed=os.environ.pop('ARTEX_PERFORMANCE_BOOTSTRAP_SEED','')

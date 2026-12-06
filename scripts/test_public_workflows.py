@@ -108,9 +108,12 @@ class WorkflowSecurity(unittest.TestCase):
         self.assertEqual(worker['permissions'],{'contents':'read','actions':'read'})
         self.assertEqual(set(worker['jobs']),{'android','windows'})
         for job in worker['jobs'].values():
-            for guard in ('github.actor == github.repository_owner','github.sha == inputs.expected_sha','inputs.confirm_performance_host == true','inputs.confirm_submitted_execution == true'):
+            for guard in ('github.actor == github.repository_owner',"inputs.expected_sha != ''",'inputs.confirm_performance_host == true','inputs.confirm_submitted_execution == true'):
                 self.assertIn(guard,job['if'])
             self.assertNotIn('env',job)
+            pinned=[step for step in job['steps'] if step.get('with',{}).get('ref')=='${{ inputs.expected_sha }}']
+            self.assertEqual(len(pinned),1)
+            self.assertIn('--expected-sha',str(job['steps']))
             for step in job['steps']:
                 self.assertNotIn('ARTEX_LAB_PAT',str(step));self.assertNotIn('ARTEX_DRIVE',str(step))
                 self.assertNotIn('upload-artifact',step.get('uses',''))

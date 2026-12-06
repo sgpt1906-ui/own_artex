@@ -1,5 +1,5 @@
 name: Owner-accepted disposable-host dynamic worker
-run-name: Allocated private dynamic ${{ inputs.profile }} ${{ inputs.session_id }}
+run-name: Allocated private dynamic ${{ inputs.profile }} ${{ inputs.session_id }} ${{ inputs.expected_sha }}
 on:
   workflow_dispatch:
     inputs:
@@ -34,7 +34,7 @@ permissions:
   actions: read
 jobs:
   android:
-    if: github.repository == 'sgpt1906-ui/own_artex' && (github.actor == github.repository_owner || github.actor == 'github-actions[bot]') && inputs.confirm_submitted_execution == true && inputs.confirm_performance_host == true && github.sha == inputs.expected_sha && (inputs.profile == 'android-network' || inputs.profile == 'android-offline')
+    if: github.repository == 'sgpt1906-ui/own_artex' && (github.actor == github.repository_owner || github.actor == 'github-actions[bot]') && inputs.confirm_submitted_execution == true && inputs.confirm_performance_host == true && inputs.expected_sha != '' && (inputs.profile == 'android-network' || inputs.profile == 'android-offline')
     runs-on: ubuntu-24.04
     timeout-minutes: 330
     steps:
@@ -83,13 +83,20 @@ jobs:
           SESSION_ID: ${{ inputs.session_id }}
           PROFILE: ${{ inputs.profile }}
           CONTROLLER_RUN_ID: ${{ inputs.controller_run_id }}
+          EXPECTED_SHA: ${{ inputs.expected_sha }}
         run: |
           import os, subprocess, sys
           result=subprocess.run([sys.executable,'scripts/lab/prepare_performance_worker.py',
               '--directory',os.path.join(os.environ['RUNNER_TEMP'],'artex-dynamic-authority'),
               '--session-id',os.environ['SESSION_ID'],'--profile',os.environ['PROFILE'],
-              '--controller-run-id',os.environ['CONTROLLER_RUN_ID']])
+              '--controller-run-id',os.environ['CONTROLLER_RUN_ID'],
+              '--expected-sha',os.environ['EXPECTED_SHA']])
           raise SystemExit(result.returncode)
+      - name: Pin payload worker to verified immutable parent source
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+          ref: ${{ inputs.expected_sha }}
       - name: Serve only fixed offline APK actions and private evidence
         run: |
           python3 scripts/lab/remote_dynamic_worker.py \
@@ -104,7 +111,7 @@ jobs:
             sudo rm -f /etc/apparmor.d/artex-dynamic-bwrap
           fi
   windows:
-    if: github.repository == 'sgpt1906-ui/own_artex' && (github.actor == github.repository_owner || github.actor == 'github-actions[bot]') && inputs.confirm_submitted_execution == true && inputs.confirm_performance_host == true && github.sha == inputs.expected_sha && inputs.profile == 'windows-host'
+    if: github.repository == 'sgpt1906-ui/own_artex' && (github.actor == github.repository_owner || github.actor == 'github-actions[bot]') && inputs.confirm_submitted_execution == true && inputs.confirm_performance_host == true && inputs.expected_sha != '' && inputs.profile == 'windows-host'
     runs-on: windows-2025
     timeout-minutes: 330
     steps:
@@ -140,13 +147,20 @@ jobs:
           SESSION_ID: ${{ inputs.session_id }}
           PROFILE: ${{ inputs.profile }}
           CONTROLLER_RUN_ID: ${{ inputs.controller_run_id }}
+          EXPECTED_SHA: ${{ inputs.expected_sha }}
         run: |
           import os, subprocess, sys
           result=subprocess.run([sys.executable,'scripts/lab/prepare_performance_worker.py',
               '--directory',os.path.join(os.environ['RUNNER_TEMP'],'artex-dynamic-authority'),
               '--session-id',os.environ['SESSION_ID'],'--profile',os.environ['PROFILE'],
-              '--controller-run-id',os.environ['CONTROLLER_RUN_ID']])
+              '--controller-run-id',os.environ['CONTROLLER_RUN_ID'],
+              '--expected-sha',os.environ['EXPECTED_SHA']])
           raise SystemExit(result.returncode)
+      - name: Pin payload worker to verified immutable parent source
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+          ref: ${{ inputs.expected_sha }}
       - name: Run fixed worker directly with filtered ordinary-user token
         shell: pwsh
         run: |

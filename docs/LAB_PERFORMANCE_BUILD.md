@@ -78,8 +78,11 @@ agent prompt; the UI obtains its fixed allowlisted identity from capabilities.
   probe returned HTTP 200 without the expected completion. Additional bounded
   envelope diagnostics distinguish transport success from inference success.
   The configured provider above is the now-proven operational choice.
-- Exact-source gate requires keeping the dispatch branch at the session source
-  while allocating workers. GitHub rejected a SHA-only workflow ref (HTTP 422);
-  do not silently relax this gate or replay a rejected/uncertain allocation.
+- GitHub rejected SHA-only workflow dispatch refs (HTTP 422). Repair pins the
+  payload-worker checkout to the verified running owner parent SHA instead. The
+  trusted bootstrap validates the parent for owner and bot dispatch alike; its
+  title carries the expected SHA for durable run-ID reconciliation even after
+  the dispatch branch advances. Exact executed-source identity is retained.
+  This branch-advance repair is under verification, not yet a hosted pass.
 - Production restored-session startup and independent peer/browser access are
   the next checks; the disposable harness is not proof of phone access.

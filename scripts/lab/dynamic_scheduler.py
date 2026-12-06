@@ -121,8 +121,8 @@ class DynamicAllocator:
         if not allocation:raise ValueError('dynamic allocation unavailable')
         profile,state,previous_run,cancel=allocation
         matches=[run for run in runs if isinstance(run,dict)
-            and run.get('display_title')=='Allocated private dynamic '+profile+' '+sid
-            and run.get('head_sha')==self.policy['expected_sha'] and run.get('event')=='workflow_dispatch'
+            and run.get('display_title')=='Allocated private dynamic '+profile+' '+sid+(' '+self.policy['expected_sha'] if 'performance_parent_run_id' in self.policy else '')
+            and ('performance_parent_run_id' in self.policy or run.get('head_sha')==self.policy['expected_sha']) and run.get('event')=='workflow_dispatch'
             and run.get('path')=='.github/workflows/'+self.workflow(profile) and isinstance(run.get('actor'),dict)
             and (run['actor'].get('login','').lower()==self.github.repository.split('/')[0].lower()
                 or ('performance_parent_run_id' in self.policy and run['actor'].get('login')=='github-actions[bot]'))]
