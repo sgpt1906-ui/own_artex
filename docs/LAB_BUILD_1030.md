@@ -142,3 +142,24 @@ The periodic process lock prevents duplicates of this daemon, not independent
 manual publishers. Provider hard termination can lose evidence newer than the
 last verified remote cursor. A full account/disk fails closed without marking
 local evidence durable. Retention/cleanup is deliberately not automated.
+
+
+## Final 10:30 IST checkpoint (December 6)
+
+- Latest implementation head `7981f2e`: full CI **47609732750 PASS**, including
+  Go race, stable-Go, frontend, Python, shell and govulncheck. Integrated actual
+  ARTEX/static/container/encrypted-local proof **47609728235 PASS**.
+- 155 local Python tests and snapshot-manager restore regression suite PASS.
+- Completed offline pipeline endurance: **3300.06 seconds**, **115666 sessions**,
+  **462664 duplicates suppressed**, **115666 blobs verified**, **2314 checkpoints**,
+  **6825 ambiguous actions preserved**. Zero external requests/sample execution.
+- Completed four-thread macro/cancellation endurance: **930.02 seconds**,
+  **249612 sessions**: **83620 failed safely**, **82996 cancelled**, **82996 finished**;
+  **625 bounded state rounds**. Zero external requests/sample execution.
+- Real private Android/Drive macro proof remains **47608968719 PASS**; subsequent
+  changes did not change that fixture orchestration/controller implementation.
+- These counts are synthetic stress operations, NOT real device/cloud sessions.
+  Windows QMP remains a fake-peer-tested primitive, not a validated Windows lab.
+- PR33 remains open; nothing deployed or merged automatically. Public Funnel TLS,
+  submitted-file dynamic containment, automatic private worker dispatch, real LLM
+  autonomy/tool creation and main-workflow evidence persistence remain unfinished.
