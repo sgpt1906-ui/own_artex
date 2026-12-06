@@ -147,6 +147,7 @@ export function AnalysisWorkbench({ profile, sampleId, sessionId, onSelectSessio
         {(["plans", "extensions", "samples"] as const).map((item) => (
           <button
             key={item}
+            disabled={busy}
             type="button"
             className={`rounded border px-3 py-2 text-xs ${tab === item ? "border-primary" : ""}`}
             onClick={() => setTab(item)}
