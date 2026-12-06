@@ -26,6 +26,16 @@ def command(*args, timeout=120, **kwargs):
     return subprocess.run([str(arg) for arg in args], check=True, capture_output=True, timeout=timeout, **kwargs)
 
 
+def application_port(info):
+    bindings = info.get('NetworkSettings',{}).get('Ports',{}).get('8787/tcp') or []
+    if len(bindings) != 1 or bindings[0].get('HostIp') != '127.0.0.1':
+        raise RuntimeError('Expected exactly one loopback application binding')
+    value = bindings[0].get('HostPort','')
+    if not isinstance(value,str) or not value.isdigit() or not 1 <= int(value) <= 65535:
+        raise RuntimeError('Invalid loopback application port')
+    return value
+
+
 def main():
     global PHASE
     pat = os.environ.pop('ARTEX_LAB_PAT', '')
@@ -70,13 +80,17 @@ def main():
                     '--caller-token-file','/run/lab/caller-token','--state-dir','/state','--bind','0.0.0.0')
             command('docker','network','connect',egress,broker)
             PHASE = 'application-container'
-            command('docker','run','-d','--name',app,'--network',internal,
+            # The trusted UI/control plane needs a non-internal bridge for
+            # Docker's host-loopback publication, like production artex_front.
+            # This is NOT a guest network and grants no PAT mount to the app.
+            command('docker','run','-d','--name',app,'--network',egress,
                     '--security-opt','no-new-privileges:true','--memory','2g','--cpus','2','--pids-limit','256',
                     '-p','127.0.0.1::8787','--env-file',root/'app.env',
                     '-v',str(root/'data')+':/app/data','-v',str(root/'keys')+':/app/keys',
                     '-v',str(root/'secrets/caller-agent')+':/run/lab/caller-token:ro',
                     '-v',str(root/'client.json')+':/run/lab/client.json:ro',
                     '-v',str(Path(__file__).parent.resolve())+':/app/lab:ro',APP_IMAGE)
+            command('docker','network','connect',internal,app)
             PHASE = 'application-inspection'
             info = json.loads(command('docker','inspect',app).stdout)[0]
             PHASE = 'application-mount-validation'
@@ -84,13 +98,12 @@ def main():
             assert all('pat' not in mount['Destination'].lower() and 'docker.sock' not in mount['Destination'] for mount in info['Mounts'])
             assert all(not value.startswith('ARTEX_LAB_PAT=') for value in info['Config']['Env'])
             PHASE = 'application-port-binding'
-            port = info['NetworkSettings']['Ports']['8787/tcp'][0]
-            assert port['HostIp'] == '127.0.0.1'
+            port = application_port(info)
             PHASE = 'bootstrap-module-import'
             path = Path(__file__).parents[1]/'bootstrap-artex.py'
             spec = importlib.util.spec_from_file_location('bootstrap', path)
             bootstrap = importlib.util.module_from_spec(spec); spec.loader.exec_module(bootstrap)
-            bootstrap.BASE = 'http://127.0.0.1:'+port['HostPort']
+            bootstrap.BASE = 'http://127.0.0.1:'+port
             PHASE = 'application-readiness'
             bootstrap.wait_for_ready()
             PHASE = 'application-auth'
