@@ -8,8 +8,9 @@ using System.Windows.Forms;
 internal static class OwnedWindowsFixture {
     [STAThread]
     private static int Main(string[] args) {
-        if (args.Length != 1 || !Directory.Exists(args[0])) return 2;
-        string root = Path.GetFullPath(args[0]);
+        if (args.Length > 1) return 2;
+        string root = args.Length == 0 ? AppDomain.CurrentDomain.BaseDirectory : Path.GetFullPath(args[0]);
+        if (!Directory.Exists(root)) return 2;
         Application.EnableVisualStyles();
         using (Form form = new Form()) {
             form.Text = "ARTEX repository-owned harmless fixture";
@@ -23,7 +24,7 @@ internal static class OwnedWindowsFixture {
                 timer.Interval = 1000;
                 timer.Tick += delegate {
                     try {
-                        count++; label.Text = "ARTEX owned fixture: " + count; form.Refresh();
+                        count++; Console.WriteLine("counter=" + count); label.Text = "ARTEX owned fixture: " + count; form.Refresh();
                         File.AppendAllText(Path.Combine(root, "events.log"), "counter=" + count + "\n");
                         if (count == 2 || count == 4) {
                             // These pixels come from the disposable runner's desktop,

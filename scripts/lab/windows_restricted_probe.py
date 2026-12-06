@@ -65,6 +65,9 @@ def main():
                     or record.get('sha256')!=hashlib.sha256(raw).hexdigest()
                     or not raw.startswith(b'\x89PNG\r\n\x1a\n')):
                 raise ValueError('medium-token fixed adapter screenshot identity failed')
+        PHASE='owned-executor'
+        from windows_dynamic_fixture_probe import verify
+        verify(Path(directory))
     print('PASS: actual child medium integrity/non-elevated; owned EXE, desktop, fixed host adapter and hash-verified screenshot under token/job bootstrap. No submitted execution or isolation proof.',flush=True)
     return 0
 
