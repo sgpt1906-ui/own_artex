@@ -33,3 +33,26 @@ jobs:
       - name: Real encrypted checkpoint and restore without cloud credentials
         run: python3 scripts/lab/evidence_roundtrip_test.py
 # No PAT, Drive credentials, sample input, public artifacts or caches.
+  actual-artex:
+    if: github.repository == 'sgpt1906-ui/own_artex' && github.actor == github.repository_owner && (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/arena/e83b5908-own-artex')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    permissions:
+      contents: read
+      packages: read
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - name: Prepare reviewed runtime images
+        run: |
+          docker pull ghcr.io/sgpt1906-ui/own_artex:latest
+          docker pull postgres:16-alpine@sha256:f2f98726820d0342055351c6e9d36e705f5bfffb3dd53ff556325114b08afb6d
+          docker build -f Dockerfile.lab-analysis -t artex-lab-analysis:test .
+      - name: Verify dedicated analysis agent in disposable actual ARTEX
+        run: sudo python3 scripts/lab/analysis_runtime_test.py
