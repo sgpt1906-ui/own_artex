@@ -12,13 +12,14 @@ on:
         required: false
         default: "10"
       tailscale_mode:
-        description: "Tailscale exposure mode: funnel (public HTTPS URL) or serve (private tailnet only)"
+        description: "Tailscale access: serve (private HTTPS), serve-http (explicit private HTTP over encrypted tailnet, no certificate service), funnel (public HTTPS)"
         required: false
         default: "serve"
         type: choice
         options:
           - funnel
           - serve
+          - serve-http
       prefetch_funnel_certificate:
         description: "Unverified opt-in certificate warm-up before public Funnel exposure; never falls back to private Serve"
         type: boolean

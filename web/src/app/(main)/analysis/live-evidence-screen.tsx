@@ -2,6 +2,7 @@
 
 import { useEffect, useState } from "react";
 
+import { analysisDigest } from "@/lib/analysis-crypto";
 import { apiFetch } from "@/lib/api-fetch";
 
 import { assertPrivatePngPreview } from "./evidence-image";
@@ -97,9 +98,7 @@ export function LiveEvidenceScreen({ sessionId, events }: { sessionId: string | 
         const blob = new Blob(parts, { type: "image/png" });
         const bytes = await blob.arrayBuffer();
         assertPrivatePngPreview(bytes);
-        const hash = Array.from(new Uint8Array(await crypto.subtle.digest("SHA-256", bytes)), (byte) =>
-          byte.toString(16).padStart(2, "0"),
-        ).join("");
+        const hash = await analysisDigest(bytes);
         if (hash !== sha256) throw new Error("Live screenshot hash mismatch.");
         if (!abort.signal.aborted) {
           setUrl(URL.createObjectURL(blob));

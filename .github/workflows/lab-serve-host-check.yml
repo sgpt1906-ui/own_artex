@@ -1,6 +1,12 @@
 name: Private Serve owned fixture (no user data)
 on:
   workflow_dispatch:
+    inputs:
+      transport:
+        description: Explicit private transport, never a silent TLS downgrade
+        type: choice
+        options: [https, http]
+        default: https
   push:
     branches: [arena/e83b5908-own-artex]
     paths: [scripts/lab/serve_host_fixture.py, scripts/serve_policy.py, .github/workflows/lab-serve-host-check.yml]
@@ -26,7 +32,9 @@ jobs:
           oauth-secret: ${{ secrets.TS_OAUTH_CLIENT_SECRET }}
           tags: tag:artex
           hostname: artex-serve-fixture-${{ github.run_id }}-${{ github.run_attempt }}
-      - name: Exercise exact private HTTPS configuration and inert protected endpoint
+      - name: Exercise exact private configuration and inert protected endpoint
+        env:
+          FIXTURE_TRANSPORT: ${{ inputs.transport || 'https' }}
         run: python3 scripts/lab/serve_host_fixture.py
 # No user state/Drive/PAT/LLM, artifact publication, public Funnel or production
 # mutation. One-node route proof is not an independent ACL or app-auth audit.

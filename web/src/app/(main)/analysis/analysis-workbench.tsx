@@ -2,6 +2,7 @@
 
 import { useEffect, useRef, useState } from "react";
 
+import { analysisUuid } from "@/lib/analysis-crypto";
 import { apiFetch } from "@/lib/api-fetch";
 
 type Plan = {
@@ -100,7 +101,7 @@ export function AnalysisWorkbench({ profile, sampleId, sessionId, onSelectSessio
     const sample = profile === "static" ? sampleId : null;
     let pending = pendingPlan.current;
     if (!pending || pending.profile !== profile || pending.sample !== sample) {
-      pending = { id: crypto.randomUUID(), profile, sample };
+      pending = { id: analysisUuid(), profile, sample };
       pendingPlan.current = pending;
     }
     const value = await call<Plan>("plans/create", { plan_id: pending.id, profile, sample_id: sample });
@@ -383,7 +384,7 @@ export function AnalysisWorkbench({ profile, sampleId, sessionId, onSelectSessio
                       void perform(async () => {
                         if (!sessionId) return;
                         const key = `${sessionId}:${extension.name}:${extension.revision}`;
-                        const batchId = pendingInvocations.current.get(key) ?? crypto.randomUUID();
+                        const batchId = pendingInvocations.current.get(key) ?? analysisUuid();
                         pendingInvocations.current.set(key, batchId);
                         const result = await call(`sessions/${sessionId}/extension-invoke`, {
                           name: extension.name,

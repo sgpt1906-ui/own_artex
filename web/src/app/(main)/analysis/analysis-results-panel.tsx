@@ -2,6 +2,7 @@
 
 import { useEffect, useRef, useState } from "react";
 
+import { analysisDigest, analysisUuid } from "@/lib/analysis-crypto";
 import { apiFetch } from "@/lib/api-fetch";
 
 type Job = {
@@ -152,9 +153,7 @@ export function AnalysisResultsPanel({ sessionId, profile }: { sessionId: string
       bytes.set(raw, offset);
       offset += raw.length;
     }
-    const hash = Array.from(new Uint8Array(await crypto.subtle.digest("SHA-256", bytes)))
-      .map((item) => item.toString(16).padStart(2, "0"))
-      .join("");
+    const hash = await analysisDigest(bytes);
     if (activeSession.current !== sessionId) return;
     if (hash !== report.sha256) throw new Error("Private report digest mismatch; download discarded.");
     const url = URL.createObjectURL(new Blob([bytes], { type: "application/json" }));
@@ -174,7 +173,7 @@ export function AnalysisResultsPanel({ sessionId, profile }: { sessionId: string
     if (!request) {
       request = {
         sessionId,
-        findingId: crypto.randomUUID(),
+        findingId: analysisUuid(),
         body: {
           category,
           certainty,
@@ -236,7 +235,7 @@ export function AnalysisResultsPanel({ sessionId, profile }: { sessionId: string
               onClick={() =>
                 void perform(async () => {
                   const key = `${sessionId}:${tool}`;
-                  const jobId = pendingJobs.current.get(key) ?? crypto.randomUUID();
+                  const jobId = pendingJobs.current.get(key) ?? analysisUuid();
                   pendingJobs.current.set(key, jobId);
                   const value = await call<Job>(sessionId, "tool-start", { job_id: jobId, tool });
                   if (activeSession.current !== sessionId) return;
@@ -410,7 +409,7 @@ export function AnalysisResultsPanel({ sessionId, profile }: { sessionId: string
             void perform(async () => {
               let pending = reportIds.current.get(sessionId);
               if (!pending) {
-                pending = { id: crypto.randomUUID(), accepted: false };
+                pending = { id: analysisUuid(), accepted: false };
                 reportIds.current.set(sessionId, pending);
               }
               const value = await call<Artifact>(sessionId, "report", { report_id: pending.id });

@@ -1,3 +1,5 @@
+import { analysisUuid } from "@/lib/analysis-crypto";
+
 import { recoveryKey } from "./browser-recovery-key";
 
 // Browser recovery references only: no file bytes, objectives, credentials or
@@ -51,7 +53,7 @@ export function reserveIdentity(body: Omit<Reservation, "request_id">): Reservat
       );
     return previous;
   }
-  const value: Reservation = { request_id: crypto.randomUUID(), ...body };
+  const value: Reservation = { request_id: analysisUuid(), ...body };
   // Fail before network ingress if a durable same-tab recovery reference cannot
   // be written. Never silently downgrade to a fresh ID on retry/reload.
   window.sessionStorage.setItem(recoveryKey(KEY), JSON.stringify(value));

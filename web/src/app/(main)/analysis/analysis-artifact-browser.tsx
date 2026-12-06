@@ -2,6 +2,7 @@
 
 import { useEffect, useRef, useState } from "react";
 
+import { analysisDigest } from "@/lib/analysis-crypto";
 import { apiFetch } from "@/lib/api-fetch";
 
 type Artifact = { blob_id: string; kind: string; sha256: string; length: number; created_at: number };
@@ -132,8 +133,7 @@ export function AnalysisArtifactBrowser({ sessionId }: { sessionId: string | nul
         offset += raw.length;
       }
       const blob = new Blob(parts, { type: "application/octet-stream" });
-      const digest = await crypto.subtle.digest("SHA-256", await blob.arrayBuffer());
-      const sha = Array.from(new Uint8Array(digest), (value) => value.toString(16).padStart(2, "0")).join("");
+      const sha = await analysisDigest(await blob.arrayBuffer());
       if (sha !== item.sha256) throw new Error("Private evidence final hash mismatch.");
       if (!current()) return;
       const url = URL.createObjectURL(blob);

@@ -19,6 +19,9 @@ class PrivateServe(unittest.TestCase):
         for value in (True,1,'false',None):
             data=config();data['AllowFunnel']={HOST+':443':value}
             with self.subTest(value=value),self.assertRaises(ValueError):validate(data,HOST,TARGET)
+    def test_https_boolean_is_not_coerced_from_integer(self):
+        data=config();data['TCP']['443']['HTTPS']=1
+        with self.assertRaises(ValueError):validate(data,HOST,TARGET)
     def test_explicit_public_disabled(self):
         data=config();data['AllowFunnel']={HOST+':443':False};validate(data,HOST,TARGET)
     def test_extra_listener_host_handler_and_unknown_shape(self):
@@ -32,6 +35,14 @@ class PrivateServe(unittest.TestCase):
     def test_wrong_upstream_and_identity_rejected(self):
         with self.assertRaises(ValueError):validate(config(),HOST,'http://127.0.0.1:22')
         with self.assertRaises(ValueError):validate(config(),'untrusted.invalid',TARGET)
+    def test_http_is_explicit_and_cannot_be_confused_with_https(self):
+        data={'TCP':{'80':{'HTTP':True}},'Web':{HOST+':80':{'Handlers':{'/':{'Proxy':TARGET}}}}}
+        result=validate(data,HOST,TARGET,'http')
+        self.assertEqual(result['transport'],'http');self.assertFalse(result['tls_reachability_verified'])
+        with self.assertRaises(ValueError):validate(data,HOST,TARGET)
+        with self.assertRaises(ValueError):validate(config(),HOST,TARGET,'http')
+        data['AllowFunnel']={HOST+':80':True}
+        with self.assertRaises(ValueError):validate(data,HOST,TARGET,'http')
     def test_cli_never_emits_private_identity(self):
         command=['python3',str(Path(__file__).with_name('serve_policy.py')),'--hostname',HOST,'--target',TARGET]
         for data,expected in ((config(),0),({'Web':{HOST:{}}},1)):

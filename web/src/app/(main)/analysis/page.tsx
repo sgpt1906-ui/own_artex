@@ -2,6 +2,7 @@
 
 import { useEffect, useRef, useState } from "react";
 
+import { analysisDigest, analysisUuid } from "@/lib/analysis-crypto";
 import { apiFetch } from "@/lib/api-fetch";
 
 import { AnalysisAgentLaunch } from "./analysis-agent-launch";
@@ -97,8 +98,7 @@ function EvidenceAttachment({ sessionId, body }: { sessionId: string; body: unkn
       const blob = new Blob(parts, { type: metadata.kind === "screenshot" ? "image/png" : "application/octet-stream" });
       const bytes = await blob.arrayBuffer();
       if (metadata.kind === "screenshot") assertPrivatePngPreview(bytes);
-      const digest = await crypto.subtle.digest("SHA-256", bytes);
-      const hash = Array.from(new Uint8Array(digest), (value) => value.toString(16).padStart(2, "0")).join("");
+      const hash = await analysisDigest(bytes);
       if (hash !== metadata.sha256) throw new Error("Evidence hash mismatch");
       setUrl(URL.createObjectURL(blob));
     } catch (e) {
@@ -165,7 +165,7 @@ export default function AnalysisPage() {
   useEffect(() => {
     try {
       const pending = pendingReservation();
-      setTask(pending?.task_id ?? crypto.randomUUID());
+      setTask(pending?.task_id ?? analysisUuid());
       if (pending) {
         setProfile(pending.profile);
         setSample(pending.sample_id);
@@ -377,7 +377,7 @@ export default function AnalysisPage() {
                 void perform(async () => {
                   forgetReservation();
                   setReservationRecovery(false);
-                  setTask(crypto.randomUUID());
+                  setTask(analysisUuid());
                 });
               }}
             >
@@ -467,7 +467,7 @@ export default function AnalysisPage() {
                       batch_id:
                         pendingMacro.current.get(session.session_id) ??
                         (() => {
-                          const id = crypto.randomUUID();
+                          const id = analysisUuid();
                           pendingMacro.current.set(session.session_id, id);
                           return id;
                         })(),
@@ -499,7 +499,7 @@ export default function AnalysisPage() {
                   className="rounded border px-3 py-2 text-xs capitalize disabled:opacity-40"
                   onClick={() =>
                     void perform(async () => {
-                      const id = crypto.randomUUID();
+                      const id = analysisUuid();
                       setOperation(id);
                       setUncertainAction({
                         sessionId: session.session_id,

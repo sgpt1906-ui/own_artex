@@ -40,6 +40,7 @@ function browser() {
       compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 },
     }).outputText;
     const require = (path) => {
+      if (path === "@/lib/analysis-crypto") return { analysisUuid: () => webcrypto.randomUUID() };
       if (path === "@/lib/auth") return { auth: { getCurrentUser: () => (username === null ? null : { username }) } };
       if (path === "./browser-recovery-key") return load("browser-recovery-key");
       throw new Error("Unexpected module in pure recovery fixture");

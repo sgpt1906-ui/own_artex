@@ -13,7 +13,7 @@ cd "$(dirname "$0")/.."
 COMPOSE_FILE="${ARTEX_COMPOSE_FILE:-docker-compose.deploy.yml}"
 MODE="${TS_EXPOSE_MODE:-serve}" # funnel | serve
 case "$MODE" in
-  serve|funnel) ;;
+  serve|serve-http|funnel) ;;
   *) echo "::error title=tailscale-up::Unsupported exposure mode; no node joined" >&2; exit 1 ;;
 esac
 HOST_BASE="${TS_HOSTNAME:-artex}"
@@ -151,26 +151,33 @@ case "$MODE" in
       exit 1
     fi
     ;;
-  serve)
+  serve|serve-http)
     # A reused local Tailscale state volume may retain earlier public exposure.
     # Explicitly remove it before creating a tailnet-only listener.
     if ! docker compose -f "$COMPOSE_FILE" exec -T tailscale tailscale funnel reset >/dev/null 2>&1; then
       echo "::error title=tailscale-up::Cannot clear previous exposure; refusing private-readiness claim" >&2
       exit 1
     fi
-    if ! docker compose -f "$COMPOSE_FILE" exec -T tailscale tailscale serve --bg "$TARGET_URL" >/dev/null 2>&1; then
+    private_transport=https
+    serve_flags=(--https=443)
+    if [ "$MODE" = serve-http ]; then
+      private_transport=http
+      serve_flags=(--http=80)
+      echo "NOTICE: Explicit tailnet-only HTTP; encrypted Tailscale transport, NOT browser HTTPS. Application password remains required." >&2
+    fi
+    if ! docker compose -f "$COMPOSE_FILE" exec -T tailscale tailscale serve --bg "${serve_flags[@]}" "$TARGET_URL" >/dev/null 2>&1; then
       echo "::error title=tailscale-up::tailscale serve failed (private output withheld)" >&2
       exit 1
     fi
     if ! docker compose -f "$COMPOSE_FILE" exec -T tailscale tailscale serve status --json 2>/dev/null | \
-      python3 scripts/serve_policy.py --hostname "$dns_name" --target "$TARGET_URL"; then
+      python3 scripts/serve_policy.py --hostname "$dns_name" --target "$TARGET_URL" --transport "$private_transport"; then
       docker compose -f "$COMPOSE_FILE" exec -T tailscale tailscale serve reset >/dev/null 2>&1 || true
       echo "::error title=tailscale-up::Private Serve verification failed; listener reset requested" >&2
       exit 1
     fi
     ;;
   *)
-    echo "::error title=tailscale-up::unknown TS_EXPOSE_MODE=$MODE (expected funnel or serve)" >&2
+    echo "::error title=tailscale-up::unknown TS_EXPOSE_MODE=$MODE (expected funnel, serve or serve-http)" >&2
     exit 1
     ;;
 esac
@@ -206,4 +213,8 @@ if [ "$MODE" = "funnel" ]; then
   fi
 fi
 
-echo "https://${dns_name}"
+if [ "$MODE" = serve-http ]; then
+  echo "http://${dns_name}"
+else
+  echo "https://${dns_name}"
+fi

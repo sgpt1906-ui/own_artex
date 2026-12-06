@@ -1,3 +1,5 @@
+import { analysisUuid } from "@/lib/analysis-crypto";
+
 import { recoveryKey } from "./browser-recovery-key";
 
 // Same-tab recovery of non-idempotent conversation/LLM submissions. Never
@@ -41,7 +43,7 @@ export function beginLaunchRecord(): LaunchRecord {
     );
   const value: LaunchRecord = {
     version: 1,
-    request_id: crypto.randomUUID(),
+    request_id: analysisUuid(),
     phase: "conversation_pending",
     conversation_id: null,
     saved_at: Date.now(),

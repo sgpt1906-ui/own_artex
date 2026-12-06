@@ -13,7 +13,7 @@
     "check:fix": "biome check --write",
     "prepare": "cd .. && husky web/.husky",
     "generate:presets": "ts-node -P tsconfig.scripts.json src/scripts/generate-theme-presets.ts",
-    "test:analysis-evidence": "node --test scripts/analysis-evidence.test.mjs scripts/analysis-recovery.test.mjs",
+    "test:analysis-evidence": "node --test scripts/analysis-evidence.test.mjs scripts/analysis-recovery.test.mjs scripts/analysis-crypto.test.mjs",
     "test:polling": "node --import ./scripts/register-alias.mjs --test scripts/polling.test.mjs src/lib/target-gate-posture.test.mjs src/lib/mock/posture-integration.test.mjs",
     "test:replay": "node --test scripts/replay.test.mjs",
     "test:tamper-hooks": "node --test scripts/tamper-hooks.test.mjs",
@@ -35,12 +35,15 @@
     "test:markdown": "node --import ./scripts/register-alias.mjs --test src/components/markdown.test.mjs"
   },
   "lint-staged": {
-    "*.{js,ts,jsx,tsx}": ["biome check --write --no-errors-on-unmatched"]
+    "*.{js,ts,jsx,tsx}": [
+      "biome check --write --no-errors-on-unmatched"
+    ]
   },
   "dependencies": {
     "@antv/g6": "^5.1.1",
     "@base-ui/react": "^1.6.0",
     "@dnd-kit/core": "^6.3.1",
+    "@noble/hashes": "2.4.0",
     "@xyflow/react": "^12.3.0",
     "class-variance-authority": "^0.7.1",
     "clsx": "^2.1.1",
