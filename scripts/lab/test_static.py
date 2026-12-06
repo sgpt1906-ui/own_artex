@@ -64,3 +64,14 @@ class OutputBoundsTests(unittest.TestCase):
         with self.assertRaises(TimeoutError): self.run_child('import time; time.sleep(5)',timeout=0.05)
 
 if __name__ == '__main__': unittest.main()
+
+class SandboxPolicyTests(unittest.TestCase):
+    def test_no_tag_race_for_attested_image(self):
+        from static_runner import sandbox_args
+        digest = 'sha256:'+'a'*64
+        args = sandbox_args('fixture','/private/payload',digest)
+        self.assertEqual(args[-1],digest)
+        for option,value in (('--network','none'),('--cap-drop','ALL'),('--pids-limit','32'),('--memory','256m')):
+            self.assertEqual(args[args.index(option)+1],value)
+        self.assertIn('--read-only',args)
+        self.assertNotIn('/var/run/docker.sock',' '.join(args))
