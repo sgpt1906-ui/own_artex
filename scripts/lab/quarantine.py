@@ -114,7 +114,7 @@ class Store:
                     finally: os.close(fd)
                     return metadata
                 except Exception:
-                    shutil.rmtree(staging)
+                    shutil.rmtree(staging,ignore_errors=True)
                     raise
 
     def item(self,sample_id):

@@ -35,12 +35,12 @@ def bounded_output(process,limit=MAX_OUTPUT,timeout=120):
     return bytes(data)
 
 
-def sandbox_args(name,path):
+def sandbox_args(name,path,image=IMAGE):
     return ['docker','run','--rm','--name',name,'--network','none','--read-only','--cap-drop','ALL',
             '--security-opt','no-new-privileges:true','--user',str(os.getuid())+':'+str(os.getgid()),
             '--pids-limit','32','--memory','256m','--cpus','1','--ulimit','nofile=64:64','--ulimit','cpu=60:60',
             '--tmpfs','/tmp:rw,noexec,nosuid,nodev,size=16m',
-            '-v',str(path)+':/input/payload:ro',IMAGE]
+            '-v',str(path)+':/input/payload:ro',image]
 
 
 def analyze_stored(store,sample_id):
@@ -51,7 +51,7 @@ def analyze_stored(store,sample_id):
                            check=True,capture_output=True,timeout=20).stdout.decode().strip()
     if not image.startswith('sha256:') or len(image) != 71: raise ValueError('invalid static image identity')
     name = 'artex-static-'+str(uuid.uuid4())
-    args = sandbox_args(name,path)
+    args = sandbox_args(name,path,image)
     process = subprocess.Popen(args,stdout=subprocess.PIPE,stderr=subprocess.DEVNULL)
     try:
         raw = bounded_output(process)
