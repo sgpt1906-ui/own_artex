@@ -118,6 +118,9 @@ def prepare(runtime,state,workspace,compose,output,enable_plans=False,worker_gat
             'restart':'no','init':True,'tmpfs':['/tmp:rw,noexec,nosuid,nodev,size=8m'],
             'networks':{'analysis-client':None,'analysis-worker-ingress':None}}
     value['services']['tailscale']['environment']['TS_AUTHKEY']='${TS_AUTHKEY:-}'
+    # Keep the deliberate HTTP-only hostname suffix selected at enrollment.
+    # A resolved Compose literal otherwise defeats tailscale-up's environment.
+    value['services']['tailscale']['environment']['TS_HOSTNAME']='${TS_HOSTNAME:-artex}'
     write(output,value,0)
     # Preserve ownership of the generated Compose file for the trusted runner,
     # while retaining mode 0600. Never hand this file to the agent.

@@ -222,7 +222,7 @@ jobs:
           } >> "$GITHUB_ENV"
 
           if [ "$ARTEX_PERFORMANCE_MODE" = true ]; then
-            TS_HOSTNAME="artex-p${GITHUB_RUN_ID}"
+            TS_HOSTNAME="artex-p${GITHUB_RUN_ID}-http"
             echo "TS_HOSTNAME=$TS_HOSTNAME" >> "$GITHUB_ENV"
           fi
           pg_pw="$(openssl rand -hex 24)"

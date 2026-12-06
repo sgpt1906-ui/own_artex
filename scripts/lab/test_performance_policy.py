@@ -97,6 +97,7 @@ class PerformancePolicyContracts(unittest.TestCase):
                 resolved=json.loads(output.read_text());policy=json.loads((runtime/'dynamic-policy.json').read_text())
                 self.assertEqual(policy['profiles'],['android-network','windows-host'])
                 self.assertEqual(policy['operator_policy'],'disposable-performance')
+                self.assertEqual(resolved['services']['tailscale']['environment']['TS_HOSTNAME'],'${TS_HOSTNAME:-artex}')
                 self.assertIn('--enable-plan-engine',resolved['services']['lab-analysis']['command'])
                 self.assertEqual(resolved['services']['lab-worker-gateway']['command'],['--mode','dynamic'])
                 # allocator root check uses the actual bootstrap root identity;
