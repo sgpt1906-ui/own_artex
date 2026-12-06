@@ -254,7 +254,7 @@ def handler(controller,config):
                     else: raise ValueError('unknown worker route')
                 elif self.path=='/v1/capabilities':
                     exact(data,()); result={'experimental':True,'unknown_file_execution':False,'profiles':['static','android-fixture'],
-                        'transport':'private network required','durability':controller.evidence.durability()}
+                        'transport':'private network required','automatic_dispatch':False,'fixture_worker_provisioning':'trusted operator required','durability':controller.evidence.durability()}
                 elif self.path=='/v1/samples/import':
                     exact(data,('relative_path',)); result=controller.samples.import_file(controller.workspace,data['relative_path'])
                 elif self.path=='/v1/sessions/create':
@@ -282,7 +282,7 @@ def handler(controller,config):
                         metadata,path=controller.evidence.blob(sid,data['blob_id'])
                         offset=data['offset']
                         if type(offset) is not int or not 0<=offset<=metadata['length']: raise ValueError('invalid offset')
-                        with path.open('rb') as source: source.seek(offset); raw=source.read(24*1024)
+                        with path.open('rb') as source: source.seek(offset); raw=source.read(256*1024)
                         result={**metadata,'offset':offset,'base64':base64.b64encode(raw).decode(),'untrusted':True}
                     else: raise ValueError('unknown route')
                 else: raise ValueError('unknown route')

@@ -137,8 +137,14 @@ CREATE TABLE IF NOT EXISTS operations(id TEXT PRIMARY KEY, session TEXT NOT NULL
             self.session(sid)
             rows = self.db.execute('SELECT seq,kind,body,created FROM events WHERE session=? AND seq>? ORDER BY seq LIMIT 100',
                                    (sid,after)).fetchall()
-            return {'events':[{'sequence':r[0],'kind':r[1],'body':json.loads(r[2]),'created':r[3],'untrusted':True} for r in rows],
-                    'cursor':rows[-1][0] if rows else after,'durability':self.durability()}
+            selected=[]; used=0
+            for row in rows:
+                size=len(row[2].encode())+256
+                if selected and used+size>256*1024: break
+                selected.append(row); used+=size
+            return {'events':[{'sequence':r[0],'kind':r[1],'body':json.loads(r[2]),'created':r[3],'untrusted':True} for r in selected],
+                    'cursor':selected[-1][0] if selected else after,'has_more':len(selected)<len(rows) or len(rows)==100,
+                    'durability':self.durability()}
 
     def put_blob(self,sid,kind,source,length,sha256):
         if kind not in ('screenshot','log','ui-tree','report','file','manifest'):

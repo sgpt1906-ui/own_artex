@@ -106,6 +106,16 @@ class PipelineTests(unittest.TestCase):
         self.assertTrue(first['durability']['evidence_at_risk'])
         self.store.acknowledge(first['durability']['local_sequence'],identity())
         self.assertFalse(self.store.durability()['evidence_at_risk'])
+    def test_large_event_replay_respects_response_budget(self):
+        for _ in range(12): self.store.event(self.sid,'log',{'message':'x'*60000})
+        cursor=0; seen=[]
+        while True:
+            page=self.store.events(self.sid,cursor)
+            self.assertLess(len(json.dumps(page)),400000)
+            if not page['events']: break
+            seen.extend(row['sequence'] for row in page['events']); cursor=page['cursor']
+        self.assertEqual(len(seen),13)
+        self.assertEqual(len(set(seen)),13)
     def test_reader_does_not_mark_live_operations_ambiguous(self):
         op=identity(); self.controller.submit(self.sid,op,'fixture.prepare',{}); self.controller.claim(self.sid)
         reader=EvidenceStore(self.root/'state/evidence')
