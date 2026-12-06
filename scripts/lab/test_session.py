@@ -20,12 +20,13 @@ class SessionTests(unittest.TestCase):
             def compose(args,**kwargs):
                 self.assertNotIn('ARTEX_LAB_PAT',kwargs['env'])
                 self.assertEqual(kwargs['env']['ARTEX_LAB_STATE_DIR'],str(root/'.lab-runtime-state'))
-                return subprocess.CompletedProcess(args,0,json.dumps({'services':{'lab-broker':{}}}).encode(),b'')
+                return subprocess.CompletedProcess(args,0,json.dumps({'services':{'lab-broker':{},'tailscale':{'environment':{'TS_AUTHKEY':''}}}}).encode(),b'')
             with patch.object(session,'ROOT',root), patch.object(session,'prepare',side_effect=local_prepare), \
                  patch.object(session.subprocess,'run',side_effect=compose), \
                  patch.dict(os.environ,{'ARTEX_LAB_PAT':'not-inherited'}):
                 session.prepare_session(root/'runtime',output,'DUMMY_ONLY_'+'x'*40)
             self.assertNotIn('DUMMY_ONLY',output.read_text())
+            self.assertEqual(json.loads(output.read_text())['services']['tailscale']['environment']['TS_AUTHKEY'],'${TS_AUTHKEY:-}')
             self.assertEqual(output.stat().st_mode & 0o777,0o600)
             self.assertEqual((root/'runtime/secrets/pat').stat().st_mode & 0o777,0o400)
             self.assertNotEqual((root/'runtime/secrets/pat').read_text(),(root/'runtime/secrets/caller-agent').read_text())

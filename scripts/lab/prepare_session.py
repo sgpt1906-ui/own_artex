@@ -31,11 +31,16 @@ def prepare_session(runtime, output, pat):
                ARTEX_LAB_STATE_DIR=str(ROOT/'.lab-runtime-state'), ARTEX_LAB_POLICY=str(policy),
                ARTEX_LAB_CLIENT_CONFIG=str(client))
     env.pop('ARTEX_LAB_PAT', None)
-    result = subprocess.run(['docker','compose','-f','docker-compose.deploy.yml','-f','docker-compose.lab.yml',
+    result = subprocess.run(['docker','compose','--profile','build-only','--profile','tailscale',
+                             '-f','docker-compose.deploy.yml','-f','docker-compose.lab.yml',
                              'config','--format','json'],cwd=ROOT,env=env,capture_output=True,check=True,timeout=30)
     value = json.loads(result.stdout)
     if value['services']['lab-broker'].get('ports'):
         raise ValueError('broker public ports forbidden')
+    # The UI sidecar is started in a LATER step, after OAuth has minted its
+    # single-use key. Do not freeze its absent key during config resolution.
+    # Preserve the placeholder, not a credential, for Compose's later read.
+    value['services']['tailscale']['environment']['TS_AUTHKEY'] = '${TS_AUTHKEY:-}'
     fd = os.open(output,os.O_WRONLY|os.O_CREAT|os.O_EXCL|getattr(os,'O_NOFOLLOW',0),0o600)
     with os.fdopen(fd,'w') as target:
         json.dump(value,target)

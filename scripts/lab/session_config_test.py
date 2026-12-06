@@ -28,6 +28,18 @@ def main():
             data = json.loads(output.read_text())
             assert token not in output.read_text()
             assert data['networks']['lab-control']['internal']
+            assert 'tailscale' in data['services'] and 'artex-worker' in data['services']
+            assert data['services']['tailscale']['environment']['TS_AUTHKEY'] == '${TS_AUTHKEY:-}'
+            # Re-read the generated file with a later, dummy UI bootstrap key.
+            # Real keys must not be frozen into the rendered file.
+            import subprocess
+            check = subprocess.run(['docker','compose','--profile','tailscale','-f',str(output),
+                                     'config','--format','json'],cwd=root,
+                                   env=dict(os.environ,TS_AUTHKEY='DUMMY_LATE_BOUND_KEY'),
+                                   capture_output=True,check=True,timeout=30)
+            resolved = json.loads(check.stdout)
+            assert resolved['services']['tailscale']['environment']['TS_AUTHKEY'] == 'DUMMY_LATE_BOUND_KEY'
+            assert 'DUMMY_LATE_BOUND_KEY' not in output.read_text()
             broker, app = data['services']['lab-broker'], data['services']['artex']
             assert not broker.get('ports')
             assert broker['read_only'] and broker['user'] == '10002:10002'
