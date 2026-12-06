@@ -128,3 +128,8 @@ or repaired public Funnel has been demonstrated by these changes. Experimental
 paths stay default-off and submitted-file dynamic profiles remain unregistered.
 Further testing requires explicit authorization; noon does not itself authorize
 a test, push-triggered CI, deployment or containment-gate bypass.
+
+
+## Testing authorized after the build-only interval
+
+See `docs/LAB_VERIFICATION_1500.md` for actual post-build testing, fixes, hosted run identities, deadline-close soak/mutation totals and the unresolved latest Go race-check rerun. This supersedes source-only disclaimers only for the explicitly demonstrated fixture/boundary paths, not submitted-file execution, guest containment, public Funnel or main-session activation.
