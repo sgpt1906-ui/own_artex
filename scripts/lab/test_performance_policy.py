@@ -79,6 +79,41 @@ class PerformancePolicyContracts(unittest.TestCase):
                 self.assertNotIn(master(seed,'android-network','123','a'*40),(directory/'worker.json').read_text())
                 self.assertEqual((directory/'worker.json').stat().st_mode&0o777,0o600)
 
+    def test_actual_overlay_and_allocator_materializers_connect_network_profiles(self):
+        from types import SimpleNamespace
+        from prepare_analysis_overlay import prepare as overlay
+        from prepare_analysis_allocators import prepare as allocators
+        seed='GENERATED-BOOTSTRAP-ONLY'*3
+        env={**ENV,'GITHUB_REF_NAME':'arena/e83b5908-own-artex','ARTEX_DRIVE_RCLONE_CONFIG':'[generated]\ntype=local\n','ARTEX_SNAPSHOT_AGE_RECIPIENT':'age1'+'a'*50,'ARTEX_LAB_PAT':'GENERATED-EXPIRING-ACTIONS-TOKEN','ARTEX_PERFORMANCE_BOOTSTRAP_SEED':seed,'ARTEX_ALLOCATED_CONTROLLER_ORIGIN':'http://100.64.1.2:8793'}
+        compose={'services':{'artex':{'volumes':[],'networks':{},'environment':{}},'tailscale':{'networks':{},'environment':{}}}}
+        with tempfile.TemporaryDirectory() as temporary:
+            root=Path(temporary);state=root/'state';workspace=root/'workspace';state.mkdir();workspace.mkdir()
+            runtime=root/'runtime';output=root/'compose.json'
+            actual_stat=Path.stat
+            # Keep filesystem ownership unchanged in unit tests; actual UID
+            # materialization is independently exercised on disposable hosts.
+            with patch.dict(os.environ,env,clear=True),patch('os.geteuid',return_value=0),patch('os.chown'),patch('os.fchown'),patch('prepare_analysis_overlay.subprocess.run',return_value=SimpleNamespace(stdout=json.dumps(compose).encode())):
+                overlay(runtime,state,workspace,'fixed-compose.yml',output,enable_plans=True,worker_gateway='dynamic',dynamic_mode='network-both')
+                resolved=json.loads(output.read_text());policy=json.loads((runtime/'dynamic-policy.json').read_text())
+                self.assertEqual(policy['profiles'],['android-network','windows-host'])
+                self.assertEqual(policy['operator_policy'],'disposable-performance')
+                self.assertIn('--enable-plan-engine',resolved['services']['lab-analysis']['command'])
+                self.assertEqual(resolved['services']['lab-worker-gateway']['command'],['--mode','dynamic'])
+                # allocator root check uses the actual bootstrap root identity;
+                # mock just its stat result, not any payload or evidence path.
+                info=actual_stat(runtime)
+                with patch.object(Path,'stat',lambda path,*args,**kwargs: SimpleNamespace(st_uid=0,st_mode=info.st_mode) if path==runtime else actual_stat(path,*args,**kwargs)):
+                    self.assertEqual(allocators(runtime,'none','network-both'),1)
+                selected=json.loads((runtime/'dynamic-allocator/policy.json').read_text())
+                keys=json.loads((runtime/'dynamic-allocator/master').read_text())
+                self.assertEqual(selected['performance_parent_run_id'],'123')
+                self.assertEqual(set(keys),{'android-network','windows-host'})
+                for profile,key in keys.items():self.assertEqual(key,master(seed,profile,'123','a'*40))
+                self.assertNotIn('ARTEX_PERFORMANCE_BOOTSTRAP_SEED',os.environ)
+                self.assertNotIn(seed,output.read_text())
+                self.assertNotIn('GENERATED-EXPIRING-ACTIONS-TOKEN',output.read_text())
+                self.assertFalse(any('dynamic-allocator' in str(mount) for service in resolved['services'].values() for mount in service.get('volumes',[])))
+
     def test_origin_is_fixed_to_parent_tailnet_node_and_port(self):
         status={'Self':{'DNSName':'worker.owned.ts.net.'}}
         with patch('performance_policy.socket.gethostbyname',return_value='100.64.1.2') as resolver:

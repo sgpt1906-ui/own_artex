@@ -15,6 +15,28 @@ from runtime_registration_test import command
 
 PHASE="admission"
 
+def github_inference_probe(key,profile):
+    """One tiny trusted probe; no retries, tool actions, transcripts or secrets out."""
+    import urllib.request,urllib.error
+    request=urllib.request.Request('https://models.github.ai/inference/chat/completions',
+        json.dumps({'model':profile['model'],'messages':[{'role':'user','content':'Reply with OWNED_PROVIDER_READY only.'}],'max_tokens':32,'stream':False}).encode(),
+        {'Authorization':'Bearer '+key,'Content-Type':'application/json'},method='POST')
+    status=0;raw=b''
+    try:
+        with urllib.request.urlopen(request,timeout=30) as response:
+            status=response.status;raw=response.read(16384)
+    except urllib.error.HTTPError as exc:
+        status=exc.code;raw=exc.read(16384)
+    except (OSError,ValueError):pass
+    text=raw.decode(errors='replace').lower()
+    print('::notice title=Owned GitHub provider probe::'+json.dumps({
+        'http_status':status,'tiny_inference_ready':status==200 and 'owned_provider_ready' in text,
+        'daily_quota':any(marker in text for marker in ('per day','daily','86400')),
+        'minute_quota':any(marker in text for marker in ('per minute','tokensperminute','requestsperminute')),
+        'request_token_limit':any(marker in text for marker in ('tokens per request','too many tokens','max_input_tokens')),
+        'model_access':any(marker in text for marker in ('permission','not authorized','access denied'))},sort_keys=True))
+
+
 def exercise(bootstrap,auth,app,controller):
     global PHASE
     PHASE="provider-profile"
@@ -29,6 +51,7 @@ def exercise(bootstrap,auth,app,controller):
     # Pinned Norma v0.4.13 doStream retries establishment errors only, before
     # consuming assistant/tool stream data. Empty/stream retries stay disabled.
     # Respect free-provider pressure instead of rapidly replaying whole turns.
+    if use_github:github_inference_probe(key,profile)
     pid=int(bootstrap.upsert_profile(auth,profile,key,activate=True));del key
     # Use the owner's existing configured failover profiles, exactly as normal
     # ARTEX does, rather than retrying a rate-limited turn under a new identity.
@@ -49,7 +72,7 @@ def exercise(bootstrap,auth,app,controller):
         backup['priority']=max(1,90-index)
         bootstrap.upsert_profile(auth,backup,backup_key.strip(),activate=False)
     del entries,extra
-    bootstrap.request('PUT','/api/settings',{'llm_pool_enabled':True,'llm_pool_bind_fallback':True,'web_search_enabled':False},token=auth)
+    bootstrap.request('PUT','/api/settings',{'llm_pool_enabled':not use_github,'llm_pool_bind_fallback':not use_github,'web_search_enabled':False},token=auth)
     if use_github:
         # Narrow disposable fixture, not the owner's managed prompt. Avoid
         # wasting a free provider's small request quota on unrelated playbooks.
