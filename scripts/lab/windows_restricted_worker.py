@@ -51,6 +51,16 @@ def launch(config=None,*,self_check=False):
         if (win32security.ConvertSidToStringSid(observed)!='S-1-16-8192'
                 or win32security.GetTokenInformation(restricted,win32security.TokenElevation)):
             raise ValueError('filtered token integrity/elevation requirements not met')
+        # The restricted child must be able to duplicate its own pipe/process
+        # handles. An elevated creator's default DACL may grant only the now
+        # disabled Administrators SID. Scope new object access to this user and
+        # SYSTEM instead; never grant Everyone/Users or enable admin privileges.
+        PHASE='private-default-dacl'
+        user,_=win32security.GetTokenInformation(restricted,win32security.TokenUser)
+        default_dacl=win32security.ACL()
+        for principal in (user,win32security.ConvertStringSidToSid('S-1-5-18')):
+            default_dacl.AddAccessAllowedAce(win32security.ACL_REVISION,win32con.GENERIC_ALL,principal)
+        win32security.SetTokenInformation(restricted,win32security.TokenDefaultDacl,default_dacl)
         names=('SystemRoot','WINDIR','TEMP','TMP','USERPROFILE','LOCALAPPDATA','APPDATA','PATH','OS','COMSPEC','PROCESSOR_ARCHITECTURE')
         environment={name:os.environ[name] for name in names if name in os.environ}
         # PowerShell needs executable suffix classification even in a stripped

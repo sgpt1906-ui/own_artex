@@ -31,7 +31,7 @@ class TokenBootstrapContracts(unittest.TestCase):
             if fail_assignment:raise OSError('injected assignment failure')
         modules={
             'win32api':SimpleNamespace(GetCurrentProcess=lambda:1),
-            'win32con':SimpleNamespace(TOKEN_ALL_ACCESS=99,CREATE_SUSPENDED=1,CREATE_UNICODE_ENVIRONMENT=2,WAIT_OBJECT_0=0),
+            'win32con':SimpleNamespace(TOKEN_ALL_ACCESS=99,GENERIC_ALL=0x10000000,CREATE_SUSPENDED=1,CREATE_UNICODE_ENVIRONMENT=2,WAIT_OBJECT_0=0),
             'win32event':SimpleNamespace(WaitForSingleObject=lambda *args:0),
             'win32job':SimpleNamespace(CreateJobObject=create_job,JobObjectExtendedLimitInformation=9,JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE=8192,
                 QueryInformationJobObject=lambda *args:{'BasicLimitInformation':{'LimitFlags':0}},
@@ -40,9 +40,10 @@ class TokenBootstrapContracts(unittest.TestCase):
                 ResumeThread=lambda *args:events.append('resume'),GetExitCodeProcess=lambda *args:0,
                 TerminateProcess=lambda *args:events.append('terminate')),
             'win32security':SimpleNamespace(OpenProcessToken=lambda *args:handles['original'],CreateRestrictedToken=lambda *args:handles['restricted'],
-                ConvertStringSidToSid=lambda sid:sid,TokenIntegrityLevel=25,TokenElevation=20,
+                ConvertStringSidToSid=lambda sid:sid,TokenIntegrityLevel=25,TokenElevation=20,TokenUser=1,TokenDefaultDacl=6,
+                ACL=lambda:SimpleNamespace(AddAccessAllowedAce=lambda *args:events.append('private-ace')),ACL_REVISION=2,
                 SetTokenInformation=lambda *args:events.append('medium'),
-                GetTokenInformation=lambda token,kind:('S-1-16-8192',32) if kind==25 else 0,ConvertSidToStringSid=lambda sid:sid),
+                GetTokenInformation=lambda token,kind:('S-1-16-8192',32) if kind==25 else ('S-1-5-21-1',0) if kind==1 else 0,ConvertSidToStringSid=lambda sid:sid),
         }
         with ExitStack() as stack:
             stack.enter_context(patch.dict(sys.modules,modules))

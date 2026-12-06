@@ -13,6 +13,7 @@ import subprocess
 import shutil
 import tempfile
 import uuid
+import traceback
 
 
 PHASE="child-token"
@@ -70,5 +71,7 @@ if __name__=='__main__':
     except Exception as exc:
         code=getattr(exc,'winerror',None)
         if type(code) is not int:code=0
-        print('::error title=Windows fixed runtime probe::phase='+PHASE+' type='+type(exc).__name__+' winerror='+str(code)+'; no submitted execution or fallback',flush=True)
+        frame=traceback.extract_tb(exc.__traceback__)[-1]
+        function=frame.name if frame.name in ('_make_inheritable','_get_handles','_execute_child','Popen','main','download','call','__init__') else 'other'
+        print('::error title=Windows fixed runtime probe::phase='+PHASE+' type='+type(exc).__name__+' function='+function+' line='+str(frame.lineno)+' winerror='+str(code)+'; no submitted execution or fallback',flush=True)
         raise SystemExit(1) from None
