@@ -58,7 +58,10 @@ def launch(config=None,*,self_check=False):
         command=subprocess.list2cmdline(arguments)
         startup=win32process.STARTUPINFO();startup.lpDesktop='winsta0\\default'
         PHASE="create-job"
-        job=win32job.CreateJobObject(None,None)
+        # pywin32 b311's WCHAR* lpName binding rejects None (its typemap
+        # explicitly uses allowNone=False). Empty Unicode requests an unnamed
+        # Windows job without introducing a predictable shared object name.
+        job=win32job.CreateJobObject(None,'')
         PHASE='query-job'
         limits=win32job.QueryInformationJobObject(job,win32job.JobObjectExtendedLimitInformation)
         PHASE='job-flags'
