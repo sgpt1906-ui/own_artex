@@ -144,3 +144,36 @@ explicitly reconciled new plan, not a silent receipt/path rewrite. Root-only
 system package installation is intentionally a separate provisioning concern.
 The curated source URL is a provenance hint: syntactic GitHub URL validation does
 not certify an arbitrary repository's publisher identity.
+
+### Planning-to-execution handoff
+
+Auto, task steering and planner prompts now add a bounded delegation contract:
+objective/question, scope, backend, prerequisites, expected observable result,
+evidence location and stopping condition. Owner prompt bodies remain intact.
+Blocked acquisition becomes a specific capability gap and an alternate plan,
+not an automatic re-dispatch loop. The target exploitation `record_capability`
+ledger is deliberately separate from tool installation receipts.
+
+Task acquisition preserves ARTEX's literal public `artex-pace` proxy marker, not
+arbitrary authenticated proxy credentials. A bounded public CA bundle is copied
+to the install directory and used by pip/npm/Go/release TLS verification; private
+keys are rejected and verification is never disabled. Go checksum queries still
+need `sum.golang.org` allowed by the task/deployment network policy; this source
+change does not silently enlarge a running task's allowlist. SOCKS-only transports
+may need separately provisioned runtime support and are not universal backend
+compatibility. These changes have not been executed or checked during the freeze.
+
+
+### Restore must not hide newly bundled skills
+
+The session workflow stages the trusted branch skill tree before restoring Drive
+state, then imports only entirely missing skill directories. This addresses the
+host `./skills:/app/skills` mount hiding new image-bundled skills on resumed
+sessions. Existing owner skill names/content, including locally modified upstream
+skills, are preserved; no agent binding is changed by the importer. Updated files
+inside an existing skill still require explicit owner reconciliation rather than
+a silent overwrite. The importer rejects symlinks/special files in new bundled
+skills and bounds per-skill size/file count. It copies source only and never
+executes a skill or contacts a service. It has not been run under the phase-3
+freeze. General deployments outside this workflow need their own equivalent
+non-overwriting seed/migration procedure.

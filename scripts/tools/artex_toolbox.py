@@ -14,6 +14,7 @@ import os
 from pathlib import Path
 import re
 import shutil
+import ssl
 import stat
 import subprocess
 import sys
@@ -227,15 +228,36 @@ class Toolbox:
                "GIT_CONFIG_NOSYSTEM": "1", "GIT_TERMINAL_PROMPT": "0", "GOTOOLCHAIN": "local",
                "GOPROXY": "https://proxy.golang.org", "GOSUMDB": "sum.golang.org",
                "GOCACHE": str(self.root / "cache" / "go-build"), "GOPATH": str(self.root / "cache" / "go")}
-        # Preserve only the task's network boundary. Never read proxy credentials.
+        # Preserve only task egress. The literal artex-pace pair is a public
+        # recording-proxy pacing marker, not an authentication credential.
         for name in ("HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "NO_PROXY", "http_proxy", "https_proxy", "all_proxy", "no_proxy"):
             value = os.environ.get(name)
             if value:
                 if name.lower() != "no_proxy":
                     parsed = urllib.parse.urlsplit(value)
-                    if parsed.username or parsed.password:
+                    marker = parsed.username == "artex-pace" and parsed.password == "artex-pace"
+                    if (parsed.username or parsed.password) and not marker:
                         raise AcquisitionError("authenticated proxy requires separately provisioned execution support")
+                    if parsed.scheme not in ("http", "https", "socks5", "socks5h") or not parsed.hostname:
+                        raise AcquisitionError("supported explicit task proxy URL required")
                 env[name] = value
+        # Copy public certificates only, never keys or arbitrary trust/config
+        # directories. Keep TLS verification on for every installer backend.
+        ca_path = os.environ.get("SSL_CERT_FILE") or os.environ.get("REQUESTS_CA_BUNDLE")
+        if ca_path:
+            with open(ca_path, "rb") as source:
+                public_ca = source.read(2 * 1024 * 1024 + 1)
+            if (len(public_ca) > 2 * 1024 * 1024 or b"PRIVATE KEY" in public_ca
+                    or b"-----BEGIN CERTIFICATE-----" not in public_ca):
+                raise AcquisitionError("bounded public certificate bundle required for task proxy")
+            certificate = install / "task-public-ca.pem"
+            with certificate.open("xb") as output:
+                output.write(public_ca)
+            ssl.create_default_context(cafile=str(certificate))
+            for name in ("SSL_CERT_FILE", "CURL_CA_BUNDLE", "REQUESTS_CA_BUNDLE", "GIT_SSL_CAINFO", "NODE_EXTRA_CA_CERTS"):
+                env[name] = str(certificate)
+            env["npm_config_cafile"] = str(certificate)
+        env["NODE_USE_ENV_PROXY"] = "1"
         return env
 
     def command(self, argv, install, log, env):
@@ -263,7 +285,7 @@ class Toolbox:
                         child.kill()
                         child.wait()
 
-    def release(self, plan, install):
+    def release(self, plan, install, env):
         asset = install / "download.asset"
         request = urllib.request.Request(plan["source"], headers={"User-Agent": "ARTEX-task-tool-acquisition/1"})
         class ReleaseRedirect(urllib.request.HTTPRedirectHandler):
@@ -273,7 +295,18 @@ class Toolbox:
                         or target.username or target.password or target.port not in (None, 443)):
                     raise AcquisitionError("release redirect left declared source hosts")
                 return super().redirect_request(req, fp, code, msg, headers, newurl)
-        client = urllib.request.build_opener(ReleaseRedirect())
+        proxies = {}
+        for scheme in ("http", "https"):
+            value = env.get(scheme + "_proxy") or env.get(scheme.upper() + "_PROXY")
+            if value:
+                proxies[scheme] = value
+        if not proxies.get("https") and (env.get("ALL_PROXY") or env.get("all_proxy")):
+            raise AcquisitionError("release downloads require an explicit supported HTTPS_PROXY; refusing implicit direct fallback")
+        if any(urllib.parse.urlsplit(value).scheme not in ("http", "https") for value in proxies.values()):
+            raise AcquisitionError("release transport requires an HTTP(S) task proxy; provision a compatible egress path")
+        context = ssl.create_default_context(cafile=env.get("SSL_CERT_FILE"))
+        client = urllib.request.build_opener(urllib.request.ProxyHandler(proxies),
+                    urllib.request.HTTPSHandler(context=context), ReleaseRedirect())
         deadline = time.monotonic() + 600
         with client.open(request, timeout=60) as response, asset.open("xb") as output:
             final = urllib.parse.urlsplit(response.geturl())
@@ -390,6 +423,8 @@ class Toolbox:
                     pip = [str(install / "venv" / "bin" / "python"), "-m", "pip", "--isolated", "install",
                            "--no-input", "--disable-pip-version-check", "--index-url", "https://pypi.org/simple",
                            "--report", str(install / "python-install-report.json")]
+                    if env.get("SSL_CERT_FILE"):
+                        pip += ["--cert", env["SSL_CERT_FILE"]]
                     if not plan["allow_build"]:
                         pip += ["--only-binary=:all:"]
                     self.command(pip + [plan["package"] + "==" + plan["version"]], install, log, env)
@@ -412,7 +447,7 @@ class Toolbox:
                     self.command([go, "install", plan["package"] + "@" + plan["version"]], install, log, env)
                     binary_root = install / "bin"
                 else:
-                    self.release(plan, install)
+                    self.release(plan, install, env)
                     binary_root = install / "bin"
                 executables = []
                 for name in plan["binaries"]:

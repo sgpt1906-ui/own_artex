@@ -2,7 +2,11 @@
 
 Source: https://github.com/BaaRai/ARTEX, branch main.
 Imported baseline: `490b4e68` (recorded in this fork's README).
-Upstream snapshot: `3f5597f9c0bbe052061d7ddeeef0677f594a4446`.
+Upstream snapshot: `4dc6f33f` (full identity available in merge parent
+`5fa0dbe0^2`), including the task-proxy nmap updates after `3f5597f9`.
+Re-fetched directly from BaaRai/ARTEX at 13:52 UTC; no newer unintegrated
+commits were present. Earlier notes naming only `3f5597f9` understated the actual
+integration target; the merge parent and imported nmap source establish it.
 
 The fork was originally imported as a source snapshot, not as a descendant of
 upstream history. The complete baseline-to-upstream patch was therefore applied

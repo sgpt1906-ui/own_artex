@@ -45,7 +45,7 @@ an engagement.
 
 | Requirement | Source path / existing subsystem | Status |
 |---|---|---|
-| Upstream feature base | Full import delta through `3f5597f9`, upstream ancestry joined | Integrated, not built/tested after import |
+| Upstream feature base | Full import delta through `4dc6f33f`, upstream ancestry joined | Integrated, not built/tested after import |
 | Agentic investigation loop | Existing Auto, planner, worker, graphs, findings/report tools | Reused; no new autonomous acceptance claim |
 | Configured capability discovery | `capability_inventory`, `/api/capabilities/inventory` | New source, metadata-only |
 | Candidate utility discovery | `capability_catalog`, canonical JSON catalog | New source; no installed-tool assertion |
@@ -65,6 +65,12 @@ application login, analysis render/reload and allocator heartbeat passed. Privat
 HTTP runs inside encrypted Tailscale transport, not browser TLS. The device still
 needs its own permitted tailnet connection. The current URL lives privately in
 Drive's `own_artex_state/current-url.txt` and expires when the session stops.
+
+That session has now ended: final upload failed after Drive capacity fell below
+one main snapshot. A periodic checkpoint from about 13:30 UTC remains listed;
+its full restore has not been reverified. See the confirmed storage blocker in
+`OWN_ARTEX_SETUP.md`. Starting another stateful session requires enough free
+Drive space; do not treat the old URL as live.
 
 The session does not hot-load later branch commits. Integrated/new capability
 source is intentionally **not deployed or tested**. Do not present the running

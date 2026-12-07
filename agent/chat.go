@@ -103,7 +103,7 @@ func chatSystem(agentKey, dataDir, workDir string) string {
 	body := renderSystem(agentKey, DefaultAssistantPrompt, chatVars{DataDir: dataDir, Now: nowStr()})
 	body += untrustedContentTail(body)
 	if isOrchestrationChatAgent(agentKey) {
-		return body
+		return body + objectiveCapabilityPlanningGuidance
 	}
 	return body + chatWorkDirSpec(workDir) + noiseProfileBlock()
 }

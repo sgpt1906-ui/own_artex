@@ -2,7 +2,7 @@
   "schema": 1,
   "purpose": "Capability discovery seeds, not a claim that every tool is installed. Select exact upstream releases during the authorized task.",
   "tools": [
-    {"id":"nmap","capabilities":["service-discovery","network-enumeration"],"executables":["nmap"],"source":"https://github.com/nmap/nmap","acquisition":"system-provisioned; raw-socket features may require a privileged backend"},
+    {"id":"nmap","capabilities":["service-discovery","network-enumeration"],"executables":["nmap"],"source":"https://github.com/nmap/nmap","acquisition":"system-provisioned; isolated-worker nmap is ARTEX's task-proxy TCP-connect wrapper, not the full raw-socket scanner","note":"Inspect backend capabilities before choosing options. Raw-socket/UDP/OS-fingerprinting features need an explicitly provisioned suitable backend; do not bypass the wrapper."},
     {"id":"subfinder","capabilities":["passive-recon","subdomain-discovery"],"executables":["subfinder"],"source":"https://github.com/projectdiscovery/subfinder","backend":"go","package":"github.com/projectdiscovery/subfinder/v2/cmd/subfinder"},
     {"id":"httpx","capabilities":["http-probing","technology-identification"],"executables":["httpx"],"source":"https://github.com/projectdiscovery/httpx","backend":"go","package":"github.com/projectdiscovery/httpx/cmd/httpx","note":"Do not confuse the Go reconnaissance CLI with the Python HTTP client of the same name."},
     {"id":"nuclei","capabilities":["template-scanning","known-vulnerability-detection"],"executables":["nuclei"],"source":"https://github.com/projectdiscovery/nuclei","backend":"go","package":"github.com/projectdiscovery/nuclei/v3/cmd/nuclei","skill":"nuclei-scan"},

@@ -125,6 +125,11 @@ jobs:
         with:
           persist-credentials: false
 
+      - name: Stage trusted bundled skills before encrypted restore
+        run: |
+          mkdir -m 700 "$RUNNER_TEMP/artex-bundled-source"
+          git archive HEAD skills | tar -x -C "$RUNNER_TEMP/artex-bundled-source"
+
       - name: Validate required secrets & inputs
         env:
           ARTEX_ADMIN_PASSWORD: ${{ secrets.ARTEX_ADMIN_PASSWORD }}
@@ -366,6 +371,12 @@ jobs:
 
           # Only permit final Drive save during teardown once restore is verified.
           touch /tmp/artex-restore-ok
+
+      - name: Add newly bundled skills without overwriting restored owner edits
+        run: |
+          sudo python3 scripts/merge_bundled_skills.py \
+            --source "$RUNNER_TEMP/artex-bundled-source/skills" \
+            --destination "$PWD/skills"
 
       - name: Configure isolated lab preflight broker after successful restore
         if: inputs.enable_lab_preflight
