@@ -135,3 +135,12 @@ output. Neither path connects a server, executes a process or enables disabled
 tools. The workbench's explicit Read configuration button shows this snapshot;
 it does not continuously probe services. Runtime tool assembly and skill-gated
 MCP visibility remain more specific than metadata alone.
+
+The acquisition CLI refuses root/control-plane execution. Registry reads are
+bounded, private-owner-only, regular-file-only and no-follow at the final file;
+plans are revalidated before installation. Workspace paths must remain stable
+across resumes; switching from `/app/data/tasks/...` to `/workspace` requires an
+explicitly reconciled new plan, not a silent receipt/path rewrite. Root-only
+system package installation is intentionally a separate provisioning concern.
+The curated source URL is a provenance hint: syntactic GitHub URL validation does
+not certify an arbitrary repository's publisher identity.

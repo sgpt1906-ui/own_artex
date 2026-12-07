@@ -41,11 +41,26 @@ class AcquisitionError(Exception):
 
 
 def digest(path):
+    if path.stat().st_size > MAX_DOWNLOAD:
+        raise AcquisitionError("executable hashing size budget exceeded")
     value = hashlib.sha256()
     with path.open("rb") as source:
         for part in iter(lambda: source.read(1024 * 1024), b""):
             value.update(part)
     return value.hexdigest()
+
+
+def private_json(path, limit=32768):
+    fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW)
+    with os.fdopen(fd, "rb") as source:
+        info = os.fstat(source.fileno())
+        if (not stat.S_ISREG(info.st_mode) or info.st_uid != os.getuid()
+                or info.st_nlink != 1 or info.st_mode & 0o077):
+            raise AcquisitionError("private task-owned registry file required")
+        raw = source.read(limit + 1)
+    if len(raw) > limit:
+        raise AcquisitionError("registry record size budget exceeded")
+    return raw, json.loads(raw)
 
 
 def emit(value):
@@ -86,6 +101,8 @@ def confined(root, path):
 
 class Toolbox:
     def __init__(self, workspace):
+        if os.geteuid() == 0:
+            raise AcquisitionError("run acquisition as the task executor, never as root/control-plane identity")
         raw = Path(workspace).absolute()
         if any(p.is_symlink() for p in (raw, *raw.parents)) or not raw.is_dir():
             raise AcquisitionError("existing non-symlink task workspace required")
@@ -108,7 +125,7 @@ class Toolbox:
         fd = os.open(path, os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW, 0o600)
         try:
             info = os.fstat(fd)
-            if not stat.S_ISREG(info.st_mode) or info.st_uid != os.getuid() or info.st_nlink != 1:
+            if not stat.S_ISREG(info.st_mode) or info.st_uid != os.getuid() or info.st_nlink != 1 or info.st_mode & 0o077:
                 raise AcquisitionError("private task lock required")
             fcntl.flock(fd, fcntl.LOCK_EX)
             yield
@@ -126,7 +143,7 @@ class Toolbox:
         for path in sorted((self.root / "operations").glob("*.json"))[:256]:
             if path.is_symlink():
                 continue
-            item = json.loads(path.read_text())
+            _, item = private_json(path)
             installs.append({key: item.get(key) for key in ("id", "state", "backend", "package", "version", "updated")})
         return {"schema": SCHEMA, "tools": tools, "acquisitions": installs,
                 "runtimes": {name: shutil.which(name) for name in ("python3", "node", "npm", "go", "git")},
@@ -309,11 +326,15 @@ class Toolbox:
             target.write(part)
 
     def status(self, identity):
-        record = json.loads(self.file("operations", identity).read_text())
+        _, record = private_json(self.file("operations", identity))
+        if record.get("id") != identity or record.get("schema") != SCHEMA:
+            raise AcquisitionError("operation receipt identity mismatch")
         if record.get("state") == "installed-not-executed":
             observations = []
             for item in record.get("executables", []):
                 candidate = Path(item["path"])
+                if not candidate.is_absolute() or not candidate.is_relative_to(self.root / "installs" / identity):
+                    raise AcquisitionError("receipt executable path left its installation directory")
                 # This checks file integrity only, not behavior or connectivity.
                 exists = candidate.is_file()
                 observations.append({"name": item["name"], "present": exists,
@@ -327,10 +348,7 @@ class Toolbox:
             raise AcquisitionError("explicit --allow-network required within the task's authorized network policy")
         with self.lock():
             path = self.file("plans", identity)
-            raw = path.read_bytes()
-            if len(raw) > 32768:
-                raise AcquisitionError("bounded local plan required")
-            plan = json.loads(raw)
+            raw, plan = private_json(path)
             if plan.get("id") != identity or plan.get("workspace") != str(self.workspace) or plan.get("schema") != SCHEMA:
                 raise AcquisitionError("plan identity/workspace mismatch")
             # Revalidate local plans before using any values as installer input.
@@ -346,7 +364,7 @@ class Toolbox:
                 raise AcquisitionError("saved plan differs from its declared acquisition contract")
             operation = self.file("operations", identity)
             if operation.exists():
-                previous = json.loads(operation.read_text())
+                _, previous = private_json(operation)
                 if previous.get("plan_sha256") != hashlib.sha256(raw).hexdigest():
                     raise AcquisitionError("immutable plan changed after acquisition began")
                 return {**previous, "replayed": False, "note": "existing operation returned; started/failed operations are never automatically rerun"}
@@ -463,7 +481,7 @@ def main():
 if __name__ == "__main__":
     try:
         main()
-    except (AcquisitionError, OSError, ValueError, KeyError, subprocess.SubprocessError) as exc:
+    except Exception as exc:
         # Do not publish package-manager stderr or request URLs/credentials.
         emit({"ok": False, "category": type(exc).__name__,
               "message": str(exc) if isinstance(exc, AcquisitionError) else "acquisition unavailable; inspect task-local state", "automatic_retry": False})
