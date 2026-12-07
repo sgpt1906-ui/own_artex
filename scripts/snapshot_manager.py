@@ -245,6 +245,26 @@ def save_snapshot(args: argparse.Namespace) -> int:
             enc_size = encrypted_path.stat().st_size
             sha_path.write_text(f"{enc_sha}  {encrypted_path.name}\n")
 
+            # Keep only ciphertext outside TemporaryDirectory before any network
+            # upload. A failed Drive transfer must not erase the last snapshot.
+            # No automatic alternate cloud/artifact upload: that changes the
+            # owner's storage/trust boundary. Hosted runner disposal still loses
+            # this local recovery copy unless the owner retrieves it beforehand.
+            recovery = Path(os.environ.get("ARTEX_SNAPSHOT_RECOVERY_DIR", "/tmp/artex-snapshot-recovery"))
+            recovery.mkdir(mode=0o700, parents=True, exist_ok=True)
+            recovery_info = recovery.lstat()
+            if (not recovery.is_dir() or recovery.is_symlink()
+                    or recovery_info.st_uid != os.getuid() or recovery_info.st_mode & 0o077):
+                raise RuntimeError("Recovery directory must be private and owned by the snapshot process")
+            for source in (encrypted_path, sha_path):
+                destination = recovery / source.name
+                with source.open("rb") as reader, destination.open("xb") as writer:
+                    os.chmod(destination, 0o600)
+                    shutil.copyfileobj(reader, writer)
+                    writer.flush()
+                    os.fsync(writer.fileno())
+            print(f"LOCAL_ENCRYPTED_RECOVERY {encrypted_path.name}; not a durable remote-save receipt")
+
             snaps_remote = remote_path(remote_dir, "snapshots")
             run([*rclone_base(rclone_cfg), "mkdir", snaps_remote])
             run([*rclone_base(rclone_cfg), "copyto", str(encrypted_path), f"{snaps_remote}/{encrypted_path.name}"])
@@ -267,6 +287,10 @@ def save_snapshot(args: argparse.Namespace) -> int:
             run([*rclone_base(rclone_cfg), "copyto", str(latest_path), remote_path(remote_dir, "latest.json")])
 
             prune_snapshots(rclone_cfg, snaps_remote, keep=args.keep, active_filename=encrypted_path.name)
+            # Only a fully published remote snapshot permits local ciphertext
+            # cleanup. Retain failed attempts; never treat them as latest.json.
+            for source in (encrypted_path, sha_path):
+                (recovery / source.name).unlink(missing_ok=True)
             print(f"SAVED {snap_id} ({args.kind}, {enc_size} bytes)")
     return 0
 

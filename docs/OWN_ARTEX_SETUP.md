@@ -160,3 +160,21 @@ four-way load balancer. Optional NUMES_MODEL, NUMES_CONTEXT_WINDOW_K,
 NUMES_MAX_TOKENS, NUMES_RATE_PER_SECOND and NUMES_RATE_PER_MINUTE repository
 variables override the template with values verified against your provider.
 Keys and limits are not automatically checked against the provider during setup.
+
+### Snapshot upload failure boundary
+
+Session run `47828122064` passed the independent access check earlier but ended
+with failed periodic and final Drive uploads on December 7. Its latest runtime
+state is **not confirmed durable**; do not equate the earlier successful restore
+or access proof with a successful final save. The provider failure cause has not
+been established from the available logs. Do not assume that session is live.
+
+New source retains the age-encrypted main snapshot plus checksum in private
+`/tmp/artex-snapshot-recovery` before attempting upload (override with
+`ARTEX_SNAPSHOT_RECOVERY_DIR`). It removes that pair only after publishing the
+remote snapshot. This is not an alternative remote backup: ephemeral runner
+disposal still destroys local recovery copies. No plaintext, identity key or
+credential is placed there; no GitHub artifact upload is enabled. An owner must
+retrieve ciphertext before disposal or provide an approved durable recovery
+volume. Analysis-state persistence is separate and is not covered by this main
+snapshot recovery copy. This change is source-only and unvalidated.
