@@ -64,14 +64,17 @@ apply. Source changes are not runtime verification.
 
 When present in the task execution image:
 
-- `artex-toolbox catalog` lists capability seeds and official sources. The list
+- `artex-toolbox catalog --query CAPABILITY --limit 8` retrieves a bounded set
+  of capability seeds and source references. The list
   is a starting point, not an exclusive allowlist or installed-tool inventory.
 - `artex-toolbox --workspace "$PWD" inventory` records observed binary paths,
   runtime availability and prior acquisition states without launching tools.
 - `artex-toolbox --workspace "$PWD" plan --tool NAME --backend BACKEND
   --package PACKAGE --version EXACT_VERSION --binary EXECUTABLE` writes a local
   plan and returns its ID and required registry hosts. BACKEND is python/npm/go.
-  Library-only Python installs can use `--binary python`.
+  For a known catalog tool, backend/package/binary defaults can be inferred:
+  `plan --tool NAME --version EXACT_VERSION`. Unknown tools require an explicit
+  backend and package/source. Library-only Python installs can use `--binary python`.
 - For a published precompiled GitHub release, use backend `release`, an exact
   `--source` asset URL, independently obtained `--sha256`, and, for an archive,
   the single `--member` path to select. Supply `--binary` for its installed name.

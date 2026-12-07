@@ -133,8 +133,13 @@ class Toolbox:
                 "network_checked": False, "tools_executed": False, "mcp_inventory": "use SearchExtraTools in the agent session"}
 
     def plan(self, args, persist=True):
+        known = next((entry for entry in json.loads(CATALOG.read_text())["tools"] if entry["id"] == args.tool), None)
+        if args.backend is None and known:
+            args.backend = known.get("backend")
+            args.package = args.package or known.get("package")
+            args.binary = args.binary or known.get("executables")
         if args.backend not in ("python", "npm", "go", "release"):
-            raise AcquisitionError("unsupported acquisition backend")
+            raise AcquisitionError("select an explicit supported backend, or use the catalog's provisioned/remote alternative")
         if args.allow_build and args.backend != "python":
             raise AcquisitionError("source-build opt-in applies only to the Python backend")
         if args.allow_scripts and args.backend != "npm":
@@ -252,6 +257,7 @@ class Toolbox:
                     raise AcquisitionError("release redirect left declared source hosts")
                 return super().redirect_request(req, fp, code, msg, headers, newurl)
         client = urllib.request.build_opener(ReleaseRedirect())
+        deadline = time.monotonic() + 600
         with client.open(request, timeout=60) as response, asset.open("xb") as output:
             final = urllib.parse.urlsplit(response.geturl())
             if final.scheme != "https" or final.hostname not in plan["network_hosts"]:
@@ -262,6 +268,8 @@ class Toolbox:
                 if not part:
                     break
                 total += len(part)
+                if time.monotonic() > deadline:
+                    raise AcquisitionError("release download time budget exceeded")
                 if total > MAX_DOWNLOAD:
                     raise AcquisitionError("release asset size budget exceeded")
                 output.write(part)
@@ -412,11 +420,13 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--workspace", default=os.getcwd())
     commands = parser.add_subparsers(dest="command", required=True)
-    commands.add_parser("catalog")
+    catalog = commands.add_parser("catalog")
+    catalog.add_argument("--query", default="")
+    catalog.add_argument("--limit", type=int, choices=range(1, 65), default=8)
     commands.add_parser("inventory")
     plan = commands.add_parser("plan")
     plan.add_argument("--tool", required=True)
-    plan.add_argument("--backend", choices=("python", "npm", "go", "release"), required=True)
+    plan.add_argument("--backend", choices=("python", "npm", "go", "release"))
     plan.add_argument("--package")
     plan.add_argument("--version", required=True)
     plan.add_argument("--binary", action="append")
@@ -433,7 +443,11 @@ def main():
     args = parser.parse_args()
     os.umask(0o077)
     if args.command == "catalog":
-        emit(json.loads(CATALOG.read_text()))
+        data = json.loads(CATALOG.read_text())
+        query = args.query.strip().lower()
+        matches = [entry for entry in data["tools"] if not query or query in json.dumps(entry).lower()]
+        emit({"schema": SCHEMA, "tools": matches[:args.limit], "more_matches": len(matches) > args.limit,
+              "catalog_is_not_an_allowlist": True, "functional_readiness_verified": False})
         return
     toolbox = Toolbox(args.workspace)
     if args.command == "inventory":

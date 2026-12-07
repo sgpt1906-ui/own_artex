@@ -194,8 +194,7 @@ def main() -> int:
     triage_pid: int | None = None
     numes_profile_ids: dict[int, int] = {}
     bind_numes_roles = os.environ.get("NUMES_BIND_ROLE_KEYS", "false").lower() == "true"
-    if bind_numes_roles and (not (fresh_init or apply_cfg or len(profiles) == 0)
-                             or {slot for slot, _ in configured_numes} != {1, 2, 3, 4}):
+    if bind_numes_roles and (not apply_cfg or {slot for slot, _ in configured_numes} != {1, 2, 3, 4}):
         raise RuntimeError("Role-key binding requires apply_numes_config and all four Numes credential slots")
     if (fresh_init or apply_cfg or len(profiles) == 0) and numes_key:
         profile_tpl = numes_profile_template()
