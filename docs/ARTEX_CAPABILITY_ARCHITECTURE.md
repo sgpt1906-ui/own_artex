@@ -193,3 +193,8 @@ bundles may need operator provisioning. Registry subdirectories must also remain
 private/task-owned. Python resolution reports and npm lockfiles are linked by
 path/digest in successful receipts; they do not imply a fully pinned dependency
 graph or functional readiness. No acquisition checks were run for these edits.
+
+Task inventory caps receipt enumeration before sorting and reports unreadable or
+additional receipts rather than implying the returned subset is complete. An
+installer command is not started after its shared budget has expired. These are
+source-review fixes, not runtime-validated guarantees.

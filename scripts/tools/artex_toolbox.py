@@ -9,6 +9,7 @@ import argparse
 import contextlib
 import fcntl
 import hashlib
+import itertools
 import json
 import os
 from pathlib import Path
@@ -163,12 +164,21 @@ class Toolbox:
             tools.append({**entry, "observed_executables": observed,
                           "availability": "present-not-executed" if observed and all(x["path"] for x in observed) else "not-established"})
         installs = []
-        for path in sorted((self.root / "operations").glob("*.json"))[:256]:
+        receipt_paths = list(itertools.islice((self.root / "operations").glob("*.json"), 257))
+        unreadable = 0
+        for path in sorted(receipt_paths[:256]):
             if path.is_symlink():
                 continue
-            _, item = private_json(path)
+            try:
+                _, item = private_json(path)
+                if not isinstance(item, dict):
+                    raise AcquisitionError("object receipt required")
+            except (OSError, ValueError, AcquisitionError):
+                unreadable += 1
+                continue
             installs.append({key: item.get(key) for key in ("id", "state", "backend", "package", "version", "updated")})
         return {"schema": SCHEMA, "tools": tools, "acquisitions": installs,
+                "more_acquisitions": len(receipt_paths) > 256, "unreadable_receipts": unreadable,
                 "runtimes": {name: shutil.which(name) for name in ("python3", "node", "npm", "go", "git")},
                 "network_checked": False, "tools_executed": False, "mcp_inventory": "use SearchExtraTools in the agent session"}
 
@@ -287,6 +297,8 @@ class Toolbox:
 
     def command(self, argv, install, log, env):
         # No shell, no lifecycle scan/version checks; package installation only.
+        if time.monotonic() >= self.deadline:
+            raise AcquisitionError("acquisition time budget exhausted before installer command")
         with log.open("ab") as output:
             child = subprocess.Popen(argv, cwd=install, env=env, stdin=subprocess.DEVNULL,
                                      stdout=output, stderr=output)
@@ -299,6 +311,8 @@ class Toolbox:
                     if time.monotonic() > deadline or log.stat().st_size > MAX_LOG:
                         raise AcquisitionError("installation time/output budget exceeded")
                     time.sleep(0.2)
+                if time.monotonic() > deadline:
+                    raise AcquisitionError("acquisition time budget exceeded")
                 if log.stat().st_size > MAX_LOG:
                     raise AcquisitionError("installation output budget exceeded")
                 if child.returncode:
@@ -508,6 +522,8 @@ class Toolbox:
                     if not (resolved.is_relative_to(install) or venv_python) or not candidate.is_file() or not os.access(candidate, os.X_OK):
                         raise AcquisitionError("declared executable unavailable after installation")
                     executables.append({"name": name, "path": str(candidate), "sha256": digest(candidate)})
+                if time.monotonic() > self.deadline:
+                    raise AcquisitionError("acquisition budget exhausted during executable recording")
                 provenance = []
                 for name in ("python-install-report.json", "npm/package-lock.json"):
                     artifact = install / name
