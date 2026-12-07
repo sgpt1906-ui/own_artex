@@ -18,6 +18,7 @@ import (
 
 func (s *Server) platformTools() []actool.CoreTool {
 	return []actool.CoreTool{
+		s.toolCapabilityCatalog(),
 		s.toolMCPStatus(),
 		s.toolAskOperator(),
 		s.toolCreateSkill(),
@@ -32,6 +33,7 @@ func (s *Server) platformTools() []actool.CoreTool {
 
 // platformToolKeys are the tool keys the Auto agent gets bound by default.
 var platformToolKeys = []string{
+	"capability_catalog",
 	"create_skill", "update_skill_file",
 	"create_custom_tool", "update_custom_tool",
 	"create_mcp", "update_mcp",

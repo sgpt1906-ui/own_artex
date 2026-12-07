@@ -67,17 +67,11 @@ export interface NavGroup {
 
 export const sidebarItems: NavGroup[] = [
   {
-    id: 90,
-    label: "Analysis",
-    items: [
-      { id: "binary-mobile-analysis", title: "Binary & mobile lab", url: "/analysis", icon: Terminal, badge: "new" },
-    ],
-  },
-  {
     id: 1,
     label: t("Overview"),
     items: [
       { id: "dashboard", title: t("Dashboard"), url: "/dashboard", icon: LayoutDashboard },
+      { id: "capabilities", title: "Capabilities", url: "/capabilities", icon: Wrench },
       { id: "chat", title: t("Chat"), url: "/chat", icon: MessageSquare },
     ],
   },
@@ -90,6 +84,13 @@ export const sidebarItems: NavGroup[] = [
       { id: "assets", title: t("Assets"), url: "/function/assets", icon: Network },
       { id: "sync", title: t("Asset Sync"), url: "/function/sync", icon: FolderSync },
       { id: "workspace", title: t("Workspace"), url: "/function/workspace", icon: FolderOpen },
+    ],
+  },
+  {
+    id: 90,
+    label: "Execution backends",
+    items: [
+      { id: "binary-mobile-analysis", title: "Binary & mobile lab", url: "/analysis", icon: Terminal, badge: "new" },
     ],
   },
   {

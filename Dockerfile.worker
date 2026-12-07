@@ -17,7 +17,7 @@ RUN set -eux; \
     apt-get update; \
     apt-get install -y --no-install-recommends \
       bash ca-certificates curl dnsutils git iputils-ping jq netcat-openbsd \
-      nmap openssh-client perl python3 procps; \
+      nmap openssh-client perl python3 python3-venv procps; \
     rm -rf /var/lib/apt/lists/*; \
     groupadd -g 10001 exec; \
     useradd -u 10001 -g 10001 -d /home/exec -m -s /bin/bash exec; \
@@ -42,6 +42,11 @@ RUN chmod 0755 /usr/local/bin/nmap
 # Bundled ffuf wordlists: the agent runs in this image, not in the panel.
 COPY wordlists/ /opt/wordlists/
 RUN chmod -R a+rX /opt/wordlists
+
+# Acquisition stays task-local; installs need an operator-authorized egress path.
+COPY scripts/tools/artex_toolbox.py /usr/local/bin/artex-toolbox
+COPY server/capabilities/catalog.json /usr/local/bin/artex-tool-catalog.json
+RUN chmod 0755 /usr/local/bin/artex-toolbox
 
 USER 10001:10001
 WORKDIR /workspace

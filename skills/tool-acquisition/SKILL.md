@@ -58,3 +58,41 @@ that the tool ran successfully.
 This skill guides tool acquisition; it is not a universal package manager or a
 guarantee of access to every tool. Host permissions and actual connectivity still
 apply. Source changes are not runtime verification.
+
+
+## Packaged acquisition interface
+
+When present in the task execution image:
+
+- `artex-toolbox catalog` lists capability seeds and official sources. The list
+  is a starting point, not an exclusive allowlist or installed-tool inventory.
+- `artex-toolbox --workspace "$PWD" inventory` records observed binary paths,
+  runtime availability and prior acquisition states without launching tools.
+- `artex-toolbox --workspace "$PWD" plan --tool NAME --backend BACKEND
+  --package PACKAGE --version EXACT_VERSION --binary EXECUTABLE` writes a local
+  plan and returns its ID and required registry hosts. BACKEND is python/npm/go.
+  Library-only Python installs can use `--binary python`.
+- For a published precompiled GitHub release, use backend `release`, an exact
+  `--source` asset URL, independently obtained `--sha256`, and, for an archive,
+  the single `--member` path to select. Supply `--binary` for its installed name.
+  Pick the correct platform/architecture; the manager does not infer it.
+- After reviewing the plan against the task's network authorization,
+  `artex-toolbox --workspace "$PWD" install PLAN_ID --allow-network` installs
+  into `.artex-tools/installs/PLAN_ID`, not the system environment. No follow-up
+  tool invocation or scan is performed by install.
+- `artex-toolbox --workspace "$PWD" status PLAN_ID` reconciles an uncertain
+  response. Repeating install returns the recorded state without replay. A
+  `started` state after interruption is ambiguous, not a successful install.
+
+Python defaults to wheels only; source builds require explicit `--allow-build`
+in the plan. npm lifecycle scripts default off; explicit `--allow-scripts`
+records their authorization. Go requires an already-provisioned toolchain and
+uses module checksum verification. Registry transitive dependencies are not
+fully locked merely by pinning the top-level version; receipts record actual
+executable hashes, not a claim of whole-environment reproducibility. Required
+registry hosts remain subject to the deployment's existing egress policy.
+
+Use returned absolute executable paths in subsequent task shell calls. A CLI's
+presence/hash is not proof of correct architecture or readiness. Verify capability
+only when execution checks are authorized. If the owner has frozen tests, do not
+run help/version/smoke checks under the guise of installation.

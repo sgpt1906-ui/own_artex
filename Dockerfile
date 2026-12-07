@@ -326,6 +326,10 @@ RUN chmod 0711 /app \
 # when the container runs without docker-compose.yml's no-new-privileges.
 RUN find / -xdev -perm /6000 -type f -exec chmod a-s {} +
 COPY skills/ /app/skills/
+# Task-local tool acquisition uses the same executor as Bash, never a server RPC.
+COPY scripts/tools/artex_toolbox.py /usr/local/bin/artex-toolbox
+COPY server/capabilities/catalog.json /usr/local/bin/artex-tool-catalog.json
+RUN chmod 0755 /usr/local/bin/artex-toolbox
 # Agent-facing lab client has only a caller token; GitHub PAT stays in separate broker.
 COPY scripts/lab/client.py scripts/lab/mcp_server.py scripts/lab/analysis_mcp.py scripts/lab/quarantine.py /app/lab/
 # Declared last: an ARG is part of the cache key of every RUN after it, and the

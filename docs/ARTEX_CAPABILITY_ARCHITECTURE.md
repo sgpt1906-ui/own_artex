@@ -59,3 +59,48 @@ explicitly authorized. Reading existing process/workflow status is permitted.
 
 Original upstream is `BaaRai/ARTEX` (the Go module path is historical). Review
 upstream changes before integrating; no automatic upstream merge is performed.
+
+## Functional acquisition structure (source-only, validation frozen)
+
+The new CLI at `scripts/tools/artex_toolbox.py` implements catalog, inventory,
+plan, install and status. The canonical catalog is
+`server/capabilities/catalog.json`, embedded in the authenticated
+`GET /api/capabilities` endpoint and copied beside the packaged CLI. The page at
+`/capabilities` distinguishes discovery definitions from observed task readiness.
+There is deliberately no server-side install endpoint.
+
+The Auto agent gets a bounded read-only `capability_catalog` tool. Shell-capable
+sessions receive additive capability guidance without replacing owner prompts.
+The existing missing-executable diagnostic now directs authorized acquisition or
+an available alternative instead of permanently stopping at a missing binary.
+
+Installation backends:
+
+- PyPI exact-version task-local virtual environments (wheel-only by default;
+  source build explicitly recorded). pip's resolution report is retained.
+- npm exact-version task-local packages (lifecycle scripts disabled by default;
+  opting in is recorded). npm's generated lock records the dependency resolution.
+- Go exact-version commands into a task-local GOBIN, when a toolchain is available.
+- GitHub release assets with a required SHA-256 and optional single archive
+  member extraction. Redirects are constrained before following them; links and
+  unrelated archive contents are not unpacked into the workspace.
+
+The manager records durable intent before mutation. Duplicate install IDs return
+existing state; failed/interrupted operations are not silently replayed. A
+receipt contains executable paths/hashes and is labelled installed-not-executed.
+Status can compare files without executing them. Neither installation nor this
+page launches help/version commands, scans or runtime smoke checks. A top-level
+version pin alone does not lock every transitive dependency or authenticate a
+publisher. Release digests must come from an independently inspected source.
+
+The CLI runs with the task shell's existing identity/process group and clean
+installer environment. It has no infrastructure secrets, root elevation, Docker
+socket or policy-bypass channel. Existing network approvals still apply. Registry
+access and optional source-build dependencies may require operator provisioning;
+plan output lists expected registry hosts, not a promise of connectivity. The
+full image and task worker Dockerfiles package the CLI; the minimal worker gains
+Python virtual-environment support, not arbitrary system packages.
+
+No part of these post-access changes has been built, linted, syntax-checked,
+unit-tested, deployed or functionally verified at owner direction. A deployed
+pre-integration session does not acquire these source changes automatically.
