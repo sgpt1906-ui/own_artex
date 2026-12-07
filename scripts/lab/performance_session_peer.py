@@ -35,7 +35,7 @@ def main():
     if not re.fullmatch(r'[a-zA-Z0-9.-]+',dns) or '.' not in dns:raise ValueError('private DNS context required')
     hostname='artex-p'+parent_id+'-http.'+dns.split('.',1)[1]
     client=urllib.request.build_opener(urllib.request.ProxyHandler({}),NoRedirect())
-    PHASE='private-session-readiness';deadline=time.monotonic()+180;origin=None;jwt=None
+    PHASE='private-session-readiness';deadline=time.monotonic()+600;origin=None;jwt=None
     diagnosis={'private_address_resolved':False,'tcp80_connected':False,'http_status':None,'last_failure':None}
     def request(path,body=None,auth=None):
         headers={'Content-Type':'application/json','Host':hostname}
@@ -64,7 +64,7 @@ def main():
     if not jwt:raise ValueError('private session login unavailable')
     print('::notice title=Live peer authentication::'+json.dumps({'authenticated':True,'serve_hostname_header':True}))
     PHASE='live-capability-contract'
-    capabilities=None;cap_deadline=min(deadline,time.monotonic()+120);diagnosed=False
+    capabilities=None;cap_deadline=time.monotonic()+120;diagnosed=False
     while time.monotonic()<cap_deadline:
         try:
             value=request('/api/lab/capabilities',{},jwt)
