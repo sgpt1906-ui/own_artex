@@ -93,3 +93,41 @@ Run `47697699889` started at source `cf87eb6`. This documentation-only commit
 intentionally advances the allocation branch before the child workers start.
 The check must still execute the exact parent source, recover both child run IDs,
 and finish both profiles; a merely accepted dispatch is not a pass.
+
+### Hosted verification update (2026-12-07)
+
+The earlier “in progress” entries above are historical, not the current result.
+
+- **Immutable parent-source / branch-advance PASS:** `47697699889` executed
+  parent `cf87eb6` after the dispatch branch advanced to `a44a2b4`. Windows
+  `47697880346` and Android `47697882252` both passed.
+- **Packaged-source PASS:** restored session `47698384554` verified current
+  source hashes, the complete 36-tool MCP catalog, and no fixture bind mounts.
+  That particular session still failed startup; packaging success is separate.
+- **Restored lifecycle PASS:** `47700204346` and `47702471467` successfully
+  restored encrypted state, built/verified the current-source application,
+  bootstrapped the dedicated performance agent, configured private HTTP Serve,
+  ran the session watch loop, and completed final quiesced save/teardown.
+  CI `47702475403` passed at `53a8634`.
+- Startup repairs preserve owner configuration: recover only the exact untouched
+  managed provisioning-incomplete agent, read its prompt using the actual agent
+  detail route, normalize explicitly empty/null visibility, and use a separate
+  `analysis_lab_performance` MCP namespace. Owner-edited agents are not replaced;
+  the original owner-disabled integration is not re-enabled.
+- Checkpoint/quiesce now use a fixed numeric-UID launcher, not NSS-dependent
+  `sudo -u '#10002'`. Clean uploader PATH includes `/usr/local/bin` for `age`.
+- **Android snapshot reconnect PASS:** foundation `47699776264` passed after
+  resetting the dedicated host ADB transport following one acknowledged snapshot
+  load. Snapshot mutation is never blindly replayed.
+- **Independent live authentication PASS, allocator readiness NOT passed:**
+  resumed session `47801141651`, peer `47801158307`, authenticated through the
+  private hostname and verified performance policy, both admitted profiles and
+  plan engine. The peer rejected the contract because the dynamic allocator
+  heartbeat was inactive. Earlier lifecycle successes therefore do **not** prove
+  live production allocator health. Early allocator exits now fail launcher
+  startup and expose only allowlisted phase/category/errno diagnostics.
+- Latest full local verification: **310 lab tests PASS**. No phone-browser proof,
+  arbitrary-sample execution guarantee, or autonomous model-driven remote
+  allocation is claimed. Private HTTP uses encrypted Tailscale transport but is
+  deliberately not browser TLS. The configured-provider proof remains the
+  verified alternative to rate-limited GitHub Models.
