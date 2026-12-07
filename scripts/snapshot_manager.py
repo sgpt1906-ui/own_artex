@@ -14,7 +14,8 @@ import fcntl
 import hashlib
 import json
 import os
-from pathlib import Path
+from pathlib import Path, PurePosixPath
+import posixpath
 import re
 import shutil
 import subprocess
@@ -56,15 +57,77 @@ def maybe_sudo() -> list[str]:
 
 
 def verify_safe_tar(archive: Path) -> None:
+    # Real task-local package trees include ../ relative links (npm .bin),
+    # which are safe only when their lexical target stays in the same task.
+    # Never follow links while checking; inspect the complete member set first.
+    def safe_name(name):
+        path = PurePosixPath(name)
+        if path.is_absolute() or ".." in path.parts or not path.parts:
+            raise RuntimeError("Unsafe tar member path rejected")
+        return str(path)
+
+    def scope(name):
+        parts = PurePosixPath(name).parts
+        if len(parts) >= 3 and parts[:2] == ("data", "tasks"):
+            return parts[:3]
+        if len(parts) >= 2 and parts[0] == "skills":
+            return parts[:2]
+        return parts[:1]
+
     with tarfile.open(archive, "r:*") as tf:
-        for member in tf.getmembers():
-            name = member.name
-            if name.startswith("/") or ".." in Path(name).parts:
-                raise RuntimeError(f"Unsafe tar member path rejected: {name!r}")
+        members = {}
+        for member in tf:
+            name = safe_name(member.name)
+            if name in members:
+                raise RuntimeError("Duplicate tar member path rejected")
+            if not (member.isfile() or member.isdir() or member.issym() or member.islnk()):
+                raise RuntimeError("Special tar member rejected")
+            members[name] = member
+            if len(members) > 200000:
+                raise RuntimeError("Snapshot tar member budget exceeded")
+        for name, member in members.items():
+            for parent in PurePosixPath(name).parents:
+                parent_member = members.get(str(parent))
+                if parent_member is not None and not parent_member.isdir():
+                    raise RuntimeError("Tar member beneath a non-directory/link rejected")
             if member.issym() or member.islnk():
-                link = member.linkname
-                if link.startswith("/") or ".." in Path(link).parts:
-                    raise RuntimeError(f"Unsafe tar symlink target rejected: {name!r} -> {link!r}")
+                if not member.linkname or PurePosixPath(member.linkname).is_absolute():
+                    raise RuntimeError("Unsafe absolute/empty tar link rejected")
+                target = (posixpath.normpath(posixpath.join(posixpath.dirname(name), member.linkname))
+                          if member.issym() else safe_name(member.linkname))
+                if target == ".." or target.startswith("../") or scope(name) != scope(target):
+                    raise RuntimeError("Tar link left its task/skill/archive-root boundary")
+                # A safe lexical target must not traverse another archive link;
+                # otherwise a second link could pivot its resolution elsewhere.
+                for parent in (PurePosixPath(target), *PurePosixPath(target).parents):
+                    target_member = members.get(str(parent))
+                    if target_member is not None and (target_member.issym() or target_member.islnk()):
+                        raise RuntimeError("Tar link chain/pivot rejected")
+                if member.islnk():
+                    target_member = members.get(target)
+                    if target_member is None or not target_member.isfile():
+                        raise RuntimeError("Tar hard link must name an archived regular file")
+
+
+def extract_verified_bundle(archive: Path, destination: Path) -> None:
+    # Bundle extraction starts in a new directory; the nested task archive is
+    # separately validated before the existing filesystem restore step.
+    verify_safe_tar(archive)
+    if destination.is_symlink() or not destination.is_dir() or any(destination.iterdir()):
+        raise RuntimeError("empty non-symlink bundle destination required")
+    with tarfile.open(archive, "r:*") as tf:
+        if hasattr(tarfile, "data_filter"):
+            tf.extractall(destination, filter="data")
+        else:
+            # Older Python lacks extraction filters. The validator above rejects
+            # links/pivots/escapes/special files; strip ownership/set-id metadata
+            # explicitly rather than invoking an unsupported keyword argument.
+            members = tf.getmembers()
+            for member in members:
+                member.mode &= 0o777
+                member.uid, member.gid = os.getuid(), os.getgid()
+                member.uname = member.gname = ""
+            tf.extractall(destination, members=members)
 
 
 def rclone_base(rclone_cfg: Path) -> list[str]:
@@ -265,7 +328,7 @@ def save_snapshot(args: argparse.Namespace) -> int:
                     os.fsync(writer.fileno())
             print(f"LOCAL_ENCRYPTED_RECOVERY {encrypted_path.name}; not a durable remote-save receipt")
 
-            check_storage_capacity(rclone_cfg, remote_dir, enc_size)
+            check_storage_capacity(rclone_cfg, remote_dir, enc_size, reserve_snapshots=1)
             snaps_remote = remote_path(remote_dir, "snapshots")
             run([*rclone_base(rclone_cfg), "mkdir", snaps_remote])
             run([*rclone_base(rclone_cfg), "copyto", str(encrypted_path), f"{snaps_remote}/{encrypted_path.name}"])
@@ -353,8 +416,7 @@ def restore_snapshot(args: argparse.Namespace) -> int:
         verify_safe_tar(bundle_tar)
         extract_dir = tmp_dir / "extracted"
         extract_dir.mkdir(mode=0o700)
-        with tarfile.open(bundle_tar, "r:*") as tf:
-            tf.extractall(extract_dir)
+        extract_verified_bundle(bundle_tar, extract_dir)
 
         manifest = json.loads((extract_dir / "manifest.json").read_text())
         allowed_files = {'db.dump', 'files.tar.gz', 'lab-broker.db'}
@@ -406,7 +468,8 @@ def restore_snapshot(args: argparse.Namespace) -> int:
     return 0
 
 
-def check_storage_capacity(rclone_cfg: Path, remote_dir: str, snapshot_size: int | None = None) -> dict:
+def check_storage_capacity(rclone_cfg: Path, remote_dir: str, snapshot_size: int | None = None,
+                           reserve_snapshots: int = 2) -> dict:
     """Fail before a session/upload when known Drive capacity is insufficient.
 
     This check never prunes, empties trash or treats a tiny probe as proof that a
@@ -439,9 +502,11 @@ def check_storage_capacity(rclone_cfg: Path, remote_dir: str, snapshot_size: int
             if entries.returncode or json.loads(entries.stdout or "[]"):
                 raise RuntimeError("Latest snapshot metadata unreadable; capacity cannot be estimated")
             snapshot_size = 256 * 1024 * 1024
-    required = 2 * snapshot_size + 64 * 1024 * 1024
+    if reserve_snapshots not in (1, 2):
+        raise RuntimeError("one or two snapshot reserve required")
+    required = reserve_snapshots * snapshot_size + 64 * 1024 * 1024
     result = {"free_bytes": free, "required_bytes": required,
-              "main_snapshot_estimate_bytes": snapshot_size,
+              "main_snapshot_estimate_bytes": snapshot_size, "reserve_snapshots": reserve_snapshots,
               "additional_analysis_capacity_reserved": False}
     print("STORAGE_CAPACITY " + json.dumps(result, sort_keys=True))
     if free < required:

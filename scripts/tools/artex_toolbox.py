@@ -483,7 +483,7 @@ class Toolbox:
                     python = shutil.which("python3")
                     if not python:
                         raise AcquisitionError("Python runtime unavailable; provision an execution backend")
-                    self.command([python, "-m", "venv", str(install / "venv")], install, log, env)
+                    self.command([python, "-m", "venv", "--copies", str(install / "venv")], install, log, env)
                     pip = [str(install / "venv" / "bin" / "python"), "-m", "pip", "--isolated", "install",
                            "--no-input", "--disable-pip-version-check", "--index-url", "https://pypi.org/simple",
                            "--report", str(install / "python-install-report.json")]

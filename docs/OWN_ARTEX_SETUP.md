@@ -207,3 +207,33 @@ session-fix testing exception; no integrated application tests/builds ran.
 Retention deletes old snapshots through rclone's normal Drive behavior, which
 can move them to trash instead of reclaiming quota. Review retention and account
 capacity together; never infer that a successful retention pass freed bytes.
+
+#### Task-local package trees across restore
+
+The restore validator now allows normal npm-style `../package/cli.js` symlinks
+only when the normalized target remains within the same task directory (or the
+same bundled skill for skill links). It rejects absolute links, cross-task or
+cross-root links, link chains/pivots, members beneath links, special files and
+duplicate member paths. Hard links must refer to an archived regular file within
+the same boundary. This does not establish that task content is trustworthy.
+Python acquisitions now request copied virtual-environment interpreters rather
+than absolute system-interpreter symlinks; existing old absolute links are not
+silently rewritten. Interpreter/OS ABI compatibility remains a provisioning
+concern, not a restore guarantee.
+
+Bundle extraction uses Python's data filter where available; older Python gets
+the same prior archive validation plus stripped ownership/set-id metadata. A
+synthetic npm link was extracted and read as inert text, never executed. The
+session-only suite now has **20 passing cases**, including storage headroom and
+link/escape checks. The initial attempt exposed the sandbox's older Python not
+supporting the `filter` keyword; the compatibility fallback was added and the
+suite rerun successfully. This does not validate acquired tools or the integrated
+application. No broader tests/builds/deployments ran.
+
+Capacity reservation is two main snapshots plus 64 MiB **before startup**, but
+one actual encrypted snapshot plus 64 MiB before each upload. The upload must be
+able to consume the reserve startup made for it; requiring two again at final
+save would wrongly reject an upload that fits. Capacity is still not reserved
+against other account users, and trash-based retention still requires quota
+maintenance. The optional storage watch reads quota for at most 1800 seconds,
+never starts ARTEX and does not share the live-session writer lock.
