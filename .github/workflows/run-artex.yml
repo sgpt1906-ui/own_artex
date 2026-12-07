@@ -26,6 +26,11 @@ on:
         description: "Max runtime in minutes before auto-save & shutdown (max 345 to finish safely before GitHub's 360m cutoff)"
         required: false
         default: "240"
+      permanent_snapshot_retention:
+        description: "IRREVERSIBLE owner opt-in: permanently remove expired ARTEX snapshots beyond retention; does not empty existing Drive trash"
+        type: boolean
+        required: false
+        default: false
       checkpoint_interval_minutes:
         description: "Periodic encrypted Google Drive checkpoint interval in minutes"
         required: false
@@ -122,6 +127,7 @@ jobs:
       ARTEX_COMPOSE_FILE: docker-compose.deploy.yml
       ARTEX_DRIVE_REMOTE: ${{ vars.ARTEX_DRIVE_REMOTE || 'gdrive:own_artex_state' }}
       ARTEX_DRIVE_RETENTION: ${{ vars.ARTEX_DRIVE_RETENTION || '24' }}
+      ARTEX_SNAPSHOT_PERMANENT_RETENTION: ${{ inputs.permanent_snapshot_retention }}
       TS_HOSTNAME: ${{ vars.TS_HOSTNAME || 'artex' }}
       ARTEX_PERFORMANCE_MODE: ${{ inputs.performance_host_mode }}
     steps:

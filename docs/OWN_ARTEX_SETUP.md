@@ -237,3 +237,22 @@ save would wrongly reject an upload that fits. Capacity is still not reserved
 against other account users, and trash-based retention still requires quota
 maintenance. The optional storage watch reads quota for at most 1800 seconds,
 never starts ARTEX and does not share the live-session writer lock.
+
+#### Optional future retention that actually reclaims storage
+
+The session input `permanent_snapshot_retention` defaults to **false**. Selecting
+true is explicit owner authorization for irreversible removal of expired,
+strictly named ARTEX main snapshots beyond `ARTEX_DRIVE_RETENTION`; the just
+published active snapshot is always protected. The equivalent manual save flag
+is `--permanent-retention`. Unrelated names, folders, analysis evidence and the
+Drive trash as a whole are outside this feature's scope. It never invokes
+rclone cleanup or Drive empty-trash. Deletion errors do not invalidate an already
+published snapshot pointer, and private provider error bodies are not printed.
+
+This affects future expiry of non-trashed snapshots; it does **not** reclaim
+already trashed backups. Existing trash still requires separately scoped owner
+approval/action. Metadata-only inspection found old trashed ARTEX archives in
+the snapshot folder, so a cleanup need not touch unrelated Drive items. No
+permanent deletion was performed. Three additional mocked session-retention
+safety cases passed (23 session-only cases total); no remote deletion was used
+for those tests and no application/acquisition tests ran.

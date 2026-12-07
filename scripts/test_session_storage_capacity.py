@@ -63,6 +63,39 @@ class StorageCapacityTests(unittest.TestCase):
                 snapshots.check_storage_capacity(Path("unused"), "artex:own_artex_state", 322497003)
 
 
+class SnapshotRetentionSafetyTests(unittest.TestCase):
+    newest = "artex-state-20261207T132940Z-47828122064.tar.age"
+    old = "artex-state-20261206T150221Z-47657733973.tar.age"
+
+    def run_retention(self, *, permanent=False, active=None, extra=None):
+        files = [{"Name": self.newest}, {"Name": self.old}, *(extra or [])]
+        with patch.object(snapshots, "run", return_value=response(files)), patch.object(snapshots.subprocess, "run", return_value=response()) as remove:
+            snapshots.prune_snapshots(Path("unused"), "artex:own_artex_state/snapshots", keep=1,
+                active_filename=active or self.newest, permanent_delete=permanent)
+        return remove.call_args_list
+
+    def test_default_retention_never_requests_permanent_removal(self):
+        calls = self.run_retention()
+        self.assertEqual(len(calls), 2)
+        for call in calls:
+            self.assertNotIn("--drive-use-trash=false", call.args[0])
+            self.assertNotIn("cleanup", call.args[0])
+            self.assertIn(self.old, call.args[0][-1])
+
+    def test_permanent_retention_requires_opt_in_and_remains_exact_file_scoped(self):
+        calls = self.run_retention(permanent=True)
+        self.assertEqual(len(calls), 2)
+        for call in calls:
+            self.assertIn("--drive-use-trash=false", call.args[0])
+            self.assertIn("deletefile", call.args[0])
+            self.assertNotIn(self.newest, call.args[0][-1])
+
+    def test_active_snapshot_and_noncanonical_names_are_never_deleted(self):
+        calls = self.run_retention(permanent=True, active=self.old,
+            extra=[{"Name": "artex-state-../../escape.tar.age"}, {"Name": "unrelated-backup.tar.age"}])
+        self.assertEqual(calls, [])
+
+
 class SnapshotArchiveCompatibilityTests(unittest.TestCase):
     def archive(self, root, entries):
         path = Path(root) / "snapshot.tar"

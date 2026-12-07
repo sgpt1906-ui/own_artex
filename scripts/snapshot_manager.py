@@ -350,7 +350,8 @@ def save_snapshot(args: argparse.Namespace) -> int:
             latest_path.write_text(json.dumps(latest_doc, indent=2) + "\n")
             run([*rclone_base(rclone_cfg), "copyto", str(latest_path), remote_path(remote_dir, "latest.json")])
 
-            prune_snapshots(rclone_cfg, snaps_remote, keep=args.keep, active_filename=encrypted_path.name)
+            prune_snapshots(rclone_cfg, snaps_remote, keep=args.keep, active_filename=encrypted_path.name,
+                            permanent_delete=args.permanent_retention)
             # Only a fully published remote snapshot permits local ciphertext
             # cleanup. Retain failed attempts; never treat them as latest.json.
             for source in (encrypted_path, sha_path):
@@ -359,13 +360,15 @@ def save_snapshot(args: argparse.Namespace) -> int:
     return 0
 
 
-def prune_snapshots(rclone_cfg: Path, snaps_remote: str, *, keep: int, active_filename: str) -> None:
+def prune_snapshots(rclone_cfg: Path, snaps_remote: str, *, keep: int, active_filename: str,
+                    permanent_delete: bool = False) -> None:
     if keep <= 0:
         return
     res = run([*rclone_base(rclone_cfg), "lsjson", snaps_remote], capture=True)
     items = json.loads(res.stdout or "[]")
     archives = sorted(
-        [i for i in items if not i.get("IsDir") and i["Name"].startswith("artex-state-") and i["Name"].endswith(".tar.age")],
+        [i for i in items if not i.get("IsDir") and re.fullmatch(
+            r"artex-state-[0-9]{8}T[0-9]{6}Z(?:-[0-9]+)?\.tar\.age", i.get("Name", ""))],
         key=lambda i: i["Name"],
         reverse=True,
     )
@@ -373,8 +376,19 @@ def prune_snapshots(rclone_cfg: Path, snaps_remote: str, *, keep: int, active_fi
         name = old["Name"]
         if name == active_filename:
             continue
-        subprocess.run([*rclone_base(rclone_cfg), "deletefile", f"{snaps_remote}/{name}"], check=False)
-        subprocess.run([*rclone_base(rclone_cfg), "deletefile", f"{snaps_remote}/{name}.sha256"], check=False)
+        # Permanent removal is an explicit owner opt-in and applies only to
+        # expired, strictly named application snapshots. Never empty Drive trash.
+        options = ["--drive-use-trash=false"] if permanent_delete else []
+        removed = subprocess.run([*rclone_base(rclone_cfg), *options, "deletefile", f"{snaps_remote}/{name}"],
+                                 capture_output=True, text=True, check=False)
+        if removed.returncode:
+            print("WARNING: expired snapshot retention failed; latest published snapshot remains unchanged")
+            continue
+        checksum = subprocess.run([*rclone_base(rclone_cfg), *options, "deletefile", f"{snaps_remote}/{name}.sha256"],
+                                  capture_output=True, text=True, check=False)
+        if checksum.returncode:
+            print("WARNING: expired snapshot checksum cleanup failed")
+    print("RETENTION_MODE " + ("owner-opted-in-permanent" if permanent_delete else "trash-may-still-consume-quota"))
 
 
 def restore_snapshot(args: argparse.Namespace) -> int:
@@ -579,6 +593,9 @@ def build_parser() -> argparse.ArgumentParser:
     sp_save.add_argument("--age-recipient", required=True)
     sp_save.add_argument("--keep", "--retention", dest="keep", type=int, default=12)
     sp_save.add_argument("--run-id", default=os.environ.get("GITHUB_RUN_ID", ""))
+    sp_save.add_argument("--permanent-retention", action="store_true",
+                         default=os.environ.get("ARTEX_SNAPSHOT_PERMANENT_RETENTION", "false").lower() == "true",
+                         help="Owner opt-in: permanently delete expired strictly named ARTEX snapshots beyond retention, never the active snapshot or whole trash")
 
     sp_restore = sub.add_parser("restore", parents=[common])
     sp_restore.add_argument("--age-identity", "--age-identity-file", dest="age_identity", required=True)
