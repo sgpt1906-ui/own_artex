@@ -185,16 +185,21 @@ class DynamicAllocator:
             except Exception:print('Dynamic lifecycle observation deferred; no redispatch',flush=True)
 
 
+PHASE='arguments'
+
 def main():
+    global PHASE
     parser=argparse.ArgumentParser()
     for name in ('state-dir','policy','pat-file','worker-master-file'):parser.add_argument('--'+name,required=True)
     args=parser.parse_args();os.umask(0o077)
+    PHASE='policy-and-credentials'
     policy=policy_file(args.policy);pat=read_secret(args.pat_file);masters=json.loads(read_secret(args.worker_master_file))
     if any(value==pat for value in masters.values()):raise ValueError('dispatch and worker authority must differ')
     root=Path(args.state_dir)
     if (not root.is_absolute() or any(p.is_symlink() for p in (root,*root.parents))
             or not root.is_dir() or root.stat().st_uid!=os.getuid() or root.stat().st_mode&0o077):
         raise ValueError('private owned dynamic allocator state required')
+    PHASE='evidence-open'
     store=EvidenceStore(root/'evidence')
     lock=os.open(root/'.dynamic-allocator-lock',os.O_WRONLY|os.O_CREAT|os.O_NOFOLLOW,0o600)
     info=os.fstat(lock)
@@ -204,7 +209,9 @@ def main():
     for number in (signal.SIGTERM,signal.SIGINT):signal.signal(number,lambda *_:stop.set())
     try:
         fcntl.flock(lock,fcntl.LOCK_EX|fcntl.LOCK_NB)
+        PHASE='allocator-initialize'
         allocator=DynamicAllocator(store,GitHub(policy['repository'],policy['ref'],pat),masters,policy)
+        PHASE='service-lease'
         with Lease(store,'dynamic-allocator',list(policy['profiles'])):
             while not stop.is_set():
                 try:allocator.tick()
@@ -215,4 +222,6 @@ def main():
 
 if __name__=='__main__':
     try:main()
-    except Exception:raise SystemExit('Trusted dynamic allocator stopped; private authority withheld; no dispatch fallback') from None
+    except Exception as exc:
+        print('ALLOCATOR_DIAG '+json.dumps({'phase':PHASE,'category':type(exc).__name__,'errno':getattr(exc,'errno',None)},sort_keys=True),flush=True)
+        raise SystemExit('Trusted dynamic allocator stopped; private authority withheld; no dispatch fallback') from None
