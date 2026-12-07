@@ -49,3 +49,9 @@ secret.key
 .lab-secrets*
 .lab-runtime*
 private-analysis*
+
+# operator-pulled upstream wordlists (wordlists/fetch-seclists.sh scratch space):
+# never bake into the image, the checkout already git-ignores them
+wordlists/.cache
+wordlists/upstream
+wordlists/seclists
