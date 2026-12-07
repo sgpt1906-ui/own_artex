@@ -3,6 +3,11 @@ name: Run ARTEX Session (6h)
 on:
   workflow_dispatch:
     inputs:
+      storage_diagnostic_only:
+        description: "Session repair only: quota and tiny non-secret upload/delete probe; does not start ARTEX or run application tests"
+        type: boolean
+        required: false
+        default: false
       performance_host_mode:
         description: "Owner accepts disposable unisolated/shared-tag workers; derive session credentials from existing bootstrap, no new repository secrets/vars"
         type: boolean
@@ -105,7 +110,7 @@ concurrency:
 
 jobs:
   run-artex:
-    if: github.repository == 'sgpt1906-ui/own_artex' && github.actor == github.repository_owner && (github.ref == 'refs/heads/main' || (github.ref == 'refs/heads/arena/e83b5908-own-artex' && inputs.performance_host_mode == true))
+    if: inputs.storage_diagnostic_only != true && github.repository == 'sgpt1906-ui/own_artex' && github.actor == github.repository_owner && (github.ref == 'refs/heads/main' || (github.ref == 'refs/heads/arena/e83b5908-own-artex' && inputs.performance_host_mode == true))
     name: ARTEX Live Session
     runs-on: ubuntu-24.04
     timeout-minutes: 360
@@ -660,3 +665,22 @@ jobs:
             echo "A final save failed; private analysis state retained until runner disposal, never uploaded publicly."
           fi
           exit "$save_rc"
+
+  session-storage-diagnostic:
+    if: inputs.storage_diagnostic_only == true && github.repository == 'sgpt1906-ui/own_artex' && github.actor == github.repository_owner
+    name: Session persistence repair diagnostic
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      - name: Install storage transport only
+        run: sudo apt-get update -qq && sudo apt-get install -y -qq rclone
+      - name: Check session persistence without starting application
+        env:
+          ARTEX_DRIVE_RCLONE_CONFIG: ${{ secrets.ARTEX_DRIVE_RCLONE_CONFIG }}
+          ARTEX_DRIVE_REMOTE: ${{ vars.ARTEX_DRIVE_REMOTE || 'gdrive:own_artex_state' }}
+        run: python3 scripts/session_storage_diagnostic.py
