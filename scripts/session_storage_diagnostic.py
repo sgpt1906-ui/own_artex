@@ -116,4 +116,12 @@ def main():
 
 
 if __name__ == "__main__":
-    raise SystemExit(main())
+    try:
+        raise SystemExit(main())
+    except Exception as exc:
+        # ConfigParser/JSON exceptions can quote credential-bearing config
+        # fragments. Publish the type only, never their original message/body.
+        print("::error title=Session storage diagnostic::" + json.dumps({
+            "ok": False, "error_category": type(exc).__name__,
+            "detail": "storage diagnostic unavailable; credential/provider details withheld"}))
+        raise SystemExit(1)

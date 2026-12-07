@@ -27,8 +27,9 @@ and every finding stays bound to the assets and HTTP traffic that prove it.
 > **Better ARTEX — capability-first custom branch**
 > - [Operating model and delivery boundary](docs/BETTER_ARTEX_OPERATING_MODEL.md): objectives → planning → discovery/acquisition → execution → evidence. Binary/mobile analysis is one backend, not the product boundary.
 > - [Capability architecture and four Numes slots](docs/ARTEX_CAPABILITY_ARCHITECTURE.md): task-local acquisition, metadata inventory, MCP/skills and optional role-key distribution.
-> - [Upstream integration ledger](docs/UPSTREAM_INTEGRATION.md): complete baseline-to-`3f5597f9` updates integrated; later source is untested/undeployed at owner direction.
-> - Session access was separately verified before integration using explicit private HTTP over encrypted Tailscale. Use the current private Drive link, not an old HTTPS bookmark.
+> - [Upstream integration ledger](docs/UPSTREAM_INTEGRATION.md): complete baseline-to-`4dc6f33f` updates integrated; later source is untested/undeployed at owner direction.
+> - [December 7 delivery/status ledger](docs/DELIVERY_STATUS_2026-12-07.md): session-only validation, confirmed Drive-capacity blocker and unvalidated source boundaries.
+> - Session access was separately verified before integration using private HTTP over encrypted Tailscale. That session has ended; its old Drive URL is not a live-access claim. Free sufficient backup storage before another stateful session.
 >
 > **own_artex Deployment (`sgpt1906-ui/own_artex`)**
 > Imported from [`BaaRai/ARTEX`](https://github.com/BaaRai/ARTEX) (`490b4e68`) with:
