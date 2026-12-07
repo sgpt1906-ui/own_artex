@@ -104,3 +104,20 @@ See also: [Operating model](BETTER_ARTEX_OPERATING_MODEL.md),
 [capability architecture](ARTEX_CAPABILITY_ARCHITECTURE.md),
 [upstream integration](UPSTREAM_INTEGRATION.md), and
 [session setup and persistence](OWN_ARTEX_SETUP.md).
+
+## Final capacity observation — 14:29:55 UTC / 19:59:55 IST
+
+Read-only diagnostic run **47836889587** completed successfully; the application
+job was **skipped**. Success means the diagnostic ran, not that persistence was
+repaired. Across **15 observations**, final available capacity remained
+**281,152,307 bytes**, below the **805,306,368-byte advisory**; the known latest
+snapshot is **322,497,003 bytes** before required headroom. Reported trash was
+**8,028,675,182 bytes**. The tiny upload/observation/cleanup probe succeeded;
+large-snapshot upload and snapshot restore remain **unverified**. No application
+was started and no existing trash was permanently deleted.
+
+The remaining owner action is to free sufficient Drive capacity or explicitly
+authorize scoped permanent cleanup of obsolete ARTEX backups, then re-run the
+session-only persistence/startup checks. Default-off future retention does not
+clear existing trash. Phase-two/three runtime validation remains deliberately
+unperformed, not silently waived or reported as complete.
