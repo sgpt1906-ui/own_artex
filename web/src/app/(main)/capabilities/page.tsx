@@ -5,6 +5,8 @@ import { useEffect, useState } from "react";
 
 import { apiFetch } from "@/lib/api-fetch";
 
+import { CapabilityBindings } from "./capability-bindings";
+
 type CapabilityTool = {
   id: string;
   capabilities: string[];
@@ -113,6 +115,8 @@ export default function CapabilitiesPage() {
           <Link href="/analysis">Binary &amp; mobile backend</Link>
         </div>
       </section>
+
+      <CapabilityBindings />
 
       <section className="space-y-3" aria-labelledby="catalog-heading">
         <div className="flex flex-wrap items-center justify-between gap-3">

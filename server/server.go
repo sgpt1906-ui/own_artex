@@ -908,6 +908,7 @@ func (s *Server) apiRoutes() *apiMux {
 	s.handle(mux, "POST /api/active", perm.Authenticated, s.setActive)
 
 	s.handle(mux, "GET /api/capabilities", perm.Authenticated, s.capabilityCatalog)
+	s.handle(mux, "GET /api/capabilities/inventory", perm.Authenticated, s.capabilityInventory)
 	s.handle(mux, "GET /api/llm", perm.Authenticated, s.getLLM)
 	s.handle(mux, "POST /api/llm", perm.Authenticated, s.setLLM)
 	s.handle(mux, "POST /api/llm/test", perm.Authenticated, s.testLLM)

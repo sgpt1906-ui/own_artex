@@ -146,3 +146,17 @@ is disabled, and selecting HTTPS explicitly will still require working TLS.
 Independent desktop Chromium has reached/authenticated/rendered this access
 mode. Your own phone's connectivity and tailnet ACLs require a real device
 observation; server-side success cannot prove those client-side conditions.
+
+## Four-key Numes setup (implemented source; not yet deployed/validated)
+
+Add secrets NUMES_API_KEY_1 through NUMES_API_KEY_4 in GitHub repository Actions
+secrets. Keep them out of chat, code and workflow input text. The legacy
+NUMES_API_KEY remains a slot-1 fallback. With apply_numes_config enabled,
+bootstrap upserts stable managed profiles and enables the existing pool settings.
+
+Optional numes_role_keys explicitly binds Auto/Planner/Worker/Pentest to slots
+1/2/3/4; it is off by default to preserve existing owner bindings. This is not a
+four-way load balancer. Optional NUMES_MODEL, NUMES_CONTEXT_WINDOW_K,
+NUMES_MAX_TOKENS, NUMES_RATE_PER_SECOND and NUMES_RATE_PER_MINUTE repository
+variables override the template with values verified against your provider.
+Keys and limits are not automatically checked against the provider during setup.

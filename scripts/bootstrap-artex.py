@@ -107,6 +107,30 @@ def ensure_auth(password: str, container_name: str = "") -> tuple[str, bool]:
     return auth["token"], False
 
 
+def numes_profile_template() -> dict:
+    """Owner-provided model/limit metadata; no discovery or provider request."""
+    template = json.loads((ROOT / "config/numes-optimized-profile.json").read_text())
+    model = os.environ.get("NUMES_MODEL", "").strip()
+    if model:
+        if len(model) > 256 or any(character.isspace() for character in model):
+            raise RuntimeError("Invalid NUMES_MODEL identifier; value withheld")
+        template["model"] = model
+    for variable, field, minimum, maximum in (
+        ("NUMES_CONTEXT_WINDOW_K", "context_window_k", 8, 2048),
+        ("NUMES_MAX_TOKENS", "max_tokens", 256, 131072),
+        ("NUMES_RATE_PER_SECOND", "rate_per_second", 1, 10000),
+        ("NUMES_RATE_PER_MINUTE", "rate_per_minute", 1, 100000),
+    ):
+        raw = os.environ.get(variable, "").strip()
+        if raw:
+            if not raw.isdecimal() or not minimum <= int(raw) <= maximum:
+                raise RuntimeError("Invalid owner-supplied Numes limit: " + variable)
+            template[field] = int(raw)
+    if template["max_tokens"] >= template["context_window_k"] * 1000:
+        raise RuntimeError("Numes output limit must leave room inside the context window")
+    return template
+
+
 def upsert_profile(token: str, profile_data: dict, api_key: str, activate: bool) -> str:
     _, existing = request("GET", "/api/llm/profiles", token=token)
     profiles = existing.get("profiles") or []
@@ -162,14 +186,19 @@ def main() -> int:
     configured_numes = [(slot, key) for slot, key in enumerate(numes_keys, 1) if key]
     if len({key for _, key in configured_numes}) != len(configured_numes):
         raise RuntimeError("Numes pool slots must use distinct credentials; values withheld")
-    if any(any(character.isspace() for character in key) for _, key in configured_numes):
+    if any(len(key) > 4096 or any(character.isspace() for character in key) for _, key in configured_numes):
         raise RuntimeError("Invalid Numes credential format; values withheld")
     numes_key = numes_keys[0] or next((key for _, key in configured_numes), "")
     apply_cfg = args.apply_numes or os.environ.get("APPLY_NUMES_CONFIG", "false").lower() == "true"
 
     triage_pid: int | None = None
+    numes_profile_ids: dict[int, int] = {}
+    bind_numes_roles = os.environ.get("NUMES_BIND_ROLE_KEYS", "false").lower() == "true"
+    if bind_numes_roles and (not (fresh_init or apply_cfg or len(profiles) == 0)
+                             or {slot for slot, _ in configured_numes} != {1, 2, 3, 4}):
+        raise RuntimeError("Role-key binding requires apply_numes_config and all four Numes credential slots")
     if (fresh_init or apply_cfg or len(profiles) == 0) and numes_key:
-        profile_tpl = json.loads((ROOT / "config/numes-optimized-profile.json").read_text())
+        profile_tpl = numes_profile_template()
         # Stable profile names make reapplying keys update rather than duplicate slots.
         # The first configured slot remains the active head; the existing pool
         # handles rate-limit cooldown/failover before output, never mid-tool replay.
@@ -178,6 +207,7 @@ def main() -> int:
             if slot != 1:
                 slot_profile["name"] = f"Numes DeepSeek v4.1 Flash (Key {slot})"
             pid = upsert_profile(token, slot_profile, key, activate=index == 0)
+            numes_profile_ids[slot] = int(pid)
             if index == 0:
                 triage_pid = int(pid)
         print(f"Applied {len(configured_numes)} Numes pool profile(s); credential values withheld")
@@ -185,6 +215,13 @@ def main() -> int:
         active = next((p for p in profiles if p.get("is_default") or p.get("active")), profiles[0])
         if active and active.get("id") is not None:
             triage_pid = int(active["id"])
+
+    if bind_numes_roles:
+        # Explicit owner opt-in only; ordinary bootstrap preserves role bindings.
+        for agent_key, slot in (("auto", 1), ("planner", 2), ("worker", 3), ("pentest", 4)):
+            request("PUT", f"/api/agents/{agent_key}/config",
+                    {"llm_profile_id": numes_profile_ids[slot]}, token=token)
+        print("Applied explicit four-slot role bindings; pooled fallback remains policy-controlled")
 
     if fresh_init or apply_cfg:
         settings_tpl = json.loads((ROOT / "config/numes-settings.json").read_text())
@@ -270,7 +307,7 @@ def main() -> int:
     extra_raw = os.environ.get("EXTRA_API_KEYS_JSON", "").strip()
     if extra_raw:
         extra_items = json.loads(extra_raw)
-        base_tpl = json.loads((ROOT / "config/numes-optimized-profile.json").read_text())
+        base_tpl = numes_profile_template()
         for idx, item in enumerate(extra_items, start=1):
             if isinstance(item, str):
                 item = {"api_key": item}

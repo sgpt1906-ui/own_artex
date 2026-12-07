@@ -135,6 +135,10 @@ class Toolbox:
     def plan(self, args, persist=True):
         if args.backend not in ("python", "npm", "go", "release"):
             raise AcquisitionError("unsupported acquisition backend")
+        if args.allow_build and args.backend != "python":
+            raise AcquisitionError("source-build opt-in applies only to the Python backend")
+        if args.allow_scripts and args.backend != "npm":
+            raise AcquisitionError("lifecycle-script opt-in applies only to the npm backend")
         if not NAME.fullmatch(args.tool) or not VERSION.fullmatch(args.version):
             raise AcquisitionError("tool name and an exact version are required; latest/ranges are not accepted")
         if args.version.lower() in ("latest", "main", "master", "head", "stable"):
@@ -150,11 +154,15 @@ class Toolbox:
             hosts = ["pypi.org", "files.pythonhosted.org"]
             source = "https://pypi.org/project/" + package + "/" + args.version + "/"
         elif args.backend == "npm":
+            if not re.fullmatch(r"[0-9]+\.[0-9]+\.[0-9]+(?:-[0-9A-Za-z.-]+)?(?:\+[0-9A-Za-z.-]+)?", args.version):
+                raise AcquisitionError("npm requires an exact semantic version, not a mutable tag")
             if not re.fullmatch(r"(?:@[a-z0-9_.-]+/)?[a-z0-9][a-z0-9_.-]{0,127}", package):
                 raise AcquisitionError("npm registry package name required")
             hosts = ["registry.npmjs.org"]
             source = "https://registry.npmjs.org/" + package
         elif args.backend == "go":
+            if not re.fullmatch(r"(?:v[0-9]+\.[0-9]+\.[0-9]+(?:-[0-9A-Za-z.-]+)?(?:\+incompatible)?|[0-9a-f]{40})", args.version):
+                raise AcquisitionError("Go requires a semantic release, pseudo-version or full commit, not a branch")
             if not re.fullmatch(r"github\.com/[A-Za-z0-9_.-]+/[A-Za-z0-9_./-]+", package) or ".." in package:
                 raise AcquisitionError("explicit github.com Go module command path required")
             hosts = ["proxy.golang.org", "sum.golang.org", "github.com"]
@@ -165,6 +173,8 @@ class Toolbox:
                     or parsed.username or parsed.password or parsed.query or parsed.fragment
                     or not re.fullmatch(r"/[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+/releases/download/[^/]+/[^/]+", parsed.path)):
                 raise AcquisitionError("fixed official GitHub HTTPS release asset URL required")
+            if urllib.parse.unquote(parsed.path.split("/")[5]) != args.version:
+                raise AcquisitionError("release asset tag must match the declared exact version")
             if not re.fullmatch(r"[0-9a-f]{64}", args.sha256 or ""):
                 raise AcquisitionError("publisher release SHA-256 is required")
             if len(binaries) != 1:
@@ -333,6 +343,8 @@ class Toolbox:
                     raise AcquisitionError("immutable plan changed after acquisition began")
                 return {**previous, "replayed": False, "note": "existing operation returned; started/failed operations are never automatically rerun"}
             install = confined(self.workspace, self.root / "installs" / identity)
+            if shutil.disk_usage(self.root).free < 512 * 1024 * 1024:
+                raise AcquisitionError("insufficient task storage headroom for acquisition")
             install.mkdir(mode=0o700)
             (install / "bin").mkdir(mode=0o700)
             record = {"schema": SCHEMA, "id": identity, "state": "started", "backend": plan["backend"],

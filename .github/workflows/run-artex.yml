@@ -45,6 +45,11 @@ on:
         required: false
         default: true
         type: boolean
+      numes_role_keys:
+        description: "Explicitly bind Auto/Planner/Worker/Pentest to Numes slots 1/2/3/4; requires all four keys and apply_numes_config"
+        type: boolean
+        required: false
+        default: false
       enable_lab_preflight:
         description: "Enable the isolated caller-only lab broker and register its four harmless preflight tools (not sample execution)"
         required: false
@@ -431,6 +436,12 @@ jobs:
           NUMES_API_KEY_2: ${{ secrets.NUMES_API_KEY_2 }}
           NUMES_API_KEY_3: ${{ secrets.NUMES_API_KEY_3 }}
           NUMES_API_KEY_4: ${{ secrets.NUMES_API_KEY_4 }}
+          NUMES_BIND_ROLE_KEYS: ${{ inputs.numes_role_keys }}
+          NUMES_MODEL: ${{ vars.NUMES_MODEL }}
+          NUMES_CONTEXT_WINDOW_K: ${{ vars.NUMES_CONTEXT_WINDOW_K }}
+          NUMES_MAX_TOKENS: ${{ vars.NUMES_MAX_TOKENS }}
+          NUMES_RATE_PER_SECOND: ${{ vars.NUMES_RATE_PER_SECOND }}
+          NUMES_RATE_PER_MINUTE: ${{ vars.NUMES_RATE_PER_MINUTE }}
           EXTRA_API_KEYS_JSON: ${{ secrets.EXTRA_API_KEYS_JSON }}
           APPLY_NUMES_CONFIG: ${{ inputs.apply_numes_config }}
           ENABLE_LAB_PREFLIGHT: ${{ inputs.enable_lab_preflight }}

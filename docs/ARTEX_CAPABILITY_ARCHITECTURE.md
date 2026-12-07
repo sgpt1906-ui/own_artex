@@ -104,3 +104,34 @@ Python virtual-environment support, not arbitrary system packages.
 No part of these post-access changes has been built, linted, syntax-checked,
 unit-tested, deployed or functionally verified at owner direction. A deployed
 pre-integration session does not acquire these source changes automatically.
+
+### Optional four-key role distribution
+
+`numes_role_keys=true` plus `apply_numes_config=true` and all four credential
+slots explicitly binds Auto→1, Planner→2, Worker→3 and Pentest→4. This is an
+owner opt-in because it changes saved role bindings. Main-agent/triage/global
+paths keep the active primary profile. A later false value leaves saved bindings
+unchanged; unbind them explicitly in Agent settings to undo this policy. Existing
+pool-bound fallback remains controlled by `llm_pool_bind_fallback`.
+
+This is distribution across roles, **not per-request four-way round robin** or
+four independent worker keys. Multiple worker intents may share slot 3 and
+account-wide rate limits still apply. The default, without the opt-in, preserves
+existing role bindings and uses primary-first pooled failover.
+
+Optional repository variables `NUMES_MODEL`, `NUMES_CONTEXT_WINDOW_K`,
+`NUMES_MAX_TOKENS`, `NUMES_RATE_PER_SECOND`, and `NUMES_RATE_PER_MINUTE` let the
+owner supply verified provider metadata without editing source. Empty values
+retain the existing template; these values have not been live-validated. Do not
+set guessed limits or treat separate keys as permission to exceed account quotas.
+
+### Configuration inventory
+
+`capability_inventory` (Auto-bound, read-only) and authenticated
+`GET /api/capabilities/inventory` expose selected agent bindings, skill names and
+MCP metadata. Safe-column SQL avoids loading custom execution specs, encrypted
+MCP environments, provider keys, URLs or connection error bodies into discovery
+output. Neither path connects a server, executes a process or enables disabled
+tools. The workbench's explicit Read configuration button shows this snapshot;
+it does not continuously probe services. Runtime tool assembly and skill-gated
+MCP visibility remain more specific than metadata alone.
