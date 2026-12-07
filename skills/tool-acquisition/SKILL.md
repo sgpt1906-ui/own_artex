@@ -107,3 +107,14 @@ package resolution/build and release extraction—not 600 seconds per command.
 Task cancellation remains the enclosing limit. Timeout/failed operations keep
 their durable identity and never become an automatic retry. A few seconds of
 termination grace do not grant permission to start work after the task deadline.
+
+
+Keep the acquisition receipt as a tooling provenance artifact at
+`.artex-tools/operations/PLAN_ID.json`, together with its immutable plan and
+private install log. Receipts record observed executor/OS/machine metadata and
+safe failure reasons. An installed-tool fact is not proof of a target finding or
+goal. Link actual tool-result/activity IDs when available; never fabricate one.
+Task cancellation attribution (`ARTEX_EXEC_TASK`, a numeric non-secret marker)
+is retained in installer children while provider/storage/repository secrets
+remain excluded. This improves attribution; it is not a cgroup or a guarantee
+against a process deliberately clearing its environment and escaping ancestry.

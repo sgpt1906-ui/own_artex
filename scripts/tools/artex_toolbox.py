@@ -276,6 +276,14 @@ class Toolbox:
                     if parsed.scheme not in ("http", "https", "socks5", "socks5h") or not parsed.hostname:
                         raise AcquisitionError("supported explicit task proxy URL required")
                 env[name] = value
+        # Non-secret cancellation attribution must survive the credential strip.
+        # The server's local task kill switch also uses this marker if an
+        # installer descendant changes cwd or is reparented after its parent exits.
+        task_id = os.environ.get("ARTEX_EXEC_TASK", "")
+        if task_id:
+            if not re.fullmatch(r"[0-9]{1,20}", task_id):
+                raise AcquisitionError("bounded numeric task cancellation identity required")
+            env["ARTEX_EXEC_TASK"] = task_id
         # Copy public certificates only, never keys or arbitrary trust/config
         # directories. Keep TLS verification on for every installer backend.
         ca_path = os.environ.get("SSL_CERT_FILE") or os.environ.get("REQUESTS_CA_BUNDLE")
@@ -385,7 +393,23 @@ class Toolbox:
                 # Bound skipped data as well as the selected executable.
                 found = False
                 total_size = 0
-                with tarfile.open(asset, "r|*") as archive:
+                header_count = 0
+                header_bytes = 0
+                class BoundedTarInfo(tarfile.TarInfo):
+                    @classmethod
+                    def frombuf(cls, buf, encoding, errors):
+                        nonlocal header_count, header_bytes
+                        info = super().frombuf(buf, encoding, errors)
+                        header_count += 1
+                        header_bytes += info.size
+                        extended = info.type in (tarfile.XHDTYPE, tarfile.XGLTYPE,
+                                                 tarfile.GNUTYPE_LONGNAME, tarfile.GNUTYPE_LONGLINK)
+                        if (header_count > 4096 or info.size < 0 or header_bytes > 2 * MAX_DOWNLOAD
+                                or (extended and info.size > 2 * 1024 * 1024)
+                                or time.monotonic() > deadline):
+                            raise AcquisitionError("TAR header/extension budget exceeded")
+                        return info
+                with tarfile.open(asset, "r|*", tarinfo=BoundedTarInfo) as archive:
                     for count, info in enumerate(archive, start=1):
                         total_size += info.size
                         if count > 4096 or info.size < 0 or total_size > 2 * MAX_DOWNLOAD:

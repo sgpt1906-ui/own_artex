@@ -209,3 +209,10 @@ OS/machine metadata, and safe acquisition-error reasons so a resumed worker can
 explain a blocked prerequisite without replaying the install. These fields do
 not attest process isolation or executable architecture compatibility. Private
 installer stderr and credential-bearing provider responses are not serialized.
+
+
+The sanitized installer environment retains only the validated numeric
+`ARTEX_EXEC_TASK` cancellation marker in addition to explicit runtime/egress
+variables; no blanket `ARTEX_*` forwarding is used. TAR release limits also apply
+to PAX/GNU extension headers before their bodies are consumed. These source
+changes were reviewed without executing acquisition code.
