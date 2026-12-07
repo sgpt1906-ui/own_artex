@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"net/http"
 	"strings"
+	"time"
 
 	actool "github.com/Autumn-27/norma/tool"
 )
@@ -25,30 +26,44 @@ func (s *Server) configuredCapabilityInventory(ctx context.Context, agentKey, qu
 	if agentKey == "" {
 		agentKey = "worker"
 	}
-	selected, err := s.m.pg.GetAgentByKey(agentKey)
-	if err != nil || selected == nil {
+	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
+	var agentID int64
+	var agentEnabled bool
+	if err := s.m.pg.QueryRowContext(ctx, `SELECT id,enabled FROM agents WHERE key=$1`, agentKey).Scan(&agentID, &agentEnabled); err != nil {
 		return nil, fmt.Errorf("configured agent not found")
 	}
-	visible, err := s.m.pg.AgentVisible(selected.ID, "mcp")
-	if err != nil {
-		return nil, fmt.Errorf("agent visibility unavailable")
-	}
-	visibleMCP := make(map[int64]bool, len(visible))
-	for _, id := range visible {
-		visibleMCP[id] = true
-	}
-	skills, err := s.m.pg.AgentSkillNames(selected.ID)
+	// Names only, bounded before leaving SQL. Never load skill bodies or
+	// credentials merely to explain which definitions are configured.
+	skillRows, err := s.m.pg.QueryContext(ctx, `SELECT skill_name FROM agent_skill_visibility
+WHERE agent_id=$1 AND enabled ORDER BY skill_name LIMIT 129`, agentID)
 	if err != nil {
 		return nil, fmt.Errorf("agent skill bindings unavailable")
 	}
-	if skills == nil {
-		skills = []string{}
+	skills := make([]string, 0)
+	moreSkills := false
+	for skillRows.Next() {
+		var name string
+		if err := skillRows.Scan(&name); err != nil {
+			skillRows.Close()
+			return nil, fmt.Errorf("agent skill metadata unavailable")
+		}
+		if len(skills) == 128 {
+			moreSkills = true
+			break
+		}
+		skills = append(skills, name)
+	}
+	skillErr := skillRows.Err()
+	skillRows.Close()
+	if skillErr != nil {
+		return nil, fmt.Errorf("agent skill metadata unavailable")
 	}
 
 	// Select only safe metadata columns: custom tool exec specs can contain
 	// credentials and must not be decrypted/serialized for discovery.
-	rows, err := s.m.pg.QueryContext(ctx, `SELECT key,kind,enabled,agents FROM tools
-WHERE ($1='' OR position(lower($1) in lower(key)) > 0) ORDER BY key LIMIT 101`, query)
+	rows, err := s.m.pg.QueryContext(ctx, `SELECT key,kind,enabled,COALESCE(agents ? $2,false) FROM tools
+WHERE ($1='' OR position(lower($1) in lower(key)) > 0) ORDER BY key LIMIT 101`, query, agentKey)
 	if err != nil {
 		return nil, fmt.Errorf("tool definitions unavailable")
 	}
@@ -56,9 +71,8 @@ WHERE ($1='' OR position(lower($1) in lower(key)) > 0) ORDER BY key LIMIT 101`, 
 	moreTools := false
 	for rows.Next() {
 		var key, kind string
-		var enabled bool
-		var rawAgents []byte
-		if err := rows.Scan(&key, &kind, &enabled, &rawAgents); err != nil {
+		var enabled, bound bool
+		if err := rows.Scan(&key, &kind, &enabled, &bound); err != nil {
 			rows.Close()
 			return nil, fmt.Errorf("tool metadata unavailable")
 		}
@@ -66,21 +80,9 @@ WHERE ($1='' OR position(lower($1) in lower(key)) > 0) ORDER BY key LIMIT 101`, 
 			moreTools = true
 			break
 		}
-		var agents []string
-		if err := json.Unmarshal(rawAgents, &agents); err != nil {
-			rows.Close()
-			return nil, fmt.Errorf("tool binding metadata unavailable")
-		}
-		bound := false
-		for _, key := range agents {
-			if key == agentKey {
-				bound = true
-				break
-			}
-		}
 		tools = append(tools, map[string]any{
 			"key": key, "kind": kind, "enabled": enabled, "bound_to_agent": bound,
-			"configured_enabled_binding": enabled && bound && selected.Enabled,
+			"configured_enabled_binding": enabled && bound && agentEnabled,
 		})
 	}
 	rowErr := rows.Err()
@@ -90,8 +92,10 @@ WHERE ($1='' OR position(lower($1) in lower(key)) > 0) ORDER BY key LIMIT 101`, 
 	}
 
 	mcpRows, err := s.m.pg.QueryContext(ctx, `SELECT id,name,transport,enabled,last_connect_ok,
-(SELECT count(*) FROM mcp_tools_cache c WHERE c.server_id=m.id)
-FROM mcp_servers m ORDER BY id LIMIT 129`)
+(SELECT count(*) FROM mcp_tools_cache c WHERE c.server_id=m.id),
+EXISTS(SELECT 1 FROM agent_visibility v WHERE v.agent_id=$1 AND v.resource_kind='mcp'
+AND v.resource_id=m.id AND v.enabled)
+FROM mcp_servers m ORDER BY id LIMIT 129`, agentID)
 	if err != nil {
 		return nil, fmt.Errorf("MCP metadata unavailable")
 	}
@@ -101,10 +105,10 @@ FROM mcp_servers m ORDER BY id LIMIT 129`)
 	for mcpRows.Next() {
 		var id int64
 		var name, transport string
-		var enabled bool
+		var enabled, directlyVisible bool
 		var cachedOK sql.NullBool
 		var cachedTools int
-		if err := mcpRows.Scan(&id, &name, &transport, &enabled, &cachedOK, &cachedTools); err != nil {
+		if err := mcpRows.Scan(&id, &name, &transport, &enabled, &cachedOK, &cachedTools, &directlyVisible); err != nil {
 			return nil, fmt.Errorf("MCP metadata unavailable")
 		}
 		if len(servers) == 128 {
@@ -117,7 +121,7 @@ FROM mcp_servers m ORDER BY id LIMIT 129`)
 		}
 		servers = append(servers, map[string]any{
 			"id": id, "name": name, "transport": transport, "enabled": enabled,
-			"directly_visible_to_agent": visibleMCP[id],
+			"directly_visible_to_agent": directlyVisible,
 			"cached_tool_count": cachedTools, "last_recorded_connect_ok": lastOK,
 		})
 	}
@@ -125,10 +129,11 @@ FROM mcp_servers m ORDER BY id LIMIT 129`)
 		return nil, fmt.Errorf("MCP metadata unavailable")
 	}
 	return map[string]any{
-		"schema": 1, "agent_key": agentKey, "agent_enabled": selected.Enabled,
+		"schema": 1, "agent_key": agentKey, "agent_enabled": agentEnabled,
+		"observed_at": time.Now().UTC().Format(time.RFC3339),
 		"tools": tools, "more_tool_matches": moreTools,
 		"mcp_servers": servers, "more_mcp_servers": moreMCP,
-		"bound_skill_names": skills, "execution_attempted": false,
+		"bound_skill_names": skills, "more_bound_skills": moreSkills, "execution_attempted": false,
 		"functional_readiness_verified": false,
 		"notes": []string{
 			"Metadata only: disabled/unbound tools remain disabled/unbound.",
@@ -140,12 +145,12 @@ FROM mcp_servers m ORDER BY id LIMIT 129`)
 }
 
 func (s *Server) capabilityInventory(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Cache-Control", "no-store")
 	result, err := s.configuredCapabilityInventory(r.Context(), r.URL.Query().Get("agent_key"), r.URL.Query().Get("query"))
 	if err != nil {
 		writeErr(w, http.StatusBadRequest, err.Error())
 		return
 	}
-	w.Header().Set("Cache-Control", "no-store")
 	writeJSON(w, http.StatusOK, result)
 }
 

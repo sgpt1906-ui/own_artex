@@ -8,6 +8,9 @@ type BindingInventory = {
   schema: number;
   agent_key: string;
   agent_enabled: boolean;
+  observed_at: string;
+  more_bound_skills: boolean;
+  more_mcp_servers: boolean;
   tools: { key: string; kind: string; enabled: boolean; bound_to_agent: boolean; configured_enabled_binding: boolean }[];
   more_tool_matches: boolean;
   bound_skill_names: string[];
@@ -68,7 +71,7 @@ export function CapabilityBindings() {
       {error && <p role="alert" className="text-sm">{error} No execution or configuration change was attempted.</p>}
       {data && (
         <div className="space-y-4 text-sm">
-          <p>Showing <strong>{data.agent_key}</strong> · agent {data.agent_enabled ? "enabled" : "disabled"}. Metadata is a snapshot from the button click, not live session assembly.</p>
+          <p>Showing <strong>{data.agent_key}</strong> · agent {data.agent_enabled ? "enabled" : "disabled"}. Metadata is a snapshot from the button click, not live session assembly. Read at {data.observed_at}.</p>
           <div className="grid gap-5 lg:grid-cols-2">
             <div>
               <h3 className="mb-2 font-medium">Built-in and custom definitions</h3>
@@ -87,6 +90,7 @@ export function CapabilityBindings() {
               <div>
                 <h3 className="mb-2 font-medium">Bound skill names</h3>
                 <p className="text-muted-foreground break-words">{data.bound_skill_names.join(", ") || "None configured"}</p>
+                {data.more_bound_skills && <p className="text-muted-foreground mt-2">Showing the first 128 names. Review full bindings on the Skills page.</p>}
               </div>
               <div>
                 <h3 className="mb-2 font-medium">MCP configuration</h3>
@@ -98,6 +102,7 @@ export function CapabilityBindings() {
                     </li>
                   ))}
                   {data.mcp_servers.length === 0 && <li className="text-muted-foreground">No configured MCP servers.</li>}
+                  {data.more_mcp_servers && <li className="text-muted-foreground">Showing the first 128 servers. Review the MCP page for the full configuration.</li>}
                 </ul>
               </div>
             </div>

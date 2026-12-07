@@ -52,7 +52,7 @@ def digest(path):
 
 
 def private_json(path, limit=32768):
-    fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW)
+    fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
     with os.fdopen(fd, "rb") as source:
         info = os.fstat(source.fileno())
         if (not stat.S_ISREG(info.st_mode) or info.st_uid != os.getuid()
@@ -166,6 +166,8 @@ class Toolbox:
             raise AcquisitionError("tool name and an exact version are required; latest/ranges are not accepted")
         if args.version.lower() in ("latest", "main", "master", "head", "stable"):
             raise AcquisitionError("select an immutable release version")
+        if type(args.budget_seconds) is not int or not 30 <= args.budget_seconds <= 600:
+            raise AcquisitionError("acquisition budget must be between 30 and 600 seconds")
         binaries = args.binary or (["python"] if args.backend == "python" else [])
         if not binaries or len(binaries) > 16 or any(not NAME.fullmatch(name) for name in binaries):
             raise AcquisitionError("one to sixteen simple executable names required")
@@ -210,6 +212,7 @@ class Toolbox:
                 "binaries": list(dict.fromkeys(binaries)), "source": source,
                 "sha256": args.sha256 or "", "member": args.member or "",
                 "allow_build": args.allow_build, "allow_scripts": args.allow_scripts,
+                "budget_seconds": args.budget_seconds,
                 "network_hosts": hosts, "created": int(time.time()),
                 "workspace": str(self.workspace), "requires_task_network_authorization": True,
                 "provenance_note": "registry metadata/dependency hashes are not independent publisher authentication"}
@@ -268,12 +271,14 @@ class Toolbox:
             # Inherit the task shell's process group: do not detach from its
             # pause/kill switch. Direct installer timeout is not subtree cleanup
             # attestation; the execution backend owns task-wide termination.
-            deadline = time.monotonic() + 600
+            deadline = self.deadline
             try:
                 while child.poll() is None:
                     if time.monotonic() > deadline or log.stat().st_size > MAX_LOG:
                         raise AcquisitionError("installation time/output budget exceeded")
                     time.sleep(0.2)
+                if log.stat().st_size > MAX_LOG:
+                    raise AcquisitionError("installation output budget exceeded")
                 if child.returncode:
                     raise AcquisitionError("installer failed; inspect the private task-local log")
             finally:
@@ -307,8 +312,11 @@ class Toolbox:
         context = ssl.create_default_context(cafile=env.get("SSL_CERT_FILE"))
         client = urllib.request.build_opener(urllib.request.ProxyHandler(proxies),
                     urllib.request.HTTPSHandler(context=context), ReleaseRedirect())
-        deadline = time.monotonic() + 600
-        with client.open(request, timeout=60) as response, asset.open("xb") as output:
+        deadline = self.deadline
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            raise AcquisitionError("acquisition time budget exhausted before download")
+        with client.open(request, timeout=min(60, remaining)) as response, asset.open("xb") as output:
             final = urllib.parse.urlsplit(response.geturl())
             if final.scheme != "https" or final.hostname not in plan["network_hosts"]:
                 raise AcquisitionError("release redirect left declared source hosts")
@@ -346,14 +354,15 @@ class Toolbox:
             os.replace(asset, binary)
         binary.chmod(0o700)
 
-    @staticmethod
-    def copy_member(source, target):
+    def copy_member(self, source, target):
         total = 0
         while True:
             part = source.read(1024 * 1024)
             if not part:
                 return
             total += len(part)
+            if time.monotonic() > self.deadline:
+                raise AcquisitionError("archive extraction time budget exceeded")
             if total > MAX_DOWNLOAD:
                 raise AcquisitionError("archive output size budget exceeded")
             target.write(part)
@@ -391,7 +400,8 @@ class Toolbox:
             rebuilt = self.plan(SimpleNamespace(tool=plan["tool"], backend=plan["backend"],
                 package=plan["package"], version=plan["version"], binary=plan["binaries"],
                 source=plan["source"], sha256=plan["sha256"], member=plan["member"],
-                allow_build=plan["allow_build"], allow_scripts=plan["allow_scripts"]), persist=False)
+                allow_build=plan["allow_build"], allow_scripts=plan["allow_scripts"],
+                budget_seconds=plan["budget_seconds"]), persist=False)
             rebuilt.update(id=identity, created=plan["created"])
             if rebuilt != plan:
                 raise AcquisitionError("saved plan differs from its declared acquisition contract")
@@ -409,11 +419,13 @@ class Toolbox:
             record = {"schema": SCHEMA, "id": identity, "state": "started", "backend": plan["backend"],
                       "package": plan["package"], "version": plan["version"],
                       "plan_sha256": hashlib.sha256(raw).hexdigest(), "updated": int(time.time()),
-                      "executed_after_install": False, "automatic_retry": False}
+                      "executed_after_install": False, "automatic_retry": False,
+                      "budget_seconds": plan["budget_seconds"]}
             # Durable intent precedes package manager execution/network mutation.
             atomic_json(operation, record)
             log = self.root / "logs" / (identity + ".log")
             try:
+                self.deadline = time.monotonic() + plan["budget_seconds"]
                 env = self.clean_env(install)
                 if plan["backend"] == "python":
                     python = shutil.which("python3")
@@ -486,6 +498,8 @@ def main():
     plan.add_argument("--source")
     plan.add_argument("--sha256")
     plan.add_argument("--member")
+    plan.add_argument("--budget-seconds", type=int, default=600,
+                      help="total acquisition wall-clock budget (30..600); select within task time remaining")
     plan.add_argument("--allow-build", action="store_true")
     plan.add_argument("--allow-scripts", action="store_true")
     install = commands.add_parser("install")

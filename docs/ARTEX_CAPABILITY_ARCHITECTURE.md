@@ -177,3 +177,10 @@ skills and bounds per-skill size/file count. It copies source only and never
 executes a skill or contacts a service. It has not been run under the phase-3
 freeze. General deployments outside this workflow need their own equivalent
 non-overwriting seed/migration procedure.
+
+Inventory metadata queries now have a five-second context deadline, safe-column
+agent lookup, SQL-side binding membership, and explicit truncation for tool,
+skill and MCP lists. Responses include an observation timestamp; they are not a
+transactional snapshot of live tool assembly. No credentials/decrypted execution
+records are loaded. Acquisition plans carry one shared 30–600 second budget
+across commands/download/extraction; task deadlines remain the enclosing bound.

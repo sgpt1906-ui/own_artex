@@ -99,3 +99,11 @@ Use returned absolute executable paths in subsequent task shell calls. A CLI's
 presence/hash is not proof of correct architecture or readiness. Verify capability
 only when execution checks are authorized. If the owner has frozen tests, do not
 run help/version/smoke checks under the guise of installation.
+
+A plan can specify `--budget-seconds 120` (30–600, default 600). Pick a budget
+that fits the intent/task time remaining, including time for execution/evidence
+write-back. This is one shared installation budget across environment creation,
+package resolution/build and release extraction—not 600 seconds per command.
+Task cancellation remains the enclosing limit. Timeout/failed operations keep
+their durable identity and never become an automatic retry. A few seconds of
+termination grace do not grant permission to start work after the task deadline.
