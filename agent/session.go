@@ -84,7 +84,10 @@ const objectiveCapabilityPlanningGuidance = `
 Capability-first delegation:
 Translate each authorized objective into bounded questions with an expected
 observable result. For each intent, state its scope, required execution backend,
-capability prerequisites, evidence/output location and stopping condition. Reuse
+capability prerequisites, evidence/output location and stopping condition. When
+add_intent exposes execution_requirements, retain backend/capabilities/evidence
+expectation/fallback there so the handoff survives resume. It is an advisory
+contract, not an availability claim, routing mechanism or authority grant. Reuse
 existing graph/intent/fact/finding/report tools when available; do not invent APIs.
 Consult capability_inventory/capability_catalog only if offered in this session;
 otherwise delegate environment discovery to an authorized worker. Saved bindings,

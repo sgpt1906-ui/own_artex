@@ -127,6 +127,12 @@ func compactIntents(ns []*db.Node, parentsOf, yieldsOf map[int64][]int64) []map[
 		} else if tg, ok := p["target_id"]; ok && tg != nil && tg != "" {
 			m["asset_ids"] = []any{tg}
 		}
+		if requirements, ok := p["execution_requirements"].(map[string]any); ok {
+			m["has_execution_requirements"] = true
+			if backend, ok := requirements["backend"].(string); ok {
+				m["execution_backend_hint"] = truncOutput(backend, 64)
+			}
+		}
 		if ps := parentsOf[n.ID]; len(ps) > 0 {
 			m["parents"] = ps // upstream: which nodes this intent derived from (multiple facts can jointly produce one intent)
 		}
@@ -1376,6 +1382,7 @@ type intentItem struct {
 	Gains        []json.RawMessage `json:"gains"`
 	Consumes     []json.RawMessage `json:"consumes"`
 	WaitForLease bool              `json:"wait_for_lease,omitempty"`
+	ExecutionRequirements *IntentExecutionRequirements `json:"execution_requirements,omitempty"`
 }
 
 // addOneIntent creates one intent node, links its upstream lineage, and returns the id.
@@ -1387,6 +1394,9 @@ type intentItem struct {
 func (t *ToolSet) addOneIntent(it intentItem) (int64, error) {
 	if strings.TrimSpace(it.Summary) == "" {
 		return 0, fmt.Errorf("summary must not be empty")
+	}
+	if err := it.ExecutionRequirements.validate(); err != nil {
+		return 0, err
 	}
 	if err := t.checkClosedHypothesis(it); err != nil {
 		return 0, err
@@ -1435,6 +1445,9 @@ func (t *ToolSet) addOneIntent(it intentItem) (int64, error) {
 		}
 	}
 	payload := map[string]any{"summary": it.Summary}
+	if it.ExecutionRequirements != nil {
+		payload["execution_requirements"] = it.ExecutionRequirements
+	}
 	if it.NotBefore != "" {
 		payload["not_before"] = it.NotBefore
 	}
@@ -1481,9 +1494,10 @@ func (t *ToolSet) addIntent() actool.CoreTool {
 		"★Batch preferred: put multiple new directions filtered in one round into the intents array in a single submission (saves round trips vs. one call per item). Returns an ids array, same length and order as intents (failed items get id=0, details in errors). For a single intent, omit intents and pass the top-level summary.\n"+
 		"Stateful targets: check mutation_leases / lease_status before dispatching a competing mutating intent on an already-leased host (prefer read-only work, wait, or kill_work if stale).",
 		obj(map[string]any{
-			"intents":        map[string]any{"type": "array", "description": "[Prefer this] array of exploration directions to add, processed in order. Each element has the same fields as the top-level ones below (summary/asset_ids/parent_ids/priority). The returned ids match this array in length and order.", "items": map[string]any{"type": "object"}},
+			"intents":        map[string]any{"type": "array", "description": "[Prefer this] array of exploration directions to add, processed in order. Each element has the same fields as the top-level ones below (summary/asset_ids/parent_ids/priority/execution_requirements). The returned ids match this array in length and order.", "items": map[string]any{"type": "object"}},
 			"summary":        str("[single] one sentence describing this exploration direction: what to do + why. Just write the direction clearly; asset ids are not required."),
 			"asset_ids":      map[string]any{"type": "array", "items": map[string]any{"type": "integer"}, "description": "the [target asset ids] this direction tests/attacks (**pass whenever possible**, 0/1/many; these are asset ids from list_assets, not exploration node ids): which assets (sites/endpoints/parameters/hosts etc.) this direction targets. Whenever the direction revolves around concrete assets, be sure to pass them — it is the structured marker of 'which targets this exploration hits', used for coverage dedup and linking the intent into the asset lineage. Leave empty only for pure global recon with truly no concrete target assets."},
+			"execution_requirements": IntentExecutionRequirementsSchema(),
 			"not_before":     str("Optional RFC3339 time; do not execute this intent before it is due."),
 			"parent_ids":     map[string]any{"type": "array", "items": map[string]any{"type": "integer"}, "description": "upstream anchor ids (optional, 0/1/many): which [confirmed fact/finding] nodes this direction is synthesized from. **Only existing fact/finding node ids may be passed — not intents/goals/hints** — an intent must anchor on confirmed knowledge, finding-driven rather than planned out of thin air. Pass several when multiple facts jointly produce one new intent; leave empty for a top-level brand-new recon direction (it is automatically attached to the task's origin fact)."},
 			"priority":       intp("priority 0-10, default 5"),

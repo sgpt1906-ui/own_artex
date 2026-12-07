@@ -100,3 +100,30 @@ Never run two writers against the same Drive state.
 - No tests/builds/lint/runtime verification of the integrated/new source have
   been run per owner direction. The architecture is implemented source, not a
   validated claim of a fully autonomous cybersecurity expert.
+
+## Persisted intent handoff
+
+`add_intent` now accepts an optional `execution_requirements` object, in single
+and batch items, with a backend hint, up to 16 tooling prerequisites, expected
+evidence and a fallback. It lives in the normal intent JSON and is returned by
+`get_intent_context`, so worker resume does not depend on a lost prose plan.
+Example (planning metadata only, not an instruction to execute now):
+
+```json
+{
+  "summary": "Review the authorized application's authentication boundary",
+  "execution_requirements": {
+    "backend": "task-shell",
+    "capabilities": ["HTTP inspection", "task-local scripting"],
+    "evidence_expectation": "Retain exact task-scoped request/response references and distinguish observations from hypotheses",
+    "fallback": "Use an already authorized browser/MCP path; otherwise report the missing execution capability"
+  }
+}
+```
+
+Backend hints do not allocate workers or grant scope/privileges. This is a
+bounded planning contract, not a new scheduler or automatic installer. Existing
+intents remain valid with the field absent. Startup adds only the missing
+optional schema property on an existing system `add_intent` tool; it does not
+reset unrelated customized descriptions/defaults or bindings. This implementation
+has not been tested or deployed under the phase-2/3 freeze.

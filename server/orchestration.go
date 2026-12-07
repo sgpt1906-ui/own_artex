@@ -609,6 +609,7 @@ func (s *Server) seedOrchestrationTools() {
 		_ = s.m.PG().SeedTool(t.Name(), t.Description(), schema, bindings)
 	}
 	s.refreshBuiltinToolSchemas()
+	s.seedIntentExecutionRequirements()
 	s.seedAutoDefaultBindings()
 	s.seedAutoGoalConstraintBindings()
 	s.seedPlannerDefaultBindings()
@@ -1209,4 +1210,23 @@ func (s *Server) seedAutoGoalConstraintBindings() {
 		}
 	}
 	_ = s.m.pg.SetSetting(flag, "true")
+}
+
+// seedIntentExecutionRequirements adds only the new optional property to an
+// existing system tool. Do not bump a broad schema refresh flag: doing so would
+// replace unrelated owner-edited descriptions/defaults. Bindings/enabled states
+// and all previously customized properties remain untouched.
+func (s *Server) seedIntentExecutionRequirements() {
+	property, err := json.Marshal(agent.IntentExecutionRequirementsSchema())
+	if err != nil {
+		log.Printf("[tools] cannot encode intent execution requirements")
+		return
+	}
+	_, err = s.m.pg.Exec(`UPDATE tools SET schema=jsonb_set(schema,
+'{properties,execution_requirements}', $1::jsonb, true), updated_at=now()
+WHERE key='add_intent' AND system AND jsonb_typeof(schema->'properties')='object'
+AND NOT ((schema->'properties') ? 'execution_requirements')`, property)
+	if err != nil {
+		log.Printf("[tools] cannot add optional intent execution requirements: %v", err)
+	}
 }
