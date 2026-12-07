@@ -16,6 +16,7 @@ import re
 import shutil
 import ssl
 import stat
+import struct
 import subprocess
 import sys
 import tarfile
@@ -49,6 +50,23 @@ def digest(path):
         for part in iter(lambda: source.read(1024 * 1024), b""):
             value.update(part)
     return value.hexdigest()
+
+
+def bounded_zip_directory(path):
+    # Bound the central-directory object allocation before ZipFile loads it.
+    # ZIP64/multi-disk/oversized directories need operator provisioning instead.
+    with path.open("rb") as source:
+        source.seek(max(0, path.stat().st_size - 65557))
+        tail = source.read(65557)
+    offset = tail.rfind(b"PK\x05\x06")
+    if offset < 0 or len(tail) - offset < 22:
+        raise AcquisitionError("bounded standard ZIP directory required")
+    _, disk, directory_disk, disk_entries, entries, directory_size, directory_offset, comment = struct.unpack(
+        "<4s4H2IH", tail[offset:offset + 22])
+    if (disk or directory_disk or entries != disk_entries or entries > 4096
+            or directory_size > 2 * 1024 * 1024 or directory_offset == 0xffffffff
+            or offset + 22 + comment != len(tail)):
+        raise AcquisitionError("ZIP directory exceeds supported archive budget")
 
 
 def private_json(path, limit=32768):
@@ -113,7 +131,11 @@ class Toolbox:
         if self.root.stat().st_uid != os.getuid() or self.root.stat().st_mode & 0o077:
             raise AcquisitionError("tool registry must be private and owned by task executor")
         for name in ("plans", "operations", "installs", "logs", "home", "cache"):
-            confined(self.workspace, self.root / name).mkdir(mode=0o700, exist_ok=True)
+            directory = confined(self.workspace, self.root / name)
+            directory.mkdir(mode=0o700, exist_ok=True)
+            info = directory.stat()
+            if info.st_uid != os.getuid() or info.st_mode & 0o077:
+                raise AcquisitionError("task-owned private acquisition directories required")
 
     def file(self, group, identity):
         if not IDENTITY.fullmatch(identity):
@@ -337,6 +359,7 @@ class Toolbox:
         member = plan["member"]
         if member:
             if zipfile.is_zipfile(asset):
+                bounded_zip_directory(asset)
                 with zipfile.ZipFile(asset) as archive:
                     info = archive.getinfo(member)
                     if info.is_dir() or info.file_size > MAX_DOWNLOAD or stat.S_ISLNK(info.external_attr >> 16):
@@ -344,12 +367,27 @@ class Toolbox:
                     with archive.open(info) as source, binary.open("xb") as target:
                         self.copy_member(source, target)
             else:
-                with tarfile.open(asset, "r:*") as archive:
-                    info = archive.getmember(member)
-                    if not info.isfile() or info.size > MAX_DOWNLOAD:
-                        raise AcquisitionError("archive member must be a bounded regular executable")
-                    with archive.extractfile(info) as source, binary.open("xb") as target:
-                        self.copy_member(source, target)
+                # Streaming avoids retaining every TAR header in memory.
+                # Bound skipped data as well as the selected executable.
+                found = False
+                total_size = 0
+                with tarfile.open(asset, "r|*") as archive:
+                    for count, info in enumerate(archive, start=1):
+                        total_size += info.size
+                        if count > 4096 or info.size < 0 or total_size > 2 * MAX_DOWNLOAD:
+                            raise AcquisitionError("TAR directory/data exceeds supported archive budget")
+                        if time.monotonic() > self.deadline:
+                            raise AcquisitionError("archive traversal time budget exceeded")
+                        if info.name != member:
+                            continue
+                        if not info.isfile() or info.size > MAX_DOWNLOAD:
+                            raise AcquisitionError("archive member must be a bounded regular executable")
+                        with archive.extractfile(info) as source, binary.open("xb") as target:
+                            self.copy_member(source, target)
+                        found = True
+                        break
+                if not found:
+                    raise AcquisitionError("declared archive member was not found")
         else:
             os.replace(asset, binary)
         binary.chmod(0o700)
@@ -470,7 +508,15 @@ class Toolbox:
                     if not (resolved.is_relative_to(install) or venv_python) or not candidate.is_file() or not os.access(candidate, os.X_OK):
                         raise AcquisitionError("declared executable unavailable after installation")
                     executables.append({"name": name, "path": str(candidate), "sha256": digest(candidate)})
-                record.update(state="installed-not-executed", executables=executables, source=plan["source"])
+                provenance = []
+                for name in ("python-install-report.json", "npm/package-lock.json"):
+                    artifact = install / name
+                    if artifact.is_file() and not artifact.is_symlink():
+                        provenance.append({"path": str(artifact), "sha256": digest(artifact)})
+                record.update(state="installed-not-executed", executables=executables, source=plan["source"],
+                              provenance_files=provenance,
+                              functional_readiness_verified=False,
+                              dependency_graph_fully_locked=False)
             except Exception as exc:
                 record.update(state="failed-or-incomplete", error_category=type(exc).__name__,
                               note="no automatic retry; inspect task-local logs and files before creating a new plan")

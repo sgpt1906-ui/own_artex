@@ -184,3 +184,12 @@ skill and MCP lists. Responses include an observation timestamp; they are not a
 transactional snapshot of live tool assembly. No credentials/decrypted execution
 records are loaded. Acquisition plans carry one shared 30–600 second budget
 across commands/download/extraction; task deadlines remain the enclosing bound.
+
+Release archive import now bounds ZIP central-directory allocation before opening
+it, rejects ZIP64/multi-disk or oversized directories, and streams TAR headers
+with entry-count, declared-data and time budgets. Only one exact selected regular
+member is copied, never arbitrary archive paths. Large/nonstandard official
+bundles may need operator provisioning. Registry subdirectories must also remain
+private/task-owned. Python resolution reports and npm lockfiles are linked by
+path/digest in successful receipts; they do not imply a fully pinned dependency
+graph or functional readiness. No acquisition checks were run for these edits.
