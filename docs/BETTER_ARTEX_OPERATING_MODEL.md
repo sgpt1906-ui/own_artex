@@ -127,3 +127,10 @@ intents remain valid with the field absent. Startup adds only the missing
 optional schema property on an existing system `add_intent` tool; it does not
 reset unrelated customized descriptions/defaults or bindings. This implementation
 has not been tested or deployed under the phase-2/3 freeze.
+
+
+The exploration graph's intent detail sheet now renders that handoff as read-only
+metadata alongside the original raw node. It escapes text, bounds displayed
+fields and does not turn supplied strings into commands, HTML or clickable URLs.
+No probe or execution is triggered by opening an intent. Browser/type validation
+has not been run under the freeze.
