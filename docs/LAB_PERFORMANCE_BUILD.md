@@ -131,3 +131,29 @@ The earlier “in progress” entries above are historical, not the current resu
   allocation is claimed. Private HTTP uses encrypted Tailscale transport but is
   deliberately not browser TLS. The configured-provider proof remains the
   verified alternative to rate-limited GitHub Models.
+
+
+### Independent restored-session UI and allocator PASS
+
+Peer **`47803830749`**, job `146576477521`, passed against restored controller
+`47802444836` on 2026-12-07. Its identity-safe annotations verify:
+
+- Private DNS resolution, TCP/80 reachability and application authentication.
+- Dedicated performance agent/policy, admitted network Android and Windows
+  profiles, deterministic plan engine, and **active dynamic allocator heartbeat**.
+- Independent Chromium rendering and reload of the authenticated analysis page,
+  both profile options present, zero uncaught browser errors, and an in-memory
+  screenshot digest (no owner page content or screenshot published).
+
+This supersedes the earlier unresolved allocator-readiness entry. There was no
+observed early allocator exit in the diagnostic session. The previous cold-start
+peer exhausted its shared readiness budget just as login became possible;
+startup and capability verification now have independent bounded budgets, with
+an explicit near-deadline regression test. Launch also rejects an observed early
+daemon exit without restart and emits only allowlisted error metadata.
+
+This is desktop Chromium proof, **not phone proof** or browser HTTPS. The live
+check is read-only: it does not upload samples or launch payloads. Remote owned
+EXE/APK execution and actual model-tool persistence remain separately verified
+by the earlier dedicated E2E/provider runs; no arbitrary-sample guarantee or
+fully autonomous model-driven remote allocation is inferred from these passes.
