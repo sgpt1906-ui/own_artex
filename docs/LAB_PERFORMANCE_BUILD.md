@@ -157,3 +157,7 @@ check is read-only: it does not upload samples or launch payloads. Remote owned
 EXE/APK execution and actual model-tool persistence remain separately verified
 by the earlier dedicated E2E/provider runs; no arbitrary-sample guarantee or
 fully autonomous model-driven remote allocation is inferred from these passes.
+
+Controller **`47802444836` completed SUCCESS** after that live browser proof,
+including its full ten-minute watch loop and final quiesced snapshot/teardown.
+Latest foundation **`47804150164` SUCCESS**. PR 33 remains open and unmerged.
