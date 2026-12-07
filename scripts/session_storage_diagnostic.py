@@ -10,6 +10,7 @@ import os
 from pathlib import Path
 import subprocess
 import tempfile
+import time
 
 
 def classify(text):
@@ -28,6 +29,10 @@ def classify(text):
 
 def main():
     result = {"scope": "session_storage_only", "application_started": False}
+    watch_raw = os.environ.get("ARTEX_STORAGE_WATCH_SECONDS", "0")
+    if not watch_raw.isdecimal() or not 0 <= int(watch_raw) <= 1800:
+        raise RuntimeError("storage watch must be between zero and 1800 seconds")
+    watch_seconds = int(watch_raw)
     with tempfile.TemporaryDirectory(prefix="artex-storage-diag-") as directory:
         root = Path(directory)
         root.chmod(0o700)
@@ -79,6 +84,28 @@ def main():
         if exists:
             removed, error, _ = call(["deletefile", target])
             result["probe_cleanup"] = {"ok": removed, "error_category": error}
+        if watch_seconds:
+            # Read-only quota watch: never retry the upload or mutate snapshots.
+            # Main-state reserve currently rounds up to 768 MiB; this watch is
+            # advisory. Startup computes its own reserve from latest.json.
+            required = 768 * 1024 * 1024
+            end = time.monotonic() + watch_seconds
+            last_free = None
+            observations = 0
+            while True:
+                ok, error, output = call(["about", name + ":", "--json"])
+                observations += 1
+                current = json.loads(output).get("free") if ok else None
+                enough = type(current) is int and current >= required
+                result["capacity_watch"] = {"observations": observations, "free_bytes": current,
+                    "advisory_required_bytes": required, "minimum_capacity_available": enough,
+                    "error_category": error, "starts_session": False}
+                if current != last_free or observations == 1 or enough:
+                    print("::notice title=Session capacity watch::" + json.dumps(result["capacity_watch"], sort_keys=True), flush=True)
+                last_free = current
+                if enough or time.monotonic() >= end:
+                    break
+                time.sleep(min(120, max(0, end - time.monotonic())))
         result["snapshot_restore_verified"] = False
         result["large_snapshot_upload_verified"] = False
     print("::notice title=Session persistence diagnostic::" + json.dumps(result, sort_keys=True))

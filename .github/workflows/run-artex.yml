@@ -8,6 +8,10 @@ on:
         type: boolean
         required: false
         default: false
+      storage_watch_seconds:
+        description: "Optional read-only quota watch after storage diagnostic, 0..1800 seconds; never starts a session"
+        required: false
+        default: "0"
       performance_host_mode:
         description: "Owner accepts disposable unisolated/shared-tag workers; derive session credentials from existing bootstrap, no new repository secrets/vars"
         type: boolean
@@ -105,7 +109,7 @@ permissions:
 
 # Single-writer global lock: never run two live sessions against the same Drive state.
 concurrency:
-  group: own-artex-live-session
+  group: ${{ inputs.storage_diagnostic_only == true && 'own-artex-storage-diagnostic' || 'own-artex-live-session' }}
   cancel-in-progress: false
 
 jobs:
@@ -687,7 +691,7 @@ jobs:
     if: inputs.storage_diagnostic_only == true && github.repository == 'sgpt1906-ui/own_artex' && github.actor == github.repository_owner
     name: Session persistence repair diagnostic
     runs-on: ubuntu-24.04
-    timeout-minutes: 10
+    timeout-minutes: 40
     permissions:
       contents: read
     steps:
@@ -700,4 +704,5 @@ jobs:
         env:
           ARTEX_DRIVE_RCLONE_CONFIG: ${{ secrets.ARTEX_DRIVE_RCLONE_CONFIG }}
           ARTEX_DRIVE_REMOTE: ${{ vars.ARTEX_DRIVE_REMOTE || 'gdrive:own_artex_state' }}
+          ARTEX_STORAGE_WATCH_SECONDS: ${{ inputs.storage_watch_seconds }}
         run: python3 scripts/session_storage_diagnostic.py
