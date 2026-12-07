@@ -41,7 +41,10 @@ Only the **pre-integration** access revision was started/checked: controller
 The live session is immutable at that revision and is not this merged source.
 
 At owner direction: no build, lint, syntax check, unit test, integration test,
-scanner, payload or deployment of the integrated source has been run. Integration
+scanner, payload or deployment of the integrated application or new capability
+features has been run. Subsequent session-only storage diagnostics and synthetic
+persistence tests use the owner's explicit first-phase exception, not general
+permission to test the import; see `OWN_ARTEX_SETUP.md`. Integration
 commits carry `[skip ci]` to suppress push/PR CI. A conflict-free merge is not
 proof of runtime compatibility. The upstream snapshot is a point-in-time target,
 not a claim to include future upstream commits.

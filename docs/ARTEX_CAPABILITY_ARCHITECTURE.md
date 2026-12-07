@@ -54,8 +54,10 @@ This structure reuses ARTEX's agent, pool, shell, skills, MCP and evidence layer
 New multi-key bootstrap and acquisition guidance are implemented source, not a
 claim of a verified autonomous cybersecurity expert. Actual runtime install
 capability, broad tool coverage, and full autonomous investigations remain
-unverified. Per owner instruction, do not run tests or start deployments until
-explicitly authorized. Reading existing process/workflow status is permitted.
+unverified. Per owner instruction, no tests or deployments of integration/capability changes
+are permitted. The explicit session-repair exception covers only access/storage
+fixes and synthetic persistence cases; see `OWN_ARTEX_SETUP.md`. Reading existing
+process/workflow status is permitted.
 
 Original upstream is `BaaRai/ARTEX` (the Go module path is historical). Review
 upstream changes before integrating; no automatic upstream merge is performed.
@@ -101,8 +103,10 @@ plan output lists expected registry hosts, not a promise of connectivity. The
 full image and task worker Dockerfiles package the CLI; the minimal worker gains
 Python virtual-environment support, not arbitrary system packages.
 
-No part of these post-access changes has been built, linted, syntax-checked,
-unit-tested, deployed or functionally verified at owner direction. A deployed
+None of the acquisition, capability inventory, intent/UI or integration changes
+has been built, linted, syntax-checked, unit-tested, deployed or functionally
+verified at owner direction. The separate session-repair checks do not establish
+readiness of those application changes. A deployed
 pre-integration session does not acquire these source changes automatically.
 
 ### Optional four-key role distribution
@@ -198,3 +202,10 @@ Task inventory caps receipt enumeration before sorting and reports unreadable or
 additional receipts rather than implying the returned subset is complete. An
 installer command is not started after its shared budget has expired. These are
 source-review fixes, not runtime-validated guarantees.
+
+
+Acquisition receipts now bind their workspace and retain executor UID, observed
+OS/machine metadata, and safe acquisition-error reasons so a resumed worker can
+explain a blocked prerequisite without replaying the install. These fields do
+not attest process isolation or executable architecture compatibility. Private
+installer stderr and credential-bearing provider responses are not serialized.

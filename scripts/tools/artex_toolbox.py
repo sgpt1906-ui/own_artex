@@ -421,7 +421,8 @@ class Toolbox:
 
     def status(self, identity):
         _, record = private_json(self.file("operations", identity))
-        if record.get("id") != identity or record.get("schema") != SCHEMA:
+        if (record.get("id") != identity or record.get("schema") != SCHEMA
+                or record.get("workspace") != str(self.workspace)):
             raise AcquisitionError("operation receipt identity mismatch")
         if record.get("state") == "installed-not-executed":
             observations = []
@@ -471,6 +472,8 @@ class Toolbox:
             record = {"schema": SCHEMA, "id": identity, "state": "started", "backend": plan["backend"],
                       "package": plan["package"], "version": plan["version"],
                       "plan_sha256": hashlib.sha256(raw).hexdigest(), "updated": int(time.time()),
+                      "workspace": str(self.workspace), "executor_uid": os.getuid(),
+                      "platform": sys.platform, "machine": os.uname().machine,
                       "executed_after_install": False, "automatic_retry": False,
                       "budget_seconds": plan["budget_seconds"]}
             # Durable intent precedes package manager execution/network mutation.
@@ -535,6 +538,7 @@ class Toolbox:
                               dependency_graph_fully_locked=False)
             except Exception as exc:
                 record.update(state="failed-or-incomplete", error_category=type(exc).__name__,
+                              reason=str(exc) if isinstance(exc, AcquisitionError) else "installer/internal operation failed; inspect private task-local logs",
                               note="no automatic retry; inspect task-local logs and files before creating a new plan")
                 raise
             finally:

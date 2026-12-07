@@ -111,7 +111,8 @@ def main():
     print("::notice title=Session persistence diagnostic::" + json.dumps(result, sort_keys=True))
     with open(os.environ["GITHUB_STEP_SUMMARY"], "a") as summary:
         summary.write("## Session storage diagnostic\n```json\n" + json.dumps(result, indent=2) + "\n```\n")
-    return 0 if result["upload_probe"]["ok"] and result.get("probe_cleanup", {}).get("ok") else 1
+    capacity_ok = not watch_seconds or result.get("capacity_watch", {}).get("minimum_capacity_available", False)
+    return 0 if capacity_ok and result["upload_probe"]["ok"] and result.get("probe_cleanup", {}).get("ok") else 1
 
 
 if __name__ == "__main__":
