@@ -4,7 +4,6 @@
 Trusted controller use only. Not a web endpoint, permission grant or readiness
 claim. Imports only an explicitly selected regular file beneath a fixed workspace.
 """
-import fcntl
 import hashlib
 import json
 import os
@@ -67,6 +66,7 @@ class Store:
         self.max_file, self.max_store, self.max_samples = max_file_bytes,max_store_bytes,max_samples
 
     def import_file(self,workspace,relative):
+        import fcntl
         source, before = workspace_file(workspace,relative)
         with source:
             if before.st_size > self.max_file: raise QuarantineError('file exceeds configured storage policy')
@@ -136,6 +136,7 @@ class Store:
         return data,path
 
     def save_report(self,sample_id,report):
+        import fcntl
         metadata,_ = self.item(sample_id)
         raw = json.dumps(report,allow_nan=False,sort_keys=True).encode()
         if len(raw)>2*1024**2: raise QuarantineError('report capacity exceeded')

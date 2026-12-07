@@ -1,0 +1,14 @@
+{
+  "name": "GitHub Models session fallback",
+  "format": "openai",
+  "base_url": "https://models.github.ai/inference",
+  "model": "openai/gpt-4.1-mini",
+  "streaming": true,
+  "max_tokens": 2048,
+  "context_window_k": 8,
+  "rate_per_second": 1,
+  "rate_per_minute": 6,
+  "priority": 50,
+  "pool_exclude": false,
+  "retry": {"connect": {"attempts": 2, "interval_ms": 15000}, "empty": {"attempts": 1, "interval_ms": 0}, "stream": {"attempts": 1, "interval_ms": 0}}
+}

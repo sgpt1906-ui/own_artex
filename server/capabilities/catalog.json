@@ -1,0 +1,25 @@
+{
+  "schema": 1,
+  "purpose": "Capability discovery seeds, not a claim that every tool is installed. Select exact upstream releases during the authorized task.",
+  "tools": [
+    {"id":"nmap","capabilities":["service-discovery","network-enumeration"],"executables":["nmap"],"source":"https://github.com/nmap/nmap","acquisition":"system-provisioned; isolated-worker nmap is ARTEX's task-proxy TCP-connect wrapper, not the full raw-socket scanner","note":"Inspect backend capabilities before choosing options. Raw-socket/UDP/OS-fingerprinting features need an explicitly provisioned suitable backend; do not bypass the wrapper."},
+    {"id":"subfinder","capabilities":["passive-recon","subdomain-discovery"],"executables":["subfinder"],"source":"https://github.com/projectdiscovery/subfinder","backend":"go","package":"github.com/projectdiscovery/subfinder/v2/cmd/subfinder"},
+    {"id":"httpx","capabilities":["http-probing","technology-identification"],"executables":["httpx"],"source":"https://github.com/projectdiscovery/httpx","backend":"go","package":"github.com/projectdiscovery/httpx/cmd/httpx","note":"Do not confuse the Go reconnaissance CLI with the Python HTTP client of the same name."},
+    {"id":"nuclei","capabilities":["template-scanning","known-vulnerability-detection"],"executables":["nuclei"],"source":"https://github.com/projectdiscovery/nuclei","backend":"go","package":"github.com/projectdiscovery/nuclei/v3/cmd/nuclei","skill":"nuclei-scan"},
+    {"id":"ffuf","capabilities":["content-discovery","http-fuzzing"],"executables":["ffuf"],"source":"https://github.com/ffuf/ffuf","backend":"go","package":"github.com/ffuf/ffuf/v2","note":"Bundled wordlists live in /opt/wordlists in the full image."},
+    {"id":"katana","capabilities":["crawling","endpoint-discovery"],"executables":["katana"],"source":"https://github.com/projectdiscovery/katana","backend":"go","package":"github.com/projectdiscovery/katana/cmd/katana"},
+    {"id":"dalfox","capabilities":["xss-analysis"],"executables":["dalfox"],"source":"https://github.com/hahwul/dalfox","backend":"go","package":"github.com/hahwul/dalfox/v2"},
+    {"id":"sqlmap","capabilities":["sql-injection-analysis"],"executables":["sqlmap"],"source":"https://github.com/sqlmapproject/sqlmap","acquisition":"prefer the full-image pinned checkout; otherwise inspect and provision official source in a task workspace"},
+    {"id":"bbot","capabilities":["event-driven-recon","asset-discovery"],"executables":["bbot"],"source":"https://github.com/blacklanternsecurity/bbot","backend":"python","package":"bbot","skill":"bbot-recon","note":"Some module dependencies need an operator-provisioned full image."},
+    {"id":"impacket","capabilities":["network-protocol-analysis","windows-network-assessment"],"executables":[],"source":"https://github.com/fortra/impacket","backend":"python","package":"impacket"},
+    {"id":"mitmproxy","capabilities":["http-inspection","traffic-analysis"],"executables":["mitmdump"],"source":"https://github.com/mitmproxy/mitmproxy","backend":"python","package":"mitmproxy"},
+    {"id":"semgrep","capabilities":["source-code-analysis","sast"],"executables":["semgrep"],"source":"https://github.com/semgrep/semgrep","backend":"python","package":"semgrep","skill":"codeaudit"},
+    {"id":"pefile","capabilities":["pe-static-analysis"],"executables":[],"source":"https://github.com/erocarrera/pefile","backend":"python","package":"pefile","skill":"binary-mobile-analysis"},
+    {"id":"lief","capabilities":["binary-format-analysis"],"executables":[],"source":"https://github.com/lief-project/LIEF","backend":"python","package":"lief","skill":"binary-mobile-analysis"},
+    {"id":"yara-python","capabilities":["pattern-matching","binary-triage"],"executables":[],"source":"https://github.com/VirusTotal/yara-python","backend":"python","package":"yara-python"},
+    {"id":"scapy","capabilities":["packet-analysis","network-protocol-scripting"],"executables":["scapy"],"source":"https://github.com/secdev/scapy","backend":"python","package":"scapy","note":"Packet capture/raw sockets depend on task backend privileges."},
+    {"id":"playwright","capabilities":["browser-automation","web-ui-inspection"],"executables":["playwright"],"source":"https://github.com/microsoft/playwright","backend":"npm","package":"playwright","skill":"playwright-cli","note":"Browser binaries/dependencies must already be provisioned or acquired separately within network policy."},
+    {"id":"ghidra","capabilities":["decompilation","reverse-engineering"],"executables":[],"source":"https://github.com/NationalSecurityAgency/ghidra","acquisition":"configured Ghidra sidecar/MCP; check actual readiness before use","skill":"ghidra"},
+    {"id":"cloud-clis","capabilities":["cloud-configuration-review"],"executables":[],"source":"https://github.com/aws/aws-cli","acquisition":"task-scoped cloud identity must be explicitly provisioned; infrastructure/provider credentials are never an assessment identity"}
+  ]
+}

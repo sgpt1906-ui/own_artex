@@ -29,11 +29,15 @@ import urllib.error
 import urllib.request
 
 ROOT = Path(__file__).resolve().parents[1]
+PHASE = 'startup'
+LAST_REQUEST = None
 BASE = os.environ.get("ARTEX_LOCAL_URL", "http://127.0.0.1:8787").rstrip("/")
 COMPOSE_FILE = os.environ.get("ARTEX_COMPOSE_FILE", "docker-compose.deploy.yml")
 
 
 def request(method: str, path: str, body=None, token: str | None = None, timeout: int = 30):
+    global LAST_REQUEST
+    LAST_REQUEST = (method, path)
     headers = {"Content-Type": "application/json"}
     if token:
         headers["Authorization"] = f"Bearer {token}"
@@ -103,6 +107,30 @@ def ensure_auth(password: str, container_name: str = "") -> tuple[str, bool]:
     return auth["token"], False
 
 
+def numes_profile_template() -> dict:
+    """Owner-provided model/limit metadata; no discovery or provider request."""
+    template = json.loads((ROOT / "config/numes-optimized-profile.json").read_text())
+    model = os.environ.get("NUMES_MODEL", "").strip()
+    if model:
+        if len(model) > 256 or any(character.isspace() for character in model):
+            raise RuntimeError("Invalid NUMES_MODEL identifier; value withheld")
+        template["model"] = model
+    for variable, field, minimum, maximum in (
+        ("NUMES_CONTEXT_WINDOW_K", "context_window_k", 8, 2048),
+        ("NUMES_MAX_TOKENS", "max_tokens", 256, 131072),
+        ("NUMES_RATE_PER_SECOND", "rate_per_second", 1, 10000),
+        ("NUMES_RATE_PER_MINUTE", "rate_per_minute", 1, 100000),
+    ):
+        raw = os.environ.get(variable, "").strip()
+        if raw:
+            if not raw.isdecimal() or not minimum <= int(raw) <= maximum:
+                raise RuntimeError("Invalid owner-supplied Numes limit: " + variable)
+            template[field] = int(raw)
+    if template["max_tokens"] >= template["context_window_k"] * 1000:
+        raise RuntimeError("Numes output limit must leave room inside the context window")
+    return template
+
+
 def upsert_profile(token: str, profile_data: dict, api_key: str, activate: bool) -> str:
     _, existing = request("GET", "/api/llm/profiles", token=token)
     profiles = existing.get("profiles") or []
@@ -127,6 +155,12 @@ def main() -> int:
     ap.add_argument("--apply-numes", action="store_true")
     ap.add_argument("--enable-lab-preflight", action="store_true",
                     help="Register the four caller-only lab preflight tools after verified broker bootstrap")
+    ap.add_argument("--enable-analysis-lab", action="store_true",
+                    help="Explicit experimental analysis MCP registration; requires separately provisioned private controller")
+    ap.add_argument("--install-analysis-agent", action="store_true",
+                    help="Explicitly install a capability-gated dedicated analysis agent after private-controller provisioning")
+    ap.add_argument("--refresh-analysis-tools", action="store_true",
+                    help="Refresh an existing enabled analysis integration without changing agent visibility or owner prompts")
     args = ap.parse_args()
     BASE = args.base_url.rstrip("/")
 
@@ -134,25 +168,59 @@ def main() -> int:
     if not password:
         raise RuntimeError("ARTEX_ADMIN_PASSWORD is required")
 
+    global PHASE
+    PHASE='application-readiness'
     wait_for_ready()
+    PHASE='unauthenticated-policy'
     verify_unauthenticated_blocked()
+    PHASE='owner-login'
     token, fresh_init = ensure_auth(password, container_name=args.container_name)
 
     _, existing = request("GET", "/api/llm/profiles", token=token)
     profiles = existing.get("profiles") or []
-    numes_key = os.environ.get("NUMES_API_KEY", "").strip()
+    # Bootstrap-only secrets: never place provider keys in runner/tool environments.
+    legacy_numes_key = os.environ.pop("NUMES_API_KEY", "").strip()
+    numes_keys = [os.environ.pop(f"NUMES_API_KEY_{slot}", "").strip() for slot in range(1, 5)]
+    if legacy_numes_key and not numes_keys[0]:
+        numes_keys[0] = legacy_numes_key
+    configured_numes = [(slot, key) for slot, key in enumerate(numes_keys, 1) if key]
+    if len({key for _, key in configured_numes}) != len(configured_numes):
+        raise RuntimeError("Numes pool slots must use distinct credentials; values withheld")
+    if any(len(key) > 4096 or any(character.isspace() for character in key) for _, key in configured_numes):
+        raise RuntimeError("Invalid Numes credential format; values withheld")
+    numes_key = numes_keys[0] or next((key for _, key in configured_numes), "")
     apply_cfg = args.apply_numes or os.environ.get("APPLY_NUMES_CONFIG", "false").lower() == "true"
 
     triage_pid: int | None = None
+    numes_profile_ids: dict[int, int] = {}
+    bind_numes_roles = os.environ.get("NUMES_BIND_ROLE_KEYS", "false").lower() == "true"
+    if bind_numes_roles and (not apply_cfg or {slot for slot, _ in configured_numes} != {1, 2, 3, 4}):
+        raise RuntimeError("Role-key binding requires apply_numes_config and all four Numes credential slots")
     if (fresh_init or apply_cfg or len(profiles) == 0) and numes_key:
-        profile_tpl = json.loads((ROOT / "config/numes-optimized-profile.json").read_text())
-        pid = upsert_profile(token, profile_tpl, numes_key, activate=True)
-        triage_pid = int(pid)
-        print(f"Applied tuned Numes profile (id={pid})")
+        profile_tpl = numes_profile_template()
+        # Stable profile names make reapplying keys update rather than duplicate slots.
+        # The first configured slot remains the active head; the existing pool
+        # handles rate-limit cooldown/failover before output, never mid-tool replay.
+        for index, (slot, key) in enumerate(configured_numes):
+            slot_profile = dict(profile_tpl)
+            if slot != 1:
+                slot_profile["name"] = f"Numes DeepSeek v4.1 Flash (Key {slot})"
+            pid = upsert_profile(token, slot_profile, key, activate=index == 0)
+            numes_profile_ids[slot] = int(pid)
+            if index == 0:
+                triage_pid = int(pid)
+        print(f"Applied {len(configured_numes)} Numes pool profile(s); credential values withheld")
     elif profiles:
         active = next((p for p in profiles if p.get("is_default") or p.get("active")), profiles[0])
         if active and active.get("id") is not None:
             triage_pid = int(active["id"])
+
+    if bind_numes_roles:
+        # Explicit owner opt-in only; ordinary bootstrap preserves role bindings.
+        for agent_key, slot in (("auto", 1), ("planner", 2), ("worker", 3), ("pentest", 4)):
+            request("PUT", f"/api/agents/{agent_key}/config",
+                    {"llm_profile_id": numes_profile_ids[slot]}, token=token)
+        print("Applied explicit four-slot role bindings; pooled fallback remains policy-controlled")
 
     if fresh_init or apply_cfg:
         settings_tpl = json.loads((ROOT / "config/numes-settings.json").read_text())
@@ -238,7 +306,7 @@ def main() -> int:
     extra_raw = os.environ.get("EXTRA_API_KEYS_JSON", "").strip()
     if extra_raw:
         extra_items = json.loads(extra_raw)
-        base_tpl = json.loads((ROOT / "config/numes-optimized-profile.json").read_text())
+        base_tpl = numes_profile_template()
         for idx, item in enumerate(extra_items, start=1):
             if isinstance(item, str):
                 item = {"api_key": item}
@@ -256,6 +324,31 @@ def main() -> int:
             upsert_profile(token, prof, key_val, activate=False)
         print(f"Seeded {len(extra_items)} additional profile entry/entries")
 
+    github_models_token = os.environ.pop("GITHUB_MODELS_TOKEN", "").strip()
+    if github_models_token:
+        fallback = json.loads((ROOT / "config/github-models-profile.json").read_text())
+        upsert_profile(token, fallback, github_models_token, activate=not bool(profiles) and not bool(numes_key))
+        del github_models_token
+        request("PUT", "/api/settings", {"llm_pool_enabled": True, "llm_pool_bind_fallback": True}, token=token)
+        print("Session-lived GitHub Models fallback configured; quota and token expiry still apply")
+
+    PHASE='dedicated-analysis-agent'
+    if args.install_analysis_agent:
+        from lab.install_analysis_agent import install as install_analysis_agent
+        installed = install_analysis_agent(request, token, agent_key='binary_mobile_performance' if os.environ.get('ARTEX_PERFORMANCE_MODE')=='true' else 'binary_mobile')
+        print(f"Dedicated analysis agent configured (created={installed['created']}, unknown_file_execution=False)")
+
+    PHASE='analysis-tool-refresh'
+    if args.refresh_analysis_tools:
+        from lab.register_analysis import refresh_existing as refresh_analysis_tools
+        refreshed = refresh_analysis_tools(request, token,server_name='analysis_lab_performance' if os.environ.get('ARTEX_PERFORMANCE_MODE')=='true' else 'analysis_lab')
+        print(f"Existing analysis tool discovery refreshed (tools={refreshed['tools']}); owner agent configuration preserved")
+
+    if args.enable_analysis_lab:
+        from lab.register_analysis import register as register_analysis
+        analysis = register_analysis(request, token)
+        print(f"Experimental analysis MCP registered (tools={analysis['tools']}, unknown_file_execution=False)")
+
     if args.enable_lab_preflight:
         from lab.register_mcp import register
         result = register(request, token)
@@ -271,5 +364,12 @@ if __name__ == "__main__":
     try:
         raise SystemExit(main())
     except Exception as exc:
-        print(f"ERROR: {exc}", file=sys.stderr)
+        text=str(exc)
+        match=re.search(r'HTTP ([0-9]{3})',text)
+        diagnosis={'phase':PHASE,'category':type(exc).__name__,'http_status':int(match.group(1)) if match else None,
+            'owner_config_conflict':any(marker in text.lower() for marker in ('owner review','owner-disabled','conflicting','ambiguous')),
+            'catalog_mismatch':'discovery mismatch' in text.lower(),'provisioning_incomplete':'bootstrap incomplete' in text.lower()}
+        if LAST_REQUEST and re.fullmatch(r'/api/[a-zA-Z0-9_/-]+',LAST_REQUEST[1]):diagnosis['last_api_method']=LAST_REQUEST[0];diagnosis['last_api_path']=LAST_REQUEST[1]
+        print('::error title=Trusted application bootstrap::'+json.dumps(diagnosis,sort_keys=True),file=sys.stderr)
+        print('ERROR: trusted bootstrap failed; private details withheld', file=sys.stderr)
         raise SystemExit(1)

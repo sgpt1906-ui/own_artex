@@ -1,0 +1,10 @@
+# BUILD ONLY / UNVERIFIED; never substituted for an existing reviewed worker.
+ARG TOOLBOX_PYTHON_BASE=python:3.12.12-slim-bookworm
+FROM ${TOOLBOX_PYTHON_BASE}
+ENV PYTHONDONTWRITEBYTECODE=1 PYTHONUNBUFFERED=1 PIP_NO_CACHE_DIR=1
+WORKDIR /opt/toolbox
+COPY scripts/lab/requirements-static-toolbox.txt ./requirements.txt
+RUN pip install --no-cache-dir --only-binary=:all: -r requirements.txt
+COPY scripts/lab/static_toolbox_worker.py scripts/lab/triage.yar ./
+USER 65532:65532
+ENTRYPOINT ["python", "-I", "-B", "/opt/toolbox/static_toolbox_worker.py"]

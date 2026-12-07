@@ -1,0 +1,13 @@
+# Current-source Go/UI and narrow MCP client on the reviewed runtime tool image.
+# Verification and explicit ephemeral performance sessions only; never published.
+FROM artex-source-build:test AS source
+FROM ghcr.io/sgpt1906-ui/own_artex:latest
+COPY --from=source /out/artex /app/artex
+COPY scripts/lab/client.py scripts/lab/mcp_server.py scripts/lab/analysis_mcp.py scripts/lab/quarantine.py /app/lab/
+# Skills must match the current source, not the older runtime base image.
+COPY skills/ /app/skills/
+COPY scripts/tools/artex_toolbox.py /usr/local/bin/artex-toolbox
+COPY server/capabilities/catalog.json /usr/local/bin/artex-tool-catalog.json
+RUN chmod 0755 /usr/local/bin/artex-toolbox
+ARG ARTEX_REVISION
+LABEL org.opencontainers.image.revision=$ARTEX_REVISION

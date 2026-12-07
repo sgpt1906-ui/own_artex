@@ -1,0 +1,71 @@
+name: Allocated private harmless Android session (disabled until reviewed)
+run-name: Allocated harmless Android ${{ inputs.session_id }}
+on:
+  workflow_dispatch:
+    inputs:
+      session_id:
+        description: Controller-reserved canonical UUID4; never include credentials or sample names
+        required: true
+        type: string
+      expected_sha:
+        description: Exact reviewed source SHA; job refuses a moved branch
+        required: true
+        type: string
+      confirm_harmless_fixture:
+        description: Repository-owned fixture only; no submitted APK execution
+        type: boolean
+        required: true
+        default: false
+permissions:
+  contents: read
+# No concurrency group: allocation admission belongs to reviewed controller policy.
+# Provider account/concurrency/job-duration limits still apply.
+jobs:
+  worker:
+    if: vars.ARTEX_ALLOCATED_ANDROID_ENABLED == 'true' && github.actor == github.repository_owner && inputs.confirm_harmless_fixture == true && github.sha == inputs.expected_sha
+    runs-on: ubuntu-24.04
+    timeout-minutes: 360
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - name: Join narrowly authorized private worker network
+        uses: tailscale/github-action@064b10558093f38325e838ddea35486bdc6b1d5c
+        with:
+          log-mode: quiet
+          args: --accept-dns=false --accept-routes=false
+          oauth-client-id: ${{ secrets.TS_FIXTURE_OAUTH_CLIENT_ID }}
+          oauth-secret: ${{ secrets.TS_FIXTURE_OAUTH_CLIENT_SECRET }}
+          tags: ${{ vars.ARTEX_ALLOCATED_ANDROID_TAG }}
+          hostname: artex-allocated-${{ github.run_id }}-${{ github.run_attempt }}
+      - name: Write only session-scoped worker authority
+        env:
+          ARTEX_WORKER_DERIVATION_KEY: ${{ secrets.ARTEX_WORKER_DERIVATION_KEY }}
+          ARTEX_ALLOCATED_CONTROLLER_ORIGIN: ${{ vars.ARTEX_ALLOCATED_CONTROLLER_ORIGIN }}
+          ARTEX_ALLOCATED_SESSION: ${{ inputs.session_id }}
+        run: python3 scripts/lab/prepare_allocated_worker.py --session-id "$ARTEX_ALLOCATED_SESSION" --output "$RUNNER_TEMP/allocated-worker.json"
+      - name: Enforce actual allocation requirements before fixture ingress
+        run: |
+          sudo chown root:"$(id -gn)" /dev/kvm
+          sudo chmod 0660 /dev/kvm
+          python3 scripts/lab/preflight.py --profile android-preflight
+      - name: Serve repository-owned fixture actions in a clean emulator
+        uses: ReactiveCircus/android-emulator-runner@4c44018e59b437e86cdfc41da381398f93ed8808
+        with:
+          api-level: 35
+          target: default
+          arch: x86_64
+          cores: 2
+          ram-size: 4096M
+          disk-size: 4G
+          emulator-boot-timeout: 600
+          emulator-options: -no-window -gpu swiftshader_indirect -no-snapshot-load -no-snapshot-save -noaudio -no-boot-anim -camera-back none
+          script: python3 scripts/lab/android_session_worker.py --config "$RUNNER_TEMP/allocated-worker.json" --seconds 18000
+      - name: Remove private worker authority and local fixture evidence
+        if: always()
+        run: |
+          rm -f "$RUNNER_TEMP/allocated-worker.json"
+          rm -rf .lab-state/android-fixture
+# BUILD ONLY / UNVERIFIED. Requires independent matching derivation secret,
+# reviewed immutable scheduler ref, a reachable private controller and narrow
+# tailnet ACLs. No PAT/Drive credentials, sample inputs or public artifacts.

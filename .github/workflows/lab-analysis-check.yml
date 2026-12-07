@@ -1,0 +1,67 @@
+name: Verify integrated private analysis pipeline (harmless fixtures)
+on:
+  workflow_dispatch:
+  push:
+    branches: [arena/e83b5908-own-artex]
+    paths: ["scripts/lab/**", "Dockerfile.lab-analysis", "Dockerfile.lab-current-app", ".github/workflows/lab-analysis-check.yml"]
+permissions:
+  contents: read
+jobs:
+  pipeline:
+    if: github.repository == 'sgpt1906-ui/own_artex' && github.actor == github.repository_owner && (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/arena/e83b5908-own-artex')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - name: Combined private-journal, HTTP, MCP and restore checks
+        run: python3 -m unittest discover -s scripts/lab -p 'test_*.py'
+      - name: Build isolated controller image
+        run: |
+          docker build -f Dockerfile.lab-analysis -t artex-lab-analysis:test .
+          docker build -f Dockerfile.lab-static -t artex-lab-static:test .
+      - name: Real caller and controller container boundary proof
+        run: sudo python3 scripts/lab/analysis_container_test.py
+      - name: Install encryption and transport tools
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends rclone
+          curl -fsSL -o /tmp/age.tar.gz https://github.com/FiloSottile/age/releases/download/v1.4.0/age-v1.4.0-linux-amd64.tar.gz
+          echo '63d2f666efd5456eff86c956449ecb322f2b6eb6c5a5af4714ebb318650867cd  /tmp/age.tar.gz' | sha256sum -c -
+          tar -xzf /tmp/age.tar.gz -C /tmp
+          sudo install -m 0755 /tmp/age/age /tmp/age/age-keygen /usr/local/bin/
+          rm -rf /tmp/age /tmp/age.tar.gz
+      - name: Real encrypted checkpoint and restore without cloud credentials
+        run: python3 scripts/lab/evidence_roundtrip_test.py
+# No PAT, Drive credentials, sample input, public artifacts or caches.
+  actual-artex:
+    if: github.repository == 'sgpt1906-ui/own_artex' && github.actor == github.repository_owner && (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/arena/e83b5908-own-artex')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    permissions:
+      contents: read
+      packages: read
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - name: Prepare reviewed runtime images
+        run: |
+          docker pull ghcr.io/sgpt1906-ui/own_artex:latest
+          docker pull postgres:16-alpine@sha256:f2f98726820d0342055351c6e9d36e705f5bfffb3dd53ff556325114b08afb6d
+          docker build -f Dockerfile.lab-analysis -t artex-lab-analysis:test .
+      - name: Build current-source binary and embedded UI without publishing
+        run: |
+          docker build --target build --build-arg ARTEX_REVISION="$GITHUB_SHA" -t artex-source-build:test .
+          docker build -f Dockerfile.lab-current-app --build-arg ARTEX_REVISION="$GITHUB_SHA" -t artex-analysis-current:test .
+      - name: Verify dedicated agent and Chromium UI in disposable current-source ARTEX
+        env:
+          ARTEX_TEST_APP_IMAGE: artex-analysis-current:test
+          ARTEX_BROWSER_FIXTURE: 'true'
+        run: sudo --preserve-env=ARTEX_TEST_APP_IMAGE,ARTEX_BROWSER_FIXTURE python3 scripts/lab/analysis_runtime_test.py

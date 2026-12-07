@@ -18,6 +18,8 @@ import (
 
 func (s *Server) platformTools() []actool.CoreTool {
 	return []actool.CoreTool{
+		s.toolCapabilityCatalog(),
+		s.toolCapabilityInventory(),
 		s.toolMCPStatus(),
 		s.toolAskOperator(),
 		s.toolCreateSkill(),
@@ -32,6 +34,7 @@ func (s *Server) platformTools() []actool.CoreTool {
 
 // platformToolKeys are the tool keys the Auto agent gets bound by default.
 var platformToolKeys = []string{
+	"capability_catalog", "capability_inventory",
 	"create_skill", "update_skill_file",
 	"create_custom_tool", "update_custom_tool",
 	"create_mcp", "update_mcp",
@@ -293,7 +296,7 @@ func (s *Server) toolMCPStatus() actool.CoreTool {
 				}
 				b.WriteByte('\n')
 			}
-			b.WriteString("If a server you need is DOWN, tell the operator in your final report instead of working around it.")
+			b.WriteString("If a server you need is DOWN, report degraded capability and use a permitted available alternative when suitable. Never silently enable owner-disabled servers or bypass access policy.")
 			return actool.Text(b.String()), nil
 		})
 }

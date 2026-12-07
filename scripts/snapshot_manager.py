@@ -14,7 +14,8 @@ import fcntl
 import hashlib
 import json
 import os
-from pathlib import Path
+from pathlib import Path, PurePosixPath
+import posixpath
 import re
 import shutil
 import subprocess
@@ -56,15 +57,77 @@ def maybe_sudo() -> list[str]:
 
 
 def verify_safe_tar(archive: Path) -> None:
+    # Real task-local package trees include ../ relative links (npm .bin),
+    # which are safe only when their lexical target stays in the same task.
+    # Never follow links while checking; inspect the complete member set first.
+    def safe_name(name):
+        path = PurePosixPath(name)
+        if path.is_absolute() or ".." in path.parts or not path.parts:
+            raise RuntimeError("Unsafe tar member path rejected")
+        return str(path)
+
+    def scope(name):
+        parts = PurePosixPath(name).parts
+        if len(parts) >= 3 and parts[:2] == ("data", "tasks"):
+            return parts[:3]
+        if len(parts) >= 2 and parts[0] == "skills":
+            return parts[:2]
+        return parts[:1]
+
     with tarfile.open(archive, "r:*") as tf:
-        for member in tf.getmembers():
-            name = member.name
-            if name.startswith("/") or ".." in Path(name).parts:
-                raise RuntimeError(f"Unsafe tar member path rejected: {name!r}")
+        members = {}
+        for member in tf:
+            name = safe_name(member.name)
+            if name in members:
+                raise RuntimeError("Duplicate tar member path rejected")
+            if not (member.isfile() or member.isdir() or member.issym() or member.islnk()):
+                raise RuntimeError("Special tar member rejected")
+            members[name] = member
+            if len(members) > 200000:
+                raise RuntimeError("Snapshot tar member budget exceeded")
+        for name, member in members.items():
+            for parent in PurePosixPath(name).parents:
+                parent_member = members.get(str(parent))
+                if parent_member is not None and not parent_member.isdir():
+                    raise RuntimeError("Tar member beneath a non-directory/link rejected")
             if member.issym() or member.islnk():
-                link = member.linkname
-                if link.startswith("/") or ".." in Path(link).parts:
-                    raise RuntimeError(f"Unsafe tar symlink target rejected: {name!r} -> {link!r}")
+                if not member.linkname or PurePosixPath(member.linkname).is_absolute():
+                    raise RuntimeError("Unsafe absolute/empty tar link rejected")
+                target = (posixpath.normpath(posixpath.join(posixpath.dirname(name), member.linkname))
+                          if member.issym() else safe_name(member.linkname))
+                if target == ".." or target.startswith("../") or scope(name) != scope(target):
+                    raise RuntimeError("Tar link left its task/skill/archive-root boundary")
+                # A safe lexical target must not traverse another archive link;
+                # otherwise a second link could pivot its resolution elsewhere.
+                for parent in (PurePosixPath(target), *PurePosixPath(target).parents):
+                    target_member = members.get(str(parent))
+                    if target_member is not None and (target_member.issym() or target_member.islnk()):
+                        raise RuntimeError("Tar link chain/pivot rejected")
+                if member.islnk():
+                    target_member = members.get(target)
+                    if target_member is None or not target_member.isfile():
+                        raise RuntimeError("Tar hard link must name an archived regular file")
+
+
+def extract_verified_bundle(archive: Path, destination: Path) -> None:
+    # Bundle extraction starts in a new directory; the nested task archive is
+    # separately validated before the existing filesystem restore step.
+    verify_safe_tar(archive)
+    if destination.is_symlink() or not destination.is_dir() or any(destination.iterdir()):
+        raise RuntimeError("empty non-symlink bundle destination required")
+    with tarfile.open(archive, "r:*") as tf:
+        if hasattr(tarfile, "data_filter"):
+            tf.extractall(destination, filter="data")
+        else:
+            # Older Python lacks extraction filters. The validator above rejects
+            # links/pivots/escapes/special files; strip ownership/set-id metadata
+            # explicitly rather than invoking an unsupported keyword argument.
+            members = tf.getmembers()
+            for member in members:
+                member.mode &= 0o777
+                member.uid, member.gid = os.getuid(), os.getgid()
+                member.uname = member.gname = ""
+            tf.extractall(destination, members=members)
 
 
 def rclone_base(rclone_cfg: Path) -> list[str]:
@@ -245,6 +308,27 @@ def save_snapshot(args: argparse.Namespace) -> int:
             enc_size = encrypted_path.stat().st_size
             sha_path.write_text(f"{enc_sha}  {encrypted_path.name}\n")
 
+            # Keep only ciphertext outside TemporaryDirectory before any network
+            # upload. A failed Drive transfer must not erase the last snapshot.
+            # No automatic alternate cloud/artifact upload: that changes the
+            # owner's storage/trust boundary. Hosted runner disposal still loses
+            # this local recovery copy unless the owner retrieves it beforehand.
+            recovery = Path(os.environ.get("ARTEX_SNAPSHOT_RECOVERY_DIR", "/tmp/artex-snapshot-recovery"))
+            recovery.mkdir(mode=0o700, parents=True, exist_ok=True)
+            recovery_info = recovery.lstat()
+            if (not recovery.is_dir() or recovery.is_symlink()
+                    or recovery_info.st_uid != os.getuid() or recovery_info.st_mode & 0o077):
+                raise RuntimeError("Recovery directory must be private and owned by the snapshot process")
+            for source in (encrypted_path, sha_path):
+                destination = recovery / source.name
+                with source.open("rb") as reader, destination.open("xb") as writer:
+                    os.chmod(destination, 0o600)
+                    shutil.copyfileobj(reader, writer)
+                    writer.flush()
+                    os.fsync(writer.fileno())
+            print(f"LOCAL_ENCRYPTED_RECOVERY {encrypted_path.name}; not a durable remote-save receipt")
+
+            check_storage_capacity(rclone_cfg, remote_dir, enc_size, reserve_snapshots=1)
             snaps_remote = remote_path(remote_dir, "snapshots")
             run([*rclone_base(rclone_cfg), "mkdir", snaps_remote])
             run([*rclone_base(rclone_cfg), "copyto", str(encrypted_path), f"{snaps_remote}/{encrypted_path.name}"])
@@ -266,18 +350,25 @@ def save_snapshot(args: argparse.Namespace) -> int:
             latest_path.write_text(json.dumps(latest_doc, indent=2) + "\n")
             run([*rclone_base(rclone_cfg), "copyto", str(latest_path), remote_path(remote_dir, "latest.json")])
 
-            prune_snapshots(rclone_cfg, snaps_remote, keep=args.keep, active_filename=encrypted_path.name)
+            prune_snapshots(rclone_cfg, snaps_remote, keep=args.keep, active_filename=encrypted_path.name,
+                            permanent_delete=args.permanent_retention)
+            # Only a fully published remote snapshot permits local ciphertext
+            # cleanup. Retain failed attempts; never treat them as latest.json.
+            for source in (encrypted_path, sha_path):
+                (recovery / source.name).unlink(missing_ok=True)
             print(f"SAVED {snap_id} ({args.kind}, {enc_size} bytes)")
     return 0
 
 
-def prune_snapshots(rclone_cfg: Path, snaps_remote: str, *, keep: int, active_filename: str) -> None:
+def prune_snapshots(rclone_cfg: Path, snaps_remote: str, *, keep: int, active_filename: str,
+                    permanent_delete: bool = False) -> None:
     if keep <= 0:
         return
     res = run([*rclone_base(rclone_cfg), "lsjson", snaps_remote], capture=True)
     items = json.loads(res.stdout or "[]")
     archives = sorted(
-        [i for i in items if not i.get("IsDir") and i["Name"].startswith("artex-state-") and i["Name"].endswith(".tar.age")],
+        [i for i in items if not i.get("IsDir") and re.fullmatch(
+            r"artex-state-[0-9]{8}T[0-9]{6}Z(?:-[0-9]+)?\.tar\.age", i.get("Name", ""))],
         key=lambda i: i["Name"],
         reverse=True,
     )
@@ -285,8 +376,19 @@ def prune_snapshots(rclone_cfg: Path, snaps_remote: str, *, keep: int, active_fi
         name = old["Name"]
         if name == active_filename:
             continue
-        subprocess.run([*rclone_base(rclone_cfg), "deletefile", f"{snaps_remote}/{name}"], check=False)
-        subprocess.run([*rclone_base(rclone_cfg), "deletefile", f"{snaps_remote}/{name}.sha256"], check=False)
+        # Permanent removal is an explicit owner opt-in and applies only to
+        # expired, strictly named application snapshots. Never empty Drive trash.
+        options = ["--drive-use-trash=false"] if permanent_delete else []
+        removed = subprocess.run([*rclone_base(rclone_cfg), *options, "deletefile", f"{snaps_remote}/{name}"],
+                                 capture_output=True, text=True, check=False)
+        if removed.returncode:
+            print("WARNING: expired snapshot retention failed; latest published snapshot remains unchanged")
+            continue
+        checksum = subprocess.run([*rclone_base(rclone_cfg), *options, "deletefile", f"{snaps_remote}/{name}.sha256"],
+                                  capture_output=True, text=True, check=False)
+        if checksum.returncode:
+            print("WARNING: expired snapshot checksum cleanup failed")
+    print("RETENTION_MODE " + ("owner-opted-in-permanent" if permanent_delete else "trash-may-still-consume-quota"))
 
 
 def restore_snapshot(args: argparse.Namespace) -> int:
@@ -328,8 +430,7 @@ def restore_snapshot(args: argparse.Namespace) -> int:
         verify_safe_tar(bundle_tar)
         extract_dir = tmp_dir / "extracted"
         extract_dir.mkdir(mode=0o700)
-        with tarfile.open(bundle_tar, "r:*") as tf:
-            tf.extractall(extract_dir)
+        extract_verified_bundle(bundle_tar, extract_dir)
 
         manifest = json.loads((extract_dir / "manifest.json").read_text())
         allowed_files = {'db.dump', 'files.tar.gz', 'lab-broker.db'}
@@ -381,9 +482,60 @@ def restore_snapshot(args: argparse.Namespace) -> int:
     return 0
 
 
+def check_storage_capacity(rclone_cfg: Path, remote_dir: str, snapshot_size: int | None = None,
+                           reserve_snapshots: int = 2) -> dict:
+    """Fail before a session/upload when known Drive capacity is insufficient.
+
+    This check never prunes, empties trash or treats a tiny probe as proof that a
+    large snapshot fits. Reserve two main snapshots plus headroom; analysis state
+    needs additional capacity and future growth still cannot be guaranteed.
+    """
+    remote_name = remote_dir.split(":", 1)[0] + ":"
+    quota = subprocess.run([*rclone_base(rclone_cfg), "about", remote_name, "--json"],
+                           capture_output=True, text=True, timeout=90)
+    if quota.returncode:
+        raise RuntimeError("Drive quota check failed; session not safe to start (run storage diagnostic)")
+    data = json.loads(quota.stdout)
+    free = data.get("free")
+    if type(free) is not int or free < 0:
+        raise RuntimeError("Drive free capacity unavailable; cannot attest checkpoint headroom")
+    if snapshot_size is None:
+        pointer = subprocess.run([*rclone_base(rclone_cfg), "cat", remote_path(remote_dir, "latest.json"),
+                                  "--head", "65536"], capture_output=True, text=True, timeout=90)
+        if pointer.returncode == 0:
+            latest = json.loads(pointer.stdout)
+            snapshot_size = latest.get("size")
+            if type(snapshot_size) is not int or snapshot_size <= 0:
+                raise RuntimeError("Latest snapshot size missing/invalid; capacity cannot be estimated")
+        else:
+            # A missing pointer may be a first installation, but an existing
+            # unreadable pointer must never silently become a fresh install.
+            entries = subprocess.run([*rclone_base(rclone_cfg), "lsjson", remote_dir,
+                                      "--files-only", "--include", "latest.json"],
+                                     capture_output=True, text=True, timeout=90)
+            if entries.returncode or json.loads(entries.stdout or "[]"):
+                raise RuntimeError("Latest snapshot metadata unreadable; capacity cannot be estimated")
+            snapshot_size = 256 * 1024 * 1024
+    if reserve_snapshots not in (1, 2):
+        raise RuntimeError("one or two snapshot reserve required")
+    required = reserve_snapshots * snapshot_size + 64 * 1024 * 1024
+    result = {"free_bytes": free, "required_bytes": required,
+              "main_snapshot_estimate_bytes": snapshot_size, "reserve_snapshots": reserve_snapshots,
+              "additional_analysis_capacity_reserved": False}
+    print("STORAGE_CAPACITY " + json.dumps(result, sort_keys=True))
+    if free < required:
+        raise RuntimeError("Insufficient Drive capacity for checkpoint/final-save headroom; "
+                           "free storage or provision another approved remote before starting. "
+                           "Trashed files still consume quota; nothing was deleted automatically.")
+    return result
+
+
 def control_cmd(args: argparse.Namespace) -> int:
     rclone_cfg = Path(args.rclone_config)
     marker = remote_path(args.remote_dir, "control/stop-requested.json")
+    if args.action == "check-storage":
+        check_storage_capacity(rclone_cfg, args.remote_dir)
+        return 0
     if args.action == "request-stop":
         with tempfile.TemporaryDirectory() as tmp:
             p = Path(tmp) / "stop-requested.json"
@@ -441,13 +593,16 @@ def build_parser() -> argparse.ArgumentParser:
     sp_save.add_argument("--age-recipient", required=True)
     sp_save.add_argument("--keep", "--retention", dest="keep", type=int, default=12)
     sp_save.add_argument("--run-id", default=os.environ.get("GITHUB_RUN_ID", ""))
+    sp_save.add_argument("--permanent-retention", action="store_true",
+                         default=os.environ.get("ARTEX_SNAPSHOT_PERMANENT_RETENTION", "false").lower() == "true",
+                         help="Owner opt-in: permanently delete expired strictly named ARTEX snapshots beyond retention, never the active snapshot or whole trash")
 
     sp_restore = sub.add_parser("restore", parents=[common])
     sp_restore.add_argument("--age-identity", "--age-identity-file", dest="age_identity", required=True)
     sp_restore.add_argument("--confirm-fresh-install", action="store_true")
 
     sp_ctrl = sub.add_parser("control", parents=[common])
-    sp_ctrl.add_argument("action", choices=["request-stop", "check-stop", "clear-stop", "check-remote", "save-url"])
+    sp_ctrl.add_argument("action", choices=["request-stop", "check-stop", "clear-stop", "check-remote", "check-storage", "save-url"])
     sp_ctrl.add_argument("--reason", default="")
     sp_ctrl.add_argument("--file", default="")
 

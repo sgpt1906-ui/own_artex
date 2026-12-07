@@ -32,6 +32,13 @@ func (t *ToolSet) intentContext(ctx context.Context, id, before int64, limit int
 		refs = append(refs, compactPlanningContinuation(n))
 	}
 	out := map[string]any{"intent_id": id, "references": refs, "total": total, "has_more": more, "instruction": "These are the existing evidence/checkpoint nodes explicitly referenced by your assigned intent, fetched independently of the global graph window. Read their complete node_detail before relying on summaries. If a file Read is truncated, that is not proof the source is absent: use the referenced full graph evidence or an available authorized paginated reader. Do not guess alternate filenames, repeat the same truncated read, invent missing input, or broaden scope. Superseded/dismissed evidence needs current validation."}
+	var payload struct {
+		Requirements *IntentExecutionRequirements `json:"execution_requirements"`
+	}
+	if json.Unmarshal(intent.Payload, &payload) == nil && payload.Requirements != nil && payload.Requirements.validate() == nil {
+		out["execution_requirements"] = payload.Requirements
+		out["execution_requirements_note"] = "Planning prerequisites only; not runtime readiness, automatic backend routing or permission to execute. Existing task authorization and deadlines govern."
+	}
 	if more && len(ids) > 0 {
 		out["next_before"] = ids[len(ids)-1]
 	}

@@ -127,6 +127,12 @@ func compactIntents(ns []*db.Node, parentsOf, yieldsOf map[int64][]int64) []map[
 		} else if tg, ok := p["target_id"]; ok && tg != nil && tg != "" {
 			m["asset_ids"] = []any{tg}
 		}
+		if requirements, ok := p["execution_requirements"].(map[string]any); ok {
+			m["has_execution_requirements"] = true
+			if backend, ok := requirements["backend"].(string); ok {
+				m["execution_backend_hint"] = truncOutput(backend, 64)
+			}
+		}
 		if ps := parentsOf[n.ID]; len(ps) > 0 {
 			m["parents"] = ps // upstream: which nodes this intent derived from (multiple facts can jointly produce one intent)
 		}
@@ -239,7 +245,7 @@ func (t *ToolSet) SetNotifyFinding(fn func(int64, string)) { t.notifyFinding = f
 // EnrichTrigger is the enrichment engine seen from the tool layer (see package
 // enrich). Kept as an interface here to avoid coupling agent → enrich.
 type EnrichTrigger interface {
-	ResolveDomain(id int64, host string)
+	ResolveDomain(ctx context.Context, id int64, host string)
 	ProbeSite(ctx context.Context, id int64, url string)
 }
 
@@ -1376,6 +1382,7 @@ type intentItem struct {
 	Gains        []json.RawMessage `json:"gains"`
 	Consumes     []json.RawMessage `json:"consumes"`
 	WaitForLease bool              `json:"wait_for_lease,omitempty"`
+	ExecutionRequirements *IntentExecutionRequirements `json:"execution_requirements,omitempty"`
 }
 
 // addOneIntent creates one intent node, links its upstream lineage, and returns the id.
@@ -1387,6 +1394,9 @@ type intentItem struct {
 func (t *ToolSet) addOneIntent(it intentItem) (int64, error) {
 	if strings.TrimSpace(it.Summary) == "" {
 		return 0, fmt.Errorf("summary must not be empty")
+	}
+	if err := it.ExecutionRequirements.validate(); err != nil {
+		return 0, err
 	}
 	if err := t.checkClosedHypothesis(it); err != nil {
 		return 0, err
@@ -1435,6 +1445,9 @@ func (t *ToolSet) addOneIntent(it intentItem) (int64, error) {
 		}
 	}
 	payload := map[string]any{"summary": it.Summary}
+	if it.ExecutionRequirements != nil {
+		payload["execution_requirements"] = it.ExecutionRequirements
+	}
 	if it.NotBefore != "" {
 		payload["not_before"] = it.NotBefore
 	}
@@ -1481,9 +1494,10 @@ func (t *ToolSet) addIntent() actool.CoreTool {
 		"★Batch preferred: put multiple new directions filtered in one round into the intents array in a single submission (saves round trips vs. one call per item). Returns an ids array, same length and order as intents (failed items get id=0, details in errors). For a single intent, omit intents and pass the top-level summary.\n"+
 		"Stateful targets: check mutation_leases / lease_status before dispatching a competing mutating intent on an already-leased host (prefer read-only work, wait, or kill_work if stale).",
 		obj(map[string]any{
-			"intents":        map[string]any{"type": "array", "description": "[Prefer this] array of exploration directions to add, processed in order. Each element has the same fields as the top-level ones below (summary/asset_ids/parent_ids/priority). The returned ids match this array in length and order.", "items": map[string]any{"type": "object"}},
+			"intents":        map[string]any{"type": "array", "description": "[Prefer this] array of exploration directions to add, processed in order. Each element has the same fields as the top-level ones below (summary/asset_ids/parent_ids/priority/execution_requirements). The returned ids match this array in length and order.", "items": map[string]any{"type": "object"}},
 			"summary":        str("[single] one sentence describing this exploration direction: what to do + why. Just write the direction clearly; asset ids are not required."),
 			"asset_ids":      map[string]any{"type": "array", "items": map[string]any{"type": "integer"}, "description": "the [target asset ids] this direction tests/attacks (**pass whenever possible**, 0/1/many; these are asset ids from list_assets, not exploration node ids): which assets (sites/endpoints/parameters/hosts etc.) this direction targets. Whenever the direction revolves around concrete assets, be sure to pass them — it is the structured marker of 'which targets this exploration hits', used for coverage dedup and linking the intent into the asset lineage. Leave empty only for pure global recon with truly no concrete target assets."},
+			"execution_requirements": IntentExecutionRequirementsSchema(),
 			"not_before":     str("Optional RFC3339 time; do not execute this intent before it is due."),
 			"parent_ids":     map[string]any{"type": "array", "items": map[string]any{"type": "integer"}, "description": "upstream anchor ids (optional, 0/1/many): which [confirmed fact/finding] nodes this direction is synthesized from. **Only existing fact/finding node ids may be passed — not intents/goals/hints** — an intent must anchor on confirmed knowledge, finding-driven rather than planned out of thin air. Pass several when multiple facts jointly produce one new intent; leave empty for a top-level brand-new recon direction (it is automatically attached to the task's origin fact)."},
 			"priority":       intp("priority 0-10, default 5"),
@@ -1689,6 +1703,20 @@ func (t *ToolSet) proveGoal() actool.CoreTool {
 				}
 				if !okAct {
 					return actool.Errorf(fmt.Sprintf("prove_goal refused (fail-closed): fact %d is not backed by a matching recorded activity in this task. Goal %d stays open.", ev, goal)), nil
+				}
+				// Every evidence line of a tool_output fact must be in the tool
+				// result it is tied to, checked again here so a fact stored
+				// before that rule, or by any other path, cannot carry free text.
+				if !wantOperator {
+					evidenceRaw, _ := fp["evidence"].(string)
+					quoted, fits := factQuotedLines(evidenceRaw)
+					holds, err := t.ts.ToolResultContainsQuotedLines(actID, quoted)
+					if err != nil {
+						return actool.Errorf(fmt.Sprintf("prove_goal refused (fail-closed): fact %d evidence verification unavailable (%v). Goal %d stays open.", ev, err, goal)), nil
+					}
+					if !fits || len(quoted) == 0 || !holds {
+						return actool.Errorf(fmt.Sprintf("prove_goal refused (fail-closed): a line of fact %d's evidence is not in the tool result it is tied to. Goal %d stays open: record a fact whose every evidence line quotes that tool output verbatim.", ev, goal)), nil
+					}
 				}
 				// For operator_input facts, prevent a benign real operator quote in
 				// evidence from smuggling an unrelated summary claim (e.g. "admin access
@@ -2007,6 +2035,23 @@ func factEvidenceLines(evidence string) []string {
 	return out
 }
 
+// factQuotedLines returns every non-blank line of a fact's evidence, trimmed,
+// once each. A tool_output fact is tied to a tool result only when that result
+// holds all of them (db.EvidenceLinesIn). ok is false when the evidence has
+// more than factEvidenceMaxLines such lines.
+func factQuotedLines(evidence string) (lines []string, ok bool) {
+	seen := map[string]bool{}
+	for raw := range strings.SplitSeq(evidence, "\n") {
+		line := strings.TrimSpace(raw)
+		if line == "" || seen[line] {
+			continue
+		}
+		seen[line] = true
+		lines = append(lines, line)
+	}
+	return lines, len(lines) <= factEvidenceMaxLines
+}
+
 // factProvenance can identify an activity in this intent. A shared-recorder
 // text match cannot establish which task sent an exchange.
 func (t *ToolSet) factProvenance(source, evidence string, intent int64) (status string, activityID int64, note string) {
@@ -2025,9 +2070,19 @@ func (t *ToolSet) factProvenance(source, evidence string, intent int64) (status 
 		return factProvenanceOperator, id, ""
 	}
 	if source == factSourceToolOutput {
-		id, _, ok, err := t.ts.ToolResultActivityContainingEvidence(intent, lines)
+		quoted, fits := factQuotedLines(evidence)
+		if !fits {
+			return factProvenanceUnverified, 0, fmt.Sprintf("evidence has more than %d lines; quote only the few output lines that prove the fact, each exactly as the tool printed it", factEvidenceMaxLines)
+		}
+		id, _, ok, echoed, incomplete, err := t.ts.ToolResultActivityContainingEvidence(intent, lines, quoted)
 		if err != nil {
 			return factProvenanceUnverified, 0, "the recorded tool activity could not be read, so the evidence is unverified"
+		}
+		if echoed {
+			return factProvenanceUnverified, 0, "the quoted tool output also appears in the input of an earlier tool call of this task (a heredoc, echo, printf, or a file written and read back), and text written into a tool's input is not an observation; quote output the tool produced, not text it was given"
+		}
+		if incomplete {
+			return factProvenanceUnverified, 0, "a line of the evidence is not in the recorded tool_result that holds the rest: every evidence line must quote that one tool output verbatim (a line under 12 characters must be a whole output line); put the command and any commentary in detail, not in evidence"
 		}
 		if !ok {
 			return factProvenanceUnverified, 0, "evidence does not quote any line of this intent's recorded tool_result activity; quote the tool output verbatim instead of paraphrasing it"
@@ -2101,6 +2156,20 @@ func (t *ToolSet) recordOneFact(it factItem, defaultIntent int64) (int64, error)
 			confidence = "inferred"
 		}
 	}
+	// A tool_output fact the server tied to a recorded tool_result of this intent
+	// is an observation the server itself verified: factProvenance returns
+	// factProvenanceRecorded for source=tool_output only when every evidence line
+	// is in one tool_result and none was echoed from a tool input. When the caller
+	// left the confidence empty, set it to observed so the fact can prove a goal:
+	// prove_goal already accepts exactly this shape (source tool_output, provenance
+	// recorded_activity), so the "observed" label is the only thing the model still
+	// has to supply, and the item schema marks confidence optional. The source and
+	// provenance checks keep inference, target_response, third_party_intel,
+	// operator_input and unverified ties out; a confidence the caller set stays as
+	// given.
+	if confidence == "" && source == factSourceToolOutput && prov == factProvenanceRecorded {
+		confidence = "observed"
+	}
 	payload := map[string]any{"summary": it.Summary, "source": source, "provenance": prov}
 	if it.Outcome != "" && it.Outcome != "verified" && it.Outcome != "negative" && it.Outcome != "blocked" && it.Outcome != "incomplete" {
 		return 0, fmt.Errorf("invalid fact outcome")
@@ -2156,10 +2225,10 @@ func (t *ToolSet) recordFact() actool.CoreTool {
 		"⚠️Multiple observations from one exploration must be [consolidated into ONE fact], not split into many; whenever they can be merged into one fact, use one: summary = a one-sentence summary of this conclusion, detail = the related details (may contain multiple concrete items). Example: a fingerprinting intent → one fact {summary:'identified the tech stack and response characteristics of site X', detail:'nginx 1.25 / Vue3 / 200 / title=.. / body_len=..'}, rather than one fact each for status code, fingerprint, and title. One intent usually produces exactly one fact; splitting too finely bloats the graph endlessly.\n"+
 		"★facts is the only parameter: facts:[{...}] with one item per [mutually distinct] conclusion, usually exactly one item. Returns an ids array, same length and order as facts. An item without intent_id is linked to the intent you are running.\n"+
 		"⚠️Write only conclusions you [actually saw] in tool output — don't extrapolate. evidence and confidence keep inaccurate conclusions from polluting the graph:\n"+
-		"  · evidence = [one line] of key evidence supporting this conclusion (the command + the one or two most proving output lines), **keep it brief** — details belong in detail; don't paste large output blocks here.\n"+
+		"  · evidence = [one line] of key evidence supporting this conclusion: the one or two most proving output lines, copied verbatim from one tool output, **keep it brief**; the command and other details belong in detail, and large output blocks do not belong here.\n"+
 		"  · confidence = observed (seen directly in output) | inferred (inferred from phenomena).\n"+
 		"  · source = where the content came from: target_response (content the target itself returned: page bodies, headers, error messages, banners, even when a tool fetched it) | tool_output (a tool's own result about the target: port states, scanner verdicts, status codes, timings) | third_party_intel (OSINT, CVE databases, public reports) | operator_input (given by the human operator) |       inference (your own reasoning; the default when omitted). Any other value is refused.\n"+
-		"  · **evidence is checked against this intent's recorded activity**: quote the output verbatim. Shell and other free-text tool output can relay a target's words and cannot prove a goal by themselves. For operator_input, quote the operator's message to this intent.\n"+
+		"  · **evidence is checked against this intent's recorded activity**: every evidence line must appear verbatim in the one tool output it quotes (a line under 12 characters must be a whole output line), and text you wrote into a tool's input does not count. Shell and other free-text tool output can relay a target's words and cannot prove a goal by themselves. For operator_input, quote the operator's message to this intent.\n"+
 		"  · **Negative conclusions** (not injectable / port closed / no entry found, etc.) state only \"observation + tentative reading\" — state what you actually saw; whether to abandon the direction is for the planner to decide globally; always provide evidence, mark inferred when the means weren't exhausted or the evidence is weak (including probed only once, looks-like), and mark observed only when truly exhausted and directly seen."+
 		recordFactContractNote,
 		recordFactSchema(),

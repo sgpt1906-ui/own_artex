@@ -1,6 +1,12 @@
 # own_artex Setup & Operations Guide
 
-Follow these one-time steps to configure encrypted Google Drive backups, Tailscale Funnel exposure, and GitHub Actions Secrets/Variables for `sgpt1906-ui/own_artex`.
+Follow these one-time steps to configure encrypted Google Drive backups, private Tailscale access (default `serve-http`; public Funnel is optional), and GitHub Actions Secrets/Variables for `sgpt1906-ui/own_artex`.
+
+> **Current restart gate (December 7):** the prior session has ended and its old
+> URL is not live. Drive capacity was below one snapshot; free sufficient space
+> or approve a scoped cleanup before starting another stateful session. New
+> application/capability source remains untested and undeployed. See
+> [delivery status](DELIVERY_STATUS_2026-12-07.md) and the storage sections below.
 
 > **Public vs. Private Repository Note**
 > Check **Settings → General → Danger Zone** if you intend for `sgpt1906-ui/own_artex` to be public or private.
@@ -39,12 +45,21 @@ Keep a backup copy of `artex-snapshot.key` in your password manager. Without it,
 
 ---
 
-## Step 3: Configure Tailscale Funnel & Auth Credentials
+## Step 3: Configure Private Tailscale Access & Auth Credentials
 
-1. In the [Tailscale Admin Console](https://login.tailscale.com/admin/dns):
-   - Enable **MagicDNS**.
-   - Enable **HTTPS Certificates**.
-2. Under **Access Controls (ACL)**, ensure `tag:artex` exists and has the `funnel` node attribute:
+1. For default **`serve-http`**, connect your client device (including your phone)
+   to the permitted tailnet, enable **MagicDNS**, and allow that client to reach
+   the ARTEX node on **TCP 80** under your tailnet policy. Use the exact generated
+   **`http://`** address, not an old `https://` bookmark. Transport is encrypted by
+   Tailscale, but this is not browser TLS. An authenticated peer check is not
+   proof that your own phone has the correct client/DNS/ACL configuration.
+2. Only if explicitly selecting private HTTPS **`serve`** or public HTTPS
+   **`funnel`**, enable **HTTPS Certificates** in the
+   [Tailscale Admin Console](https://login.tailscale.com/admin/dns) and resolve
+   certificate provisioning failures before relying on that mode. There is no
+   silent TLS downgrade. **Funnel is public exposure**, not required for private
+   access. For Funnel only, ensure `tag:artex` has the `funnel` node attribute
+   (private modes still need their own appropriate ACL/tag policy):
    ```json
    {
      "tagOwners": {
@@ -93,7 +108,7 @@ Open your repository on GitHub: **Settings → Secrets and variables → Actions
 | :--- | :--- | :--- |
 | `ARTEX_DRIVE_REMOTE` | `gdrive:own_artex_state` | Drive remote & folder path for snapshots, stop signal, and `current-url.txt`. |
 | `ARTEX_DRIVE_RETENTION` | `24` | Number of historical snapshots retained in Drive. |
-| `TS_HOSTNAME` | `artex` | Tailscale node hostname (`https://<TS_HOSTNAME>.<tailnet>.ts.net`). |
+| `TS_HOSTNAME` | `artex` | Tailscale node hostname; use the generated URL's exact scheme for the selected mode, not a guessed HTTPS address. |
 | `TS_OAUTH_TAG` | `tag:artex` | Tailscale ACL tag assigned to ephemeral OAuth keys. |
 
 ---
@@ -118,3 +133,141 @@ Open your repository on GitHub: **Settings → Secrets and variables → Actions
    - Every **10 minutes**, an encrypted checkpoint (`pg_dump` + `data/` + `keys/` + `skills/`) is pushed to Google Drive while scans continue running.
    - At **345 minutes** (5h 45m), the workflow automatically closes Tailscale, stops `artex`, saves a final quiesced snapshot, and cleans up.
    - To stop earlier and save immediately, trigger **Actions → Stop & Save ARTEX Session → Run workflow**—the running session will detect the signal within ~15 seconds, save cleanly, and exit.
+
+
+## Reliable session access (7 December 2026)
+
+The default session access mode is now **serve-http**: private HTTP inside an
+encrypted Tailscale network, without depending on the failing certificate
+service. This is not public access and not browser HTTPS. No HTTPS verification
+is disabled, and selecting HTTPS explicitly will still require working TLS.
+
+1. Open Run ARTEX Session in GitHub Actions. For the unmerged custom build,
+   select branch `arena/e83b5908-own-artex` and enable performance_host_mode.
+2. Choose `serve-http`, keep the URL out of public summaries, and wait for
+   the session watch-loop step. Restore/build can take several minutes.
+3. On the computer/phone, connect Tailscale to the same tailnet and enable its
+   DNS/MagicDNS support. The device must be permitted to reach the server's
+   tag on TCP/80 by the tailnet access policy. A logged-in Tailscale app alone
+   does not prove that permission.
+4. Read `own_artex_state/current-url.txt` privately in Drive. Use the **new**
+   `http://...-http....ts.net` URL exactly, not an old saved HTTPS URL.
+   Each performance session gets a new hostname.
+5. Log in with ARTEX's configured administrator password. Do not paste that
+   password or provider keys into GitHub logs, issues, or this chat.
+6. The link stops serving after Stop & Save or session expiry. Check the run's
+   status before treating a saved Drive link as live.
+
+Independent desktop Chromium has reached/authenticated/rendered this access
+mode. Your own phone's connectivity and tailnet ACLs require a real device
+observation; server-side success cannot prove those client-side conditions.
+
+## Four-key Numes setup (implemented source; not yet deployed/validated)
+
+Add secrets NUMES_API_KEY_1 through NUMES_API_KEY_4 in GitHub repository Actions
+secrets. Keep them out of chat, code and workflow input text. The legacy
+NUMES_API_KEY remains a slot-1 fallback. With apply_numes_config enabled,
+bootstrap upserts stable managed profiles and enables the existing pool settings.
+
+Optional numes_role_keys explicitly binds Auto/Planner/Worker/Pentest to slots
+1/2/3/4; it is off by default to preserve existing owner bindings. This is not a
+four-way load balancer. Optional NUMES_MODEL, NUMES_CONTEXT_WINDOW_K,
+NUMES_MAX_TOKENS, NUMES_RATE_PER_SECOND and NUMES_RATE_PER_MINUTE repository
+variables override the template with values verified against your provider.
+Keys and limits are not automatically checked against the provider during setup.
+
+### Snapshot upload failure boundary
+
+Session run `47828122064` passed the independent access check earlier but ended
+with failed periodic and final Drive uploads on December 7. Its latest runtime
+state is **not confirmed durable**; do not equate the earlier successful restore
+or access proof with a successful final save. The provider failure cause has not
+been established from the available logs. Do not assume that session is live.
+
+New source retains the age-encrypted main snapshot plus checksum in private
+`/tmp/artex-snapshot-recovery` before attempting upload (override with
+`ARTEX_SNAPSHOT_RECOVERY_DIR`). It removes that pair only after publishing the
+remote snapshot. This is not an alternative remote backup: ephemeral runner
+disposal still destroys local recovery copies. No plaintext, identity key or
+credential is placed there; no GitHub artifact upload is enabled. An owner must
+retrieve ciphertext before disposal or provide an approved durable recovery
+volume. Analysis-state persistence is separate and is not covered by this main
+snapshot recovery copy. This change is source-only and unvalidated.
+
+#### Confirmed session storage blocker (December 7, 19:20 IST)
+
+The owner-dispatched session-only diagnostic `47834783227` succeeded without
+starting ARTEX. It reported 281,152,385 free bytes out of 16,106,127,360 total;
+8,028,675,143 bytes were in trash. A non-secret run-scoped upload and exact-file
+cleanup succeeded. The latest main snapshot is 322,497,003 bytes, larger than
+available capacity. This establishes a storage blocker independently of tailnet
+access or authentication. Do not empty the user's trash automatically.
+
+Drive `latest.json` still points to `20261207T132940Z-47828122064`, a periodic
+checkpoint published at about 19:00 IST. The matching archive exists and its
+listed size agrees with the pointer. This was metadata inspection, not download,
+checksum verification, decryption or restore verification. Changes after that
+checkpoint are not confirmed saved.
+
+New startup and pre-upload checks require two estimated main snapshots plus
+64 MiB headroom (712,102,870 bytes for the current snapshot). They fail closed
+if quota or existing pointer metadata cannot be read. This is a minimum reserve,
+not a guarantee against growth or concurrent account usage; analysis evidence
+requires additional capacity. The first-install estimate is 256 MiB per main
+snapshot. The check does not delete snapshots or empty trash. Owner action is
+required to free quota or configure an approved Drive remote with sufficient
+capacity. Seven mocked session-capacity cases passed under the explicit
+session-fix testing exception; no integrated application tests/builds ran.
+
+Retention deletes old snapshots through rclone's normal Drive behavior, which
+can move them to trash instead of reclaiming quota. Review retention and account
+capacity together; never infer that a successful retention pass freed bytes.
+
+#### Task-local package trees across restore
+
+The restore validator now allows normal npm-style `../package/cli.js` symlinks
+only when the normalized target remains within the same task directory (or the
+same bundled skill for skill links). It rejects absolute links, cross-task or
+cross-root links, link chains/pivots, members beneath links, special files and
+duplicate member paths. Hard links must refer to an archived regular file within
+the same boundary. This does not establish that task content is trustworthy.
+Python acquisitions now request copied virtual-environment interpreters rather
+than absolute system-interpreter symlinks; existing old absolute links are not
+silently rewritten. Interpreter/OS ABI compatibility remains a provisioning
+concern, not a restore guarantee.
+
+Bundle extraction uses Python's data filter where available; older Python gets
+the same prior archive validation plus stripped ownership/set-id metadata. A
+synthetic npm link was extracted and read as inert text, never executed. The
+session-only suite now has **20 passing cases**, including storage headroom and
+link/escape checks. The initial attempt exposed the sandbox's older Python not
+supporting the `filter` keyword; the compatibility fallback was added and the
+suite rerun successfully. This does not validate acquired tools or the integrated
+application. No broader tests/builds/deployments ran.
+
+Capacity reservation is two main snapshots plus 64 MiB **before startup**, but
+one actual encrypted snapshot plus 64 MiB before each upload. The upload must be
+able to consume the reserve startup made for it; requiring two again at final
+save would wrongly reject an upload that fits. Capacity is still not reserved
+against other account users, and trash-based retention still requires quota
+maintenance. The optional storage watch reads quota for at most 1800 seconds,
+never starts ARTEX and does not share the live-session writer lock.
+
+#### Optional future retention that actually reclaims storage
+
+The session input `permanent_snapshot_retention` defaults to **false**. Selecting
+true is explicit owner authorization for irreversible removal of expired,
+strictly named ARTEX main snapshots beyond `ARTEX_DRIVE_RETENTION`; the just
+published active snapshot is always protected. The equivalent manual save flag
+is `--permanent-retention`. Unrelated names, folders, analysis evidence and the
+Drive trash as a whole are outside this feature's scope. It never invokes
+rclone cleanup or Drive empty-trash. Deletion errors do not invalidate an already
+published snapshot pointer, and private provider error bodies are not printed.
+
+This affects future expiry of non-trashed snapshots; it does **not** reclaim
+already trashed backups. Existing trash still requires separately scoped owner
+approval/action. Metadata-only inspection found old trashed ARTEX archives in
+the snapshot folder, so a cleanup need not touch unrelated Drive items. No
+permanent deletion was performed. Three additional mocked session-retention
+safety cases passed (23 session-only cases total); no remote deletion was used
+for those tests and no application/acquisition tests ran.

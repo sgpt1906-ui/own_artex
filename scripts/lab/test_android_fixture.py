@@ -21,6 +21,15 @@ class SnapshotTests(unittest.TestCase):
                 fixture.emulator_snapshot('load', 'fixture')
             command.assert_called_once()
 
+    def test_snapshot_reconnect_resets_only_host_adb_transport(self):
+        with patch.object(fixture,'command',return_value=b'') as command:
+            fixture.reconnect_after_snapshot()
+            self.assertEqual([call.args for call in command.call_args_list],[('adb','kill-server'),('adb','start-server'),('adb','wait-for-device')])
+            self.assertEqual(command.call_args.kwargs['timeout'],180)
+        with patch.object(fixture,'command',side_effect=[b'',b'',subprocess.TimeoutExpired('adb',180)]) as command:
+            with self.assertRaises(subprocess.TimeoutExpired):fixture.reconnect_after_snapshot()
+            self.assertEqual(command.call_count,3)
+
     def test_ready_requires_boot_and_package_service(self):
         with patch.object(fixture, 'command', side_effect=[b'1\n', b'package:/system/framework/framework-res.apk\n']):
             fixture.wait_android_ready(seconds=1)

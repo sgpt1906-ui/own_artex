@@ -3,22 +3,52 @@ name: Run ARTEX Session (6h)
 on:
   workflow_dispatch:
     inputs:
+      storage_diagnostic_only:
+        description: "Session repair only: quota and tiny non-secret upload/delete probe; does not start ARTEX or run application tests"
+        type: boolean
+        required: false
+        default: false
+      storage_watch_seconds:
+        description: "Optional read-only quota watch after storage diagnostic, 0..1800 seconds; never starts a session"
+        required: false
+        default: "0"
+      performance_host_mode:
+        description: "Owner accepts disposable unisolated/shared-tag workers; derive session credentials from existing bootstrap, no new repository secrets/vars"
+        type: boolean
+        required: false
+        default: false
+      github_models_fallback:
+        description: "Add a session-lived GitHub Models provider using models:read token; quotas/availability still apply"
+        type: boolean
+        required: false
+        default: false
       session_minutes:
         description: "Max runtime in minutes before auto-save & shutdown (max 345 to finish safely before GitHub's 360m cutoff)"
         required: false
-        default: "345"
+        default: "240"
+      permanent_snapshot_retention:
+        description: "IRREVERSIBLE owner opt-in: permanently remove expired ARTEX snapshots beyond retention; does not empty existing Drive trash"
+        type: boolean
+        required: false
+        default: false
       checkpoint_interval_minutes:
         description: "Periodic encrypted Google Drive checkpoint interval in minutes"
         required: false
         default: "10"
       tailscale_mode:
-        description: "Tailscale exposure mode: funnel (public HTTPS URL) or serve (private tailnet only)"
+        description: "Default: private HTTP over encrypted Tailscale (Tailscale required on device). serve requires working HTTPS certificates; funnel is public HTTPS"
         required: false
-        default: "serve"
+        default: "serve-http"
         type: choice
         options:
           - funnel
           - serve
+          - serve-http
+      prefetch_funnel_certificate:
+        description: "Unverified opt-in certificate warm-up before public Funnel exposure; never falls back to private Serve"
+        type: boolean
+        required: false
+        default: false
       confirm_fresh_install:
         description: "Allow starting an empty database ONLY if Google Drive has no existing snapshot yet"
         required: false
@@ -29,11 +59,43 @@ on:
         required: false
         default: true
         type: boolean
+      numes_role_keys:
+        description: "Explicitly bind Auto/Planner/Worker/Pentest to Numes slots 1/2/3/4; requires all four keys and apply_numes_config"
+        type: boolean
+        required: false
+        default: false
       enable_lab_preflight:
         description: "Enable the isolated caller-only lab broker and register its four harmless preflight tools (not sample execution)"
         required: false
         default: false
         type: boolean
+      enable_analysis_experimental:
+        description: "Experimental private static/fixture overlay; submitted workers require additional explicit dynamic source/ACL gates"
+        type: boolean
+        required: false
+        default: false
+      analysis_worker_mode:
+        description: "UNVERIFIED private worker allocation; additionally requires reviewed ingress SHA, ACL policy, matching independent secrets and child-workflow gates"
+        type: choice
+        required: false
+        default: none
+        options: [none, fixture, static, both]
+      analysis_dynamic_mode:
+        description: "Submitted-file workers: explicit reviewed source/ACL gates required; Windows runs directly on an unisolated host with a filtered token"
+        type: choice
+        required: false
+        default: none
+        options: [none, android, windows, both, android-network, network-both]
+      analysis_static_plan_tools:
+        description: "UNVERIFIED deterministic supplemental parser selection for new static plans; requires a separately configured toolbox worker"
+        type: boolean
+        required: false
+        default: false
+      analysis_allow_empty:
+        description: "Permit first-install analysis state only if dedicated encrypted evidence locator is absent"
+        type: boolean
+        required: false
+        default: false
       image_tag:
         description: "GHCR image tag to run"
         required: false
@@ -47,15 +109,17 @@ on:
 permissions:
   contents: read
   packages: read
+  models: read
+  actions: write
 
 # Single-writer global lock: never run two live sessions against the same Drive state.
 concurrency:
-  group: own-artex-live-session
+  group: ${{ inputs.storage_diagnostic_only == true && 'own-artex-storage-diagnostic' || 'own-artex-live-session' }}
   cancel-in-progress: false
 
 jobs:
   run-artex:
-    if: github.repository == 'sgpt1906-ui/own_artex' && github.actor == github.repository_owner && github.ref == 'refs/heads/main'
+    if: inputs.storage_diagnostic_only != true && github.repository == 'sgpt1906-ui/own_artex' && github.actor == github.repository_owner && (github.ref == 'refs/heads/main' || (github.ref == 'refs/heads/arena/e83b5908-own-artex' && inputs.performance_host_mode == true))
     name: ARTEX Live Session
     runs-on: ubuntu-24.04
     timeout-minutes: 360
@@ -63,11 +127,18 @@ jobs:
       ARTEX_COMPOSE_FILE: docker-compose.deploy.yml
       ARTEX_DRIVE_REMOTE: ${{ vars.ARTEX_DRIVE_REMOTE || 'gdrive:own_artex_state' }}
       ARTEX_DRIVE_RETENTION: ${{ vars.ARTEX_DRIVE_RETENTION || '24' }}
+      ARTEX_SNAPSHOT_PERMANENT_RETENTION: ${{ inputs.permanent_snapshot_retention }}
       TS_HOSTNAME: ${{ vars.TS_HOSTNAME || 'artex' }}
+      ARTEX_PERFORMANCE_MODE: ${{ inputs.performance_host_mode }}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           persist-credentials: false
+
+      - name: Stage trusted bundled skills before encrypted restore
+        run: |
+          mkdir -m 700 "$RUNNER_TEMP/artex-bundled-source"
+          git archive HEAD skills | tar -x -C "$RUNNER_TEMP/artex-bundled-source"
 
       - name: Validate required secrets & inputs
         env:
@@ -80,6 +151,10 @@ jobs:
           TS_OAUTH_CLIENT_SECRET: ${{ secrets.TS_OAUTH_CLIENT_SECRET }}
           SESSION_MINUTES: ${{ inputs.session_minutes }}
           CKPT_MINUTES: ${{ inputs.checkpoint_interval_minutes }}
+          ENABLE_ANALYSIS: ${{ inputs.enable_analysis_experimental }}
+          WORKER_MODE: ${{ inputs.analysis_worker_mode }}
+          DYNAMIC_MODE: ${{ inputs.analysis_dynamic_mode }}
+          TAILSCALE_MODE: ${{ inputs.tailscale_mode }}
         run: |
           python3 - <<'PY'
           import base64, os, re, sys
@@ -125,6 +200,13 @@ jobs:
           c_min = os.environ["CKPT_MINUTES"]
           if not c_min.isdigit() or not (1 <= int(c_min) <= 120):
               fail("inputs", f"checkpoint_interval_minutes must be an integer 1..120 (got {c_min!r}).")
+          if os.environ.get('ARTEX_PERFORMANCE_MODE')=='true':
+              if (os.environ.get('ENABLE_ANALYSIS')!='true' or os.environ.get('WORKER_MODE')!='none'
+                      or os.environ.get('DYNAMIC_MODE') not in ('android','windows','both','android-network','network-both')
+                      or os.environ.get('TAILSCALE_MODE')!='serve-http'):
+                  fail('performance policy','Select analysis enabled, worker mode none, a dynamic profile, and explicit serve-http. Local static triage remains enabled.')
+              if not os.environ.get('TS_OAUTH_CLIENT_SECRET') or not os.environ.get('TS_OAUTH_CLIENT_ID'):
+                  fail('performance policy','Existing OAuth enrollment authority is required; it never enters payload processes.')
           print("Secrets & inputs validated OK")
           PY
 
@@ -164,6 +246,10 @@ jobs:
             echo "ARTEX_LAB_CONTROL_IMAGE=ghcr.io/${owner}/own_artex-lab-control:${tag}"
           } >> "$GITHUB_ENV"
 
+          if [ "$ARTEX_PERFORMANCE_MODE" = true ]; then
+            TS_HOSTNAME="artex-p${GITHUB_RUN_ID}-http"
+            echo "TS_HOSTNAME=$TS_HOSTNAME" >> "$GITHUB_ENV"
+          fi
           pg_pw="$(openssl rand -hex 24)"
           runner_tok="$(openssl rand -hex 24)"
           echo "::add-mask::$pg_pw"
@@ -241,9 +327,23 @@ jobs:
             echo "ARTEX_SNAPSHOT_AGE_IDENTITY_FILE=/tmp/artex-age.key"
           } >> "$GITHUB_ENV"
 
+      - name: Refuse stateful startup without Drive checkpoint capacity
+        run: |
+          python3 scripts/snapshot_manager.py control check-storage \
+            --remote "$ARTEX_DRIVE_REMOTE" \
+            --rclone-config "$ARTEX_RCLONE_CONFIG"
+
       - name: Pull container images
         run: |
           docker compose -f "$ARTEX_COMPOSE_FILE" --profile build-only --profile tailscale pull
+
+      - name: Build current-source performance application without publishing
+        if: inputs.performance_host_mode
+        run: |
+          docker build --target build --build-arg ARTEX_REVISION="$GITHUB_SHA" -t artex-source-build:test .
+          docker build -f Dockerfile.lab-current-app --build-arg ARTEX_REVISION="$GITHUB_SHA" -t artex-performance-app:session .
+          python3 scripts/lab/verify_current_app.py --image artex-performance-app:session
+          echo "ARTEX_IMAGE=artex-performance-app:session" >> "$GITHUB_ENV"
 
       - name: Restore encrypted state from Google Drive (before starting ARTEX)
         env:
@@ -282,6 +382,12 @@ jobs:
           # Only permit final Drive save during teardown once restore is verified.
           touch /tmp/artex-restore-ok
 
+      - name: Add newly bundled skills without overwriting restored owner edits
+        run: |
+          sudo python3 scripts/merge_bundled_skills.py \
+            --source "$RUNNER_TEMP/artex-bundled-source/skills" \
+            --destination "$PWD/skills"
+
       - name: Configure isolated lab preflight broker after successful restore
         if: inputs.enable_lab_preflight
         env:
@@ -296,15 +402,86 @@ jobs:
           docker compose -f /tmp/artex-compose-lab.json pull lab-broker
           docker compose -f /tmp/artex-compose-lab.json up -d lab-broker
 
+      - name: Restore and configure explicitly reviewed experimental analysis overlay
+        if: inputs.enable_analysis_experimental
+        env:
+          REVIEWED_ANALYSIS_SHA: ${{ vars.ARTEX_ANALYSIS_REVIEWED_SHA }}
+          ARTEX_DRIVE_RCLONE_CONFIG: ${{ secrets.ARTEX_DRIVE_RCLONE_CONFIG }}
+          ARTEX_SNAPSHOT_AGE_RECIPIENT: ${{ secrets.ARTEX_SNAPSHOT_AGE_RECIPIENT }}
+          ANALYSIS_ALLOW_EMPTY: ${{ inputs.analysis_allow_empty }}
+          ANALYSIS_WORKER_MODE: ${{ inputs.analysis_worker_mode }}
+          ANALYSIS_STATIC_PLAN_TOOLS: ${{ inputs.analysis_static_plan_tools }}
+          ANALYSIS_DYNAMIC_MODE: ${{ inputs.analysis_dynamic_mode }}
+          ARTEX_DYNAMIC_REVIEWED_SHA: ${{ vars.ARTEX_DYNAMIC_REVIEWED_SHA }}
+          ARTEX_WORKER_INGRESS_REVIEWED_SHA: ${{ vars.ARTEX_WORKER_INGRESS_REVIEWED_SHA }}
+          ARTEX_WORKER_ACL_REVIEWED: ${{ vars.ARTEX_WORKER_ACL_REVIEWED }}
+          ARTEX_WINDOWS_HOST_RISK_ACCEPTED: ${{ vars.ARTEX_WINDOWS_HOST_RISK_ACCEPTED }}
+        run: |
+          set -euo pipefail
+          if [ "$ARTEX_PERFORMANCE_MODE" != true ] && [ "$REVIEWED_ANALYSIS_SHA" != "$GITHUB_SHA" ]; then
+            echo "Experimental analysis is unreviewed for this immutable source revision; refusing activation."
+            exit 1
+          fi
+          image_revision="$(docker image inspect "$ARTEX_IMAGE" --format '{{ index .Config.Labels "org.opencontainers.image.revision" }}')"
+          if [ "$image_revision" != "$GITHUB_SHA" ]; then
+            echo "Experimental analysis requires an application image built from the exact reviewed source SHA."
+            exit 1
+          fi
+          analysis_state="/tmp/artex-analysis-state"
+          sudo install -d -m 0700 -o 10002 -g 10002 /tmp/artex-analysis-inbox
+          restore_flags=()
+          if [ "$ANALYSIS_ALLOW_EMPTY" = "true" ]; then restore_flags+=(--allow-empty); fi
+          RCLONE_CONFIG="$ARTEX_RCLONE_CONFIG" python3 scripts/lab/analysis_persistence.py restore             --state-dir "$analysis_state" --remote "$ARTEX_DRIVE_REMOTE"             --identity-file /tmp/artex-age.key "${restore_flags[@]}"
+          touch /tmp/artex-analysis-restore-ok
+          analysis_overlay_flags=()
+          case "$ANALYSIS_WORKER_MODE" in
+            none|'') ;;
+            static|fixture|both) analysis_overlay_flags+=(--worker-gateway "$ANALYSIS_WORKER_MODE") ;;
+            *) echo "Unsupported private worker configuration"; exit 1 ;;
+          esac
+          case "$ANALYSIS_DYNAMIC_MODE" in
+            none|'') ;;
+            android|windows|both|android-network|network-both)
+              analysis_overlay_flags+=(--dynamic-mode "$ANALYSIS_DYNAMIC_MODE")
+              if [ "$ANALYSIS_WORKER_MODE" = none ] || [ -z "$ANALYSIS_WORKER_MODE" ]; then
+                analysis_overlay_flags+=(--worker-gateway dynamic)
+              else
+                analysis_overlay_flags+=(--worker-gateway all)
+              fi
+              ;;
+            *) echo "Unsupported dynamic worker mode"; exit 1 ;;
+          esac
+          if [ "$ANALYSIS_STATIC_PLAN_TOOLS" = "true" ]; then analysis_overlay_flags+=(--enable-static-plan-tools); fi
+          sudo --preserve-env=ARTEX_PERFORMANCE_MODE,GITHUB_ACTOR,GITHUB_REPOSITORY,ARTEX_DRIVE_RCLONE_CONFIG,ARTEX_SNAPSHOT_AGE_RECIPIENT,ARTEX_IMAGE,ARTEX_RUNNER_IMAGE,ARTEX_WORKER_IMAGE,ARTEX_EGRESS_PROXY_IMAGE,ARTEX_LAB_CONTROL_IMAGE,GITHUB_SHA,ARTEX_DYNAMIC_REVIEWED_SHA,ARTEX_WORKER_INGRESS_REVIEWED_SHA,ARTEX_WORKER_ACL_REVIEWED,ARTEX_WINDOWS_HOST_RISK_ACCEPTED             python3 scripts/lab/prepare_analysis_overlay.py             --runtime-dir /tmp/artex-analysis-runtime --state-dir "$analysis_state"             --workspace /tmp/artex-analysis-inbox --base-compose "$ARTEX_COMPOSE_FILE"             --output /tmp/artex-compose-analysis.json --enable-plan-engine "${analysis_overlay_flags[@]}"
+          docker build -f Dockerfile.lab-analysis -t artex-lab-analysis:session .
+          docker build -f Dockerfile.lab-static -t artex-lab-static:test .
+          echo "ARTEX_COMPOSE_FILE=/tmp/artex-compose-analysis.json" >> "$GITHUB_ENV"
+          docker compose -f /tmp/artex-compose-analysis.json up -d lab-analysis
+          sudo python3 scripts/lab/start_host_service.py --runtime-dir /tmp/artex-analysis-runtime --state-dir "$analysis_state" --service static-daemon
+
       - name: Start ARTEX privately and bootstrap auth + LLM pool
         env:
           ARTEX_ADMIN_PASSWORD: ${{ secrets.ARTEX_ADMIN_PASSWORD }}
+          GITHUB_MODELS_TOKEN: ${{ inputs.github_models_fallback && github.token || '' }}
           NUMES_API_KEY: ${{ secrets.NUMES_API_KEY }}
+          NUMES_API_KEY_1: ${{ secrets.NUMES_API_KEY_1 }}
+          NUMES_API_KEY_2: ${{ secrets.NUMES_API_KEY_2 }}
+          NUMES_API_KEY_3: ${{ secrets.NUMES_API_KEY_3 }}
+          NUMES_API_KEY_4: ${{ secrets.NUMES_API_KEY_4 }}
+          NUMES_BIND_ROLE_KEYS: ${{ inputs.numes_role_keys }}
+          NUMES_MODEL: ${{ vars.NUMES_MODEL }}
+          NUMES_CONTEXT_WINDOW_K: ${{ vars.NUMES_CONTEXT_WINDOW_K }}
+          NUMES_MAX_TOKENS: ${{ vars.NUMES_MAX_TOKENS }}
+          NUMES_RATE_PER_SECOND: ${{ vars.NUMES_RATE_PER_SECOND }}
+          NUMES_RATE_PER_MINUTE: ${{ vars.NUMES_RATE_PER_MINUTE }}
           EXTRA_API_KEYS_JSON: ${{ secrets.EXTRA_API_KEYS_JSON }}
           APPLY_NUMES_CONFIG: ${{ inputs.apply_numes_config }}
           ENABLE_LAB_PREFLIGHT: ${{ inputs.enable_lab_preflight }}
+          ENABLE_ANALYSIS_EXPERIMENTAL: ${{ inputs.enable_analysis_experimental }}
         run: |
           set -euo pipefail
+          boot_phase=compose-start
+          trap 'rc=$?; echo "::error title=Session startup::phase=${boot_phase} exit=${rc}"; exit "$rc"' ERR
           docker compose -f "$ARTEX_COMPOSE_FILE" up -d artex-runner artex
 
           boot_flags=()
@@ -314,6 +491,10 @@ jobs:
           if [ "$ENABLE_LAB_PREFLIGHT" = "true" ]; then
             boot_flags+=(--enable-lab-preflight)
           fi
+          if [ "$ENABLE_ANALYSIS_EXPERIMENTAL" = "true" ]; then
+            boot_flags+=(--install-analysis-agent --refresh-analysis-tools)
+          fi
+          boot_phase=trusted-application-bootstrap
           python3 scripts/bootstrap-artex.py \
             --base-url "http://127.0.0.1:8787" \
             --container-name "$(docker compose -f "$ARTEX_COMPOSE_FILE" ps -q artex)" \
@@ -326,9 +507,17 @@ jobs:
           TS_OAUTH_CLIENT_SECRET: ${{ secrets.TS_OAUTH_CLIENT_SECRET }}
           TS_OAUTH_TAG: ${{ vars.TS_OAUTH_TAG || 'tag:artex' }}
           TS_EXPOSE_MODE: ${{ inputs.tailscale_mode }}
+          TS_PREFETCH_CERTIFICATE: ${{ inputs.prefetch_funnel_certificate }}
         run: |
           set -euo pipefail
-          ts_url="$(bash scripts/tailscale-up.sh)"
+          # Even a rejected startup gets bounded identity-free diagnostics.
+          if ! ts_url="$(bash scripts/tailscale-up.sh)"; then
+            python3 scripts/session_access_diagnostics.py \
+              --compose-file "$ARTEX_COMPOSE_FILE" --mode "$TS_EXPOSE_MODE" --github-notice || true
+            exit 1
+          fi
+          python3 scripts/session_access_diagnostics.py \
+            --compose-file "$ARTEX_COMPOSE_FILE" --mode "$TS_EXPOSE_MODE" --github-notice
           if [ "${{ inputs.show_url_in_summary }}" != "true" ]; then
             echo "::add-mask::$ts_url"
           fi
@@ -340,17 +529,56 @@ jobs:
             --file /tmp/artex-current-url.txt
 
           {
-            echo "### ARTEX Live Session Started"
+            echo "### ARTEX started internally — device access needs verification"
+            echo "- A successful startup is not proof that your browser can reach the Tailscale listener."
+            echo "- If Tailscale ping works but the UI times out, inspect the access diagnostics check annotation; do not repeatedly change DNS or bypass TLS validation."
+            echo "- Explicit serve-http avoids certificate issuance but still requires authorized tailnet TCP access. It is not browser HTTPS and is never selected automatically."
             echo "- Mode: \`${{ inputs.tailscale_mode }}\`"
             echo "- Max session duration: \`${{ inputs.session_minutes }}m\`"
             echo "- Checkpoint interval: \`${{ inputs.checkpoint_interval_minutes }}m\`"
             echo "- Private URL pointer saved in configured private storage."
             if [ "${{ inputs.show_url_in_summary }}" = "true" ]; then
-              echo "- Public URL: ${ts_url}"
+              echo "- Session URL: ${ts_url}"
             fi
           } >> "$GITHUB_STEP_SUMMARY"
 
-      - name: Run session watch loop (10m checkpoints + Stop & Save signal polling)
+      - name: Configure independently reviewed private worker allocation
+        if: inputs.enable_analysis_experimental && ((inputs.analysis_worker_mode != 'none' && inputs.analysis_worker_mode != '') || (inputs.analysis_dynamic_mode != 'none' && inputs.analysis_dynamic_mode != ''))
+        env:
+          ARTEX_PERFORMANCE_BOOTSTRAP_SEED: ${{ inputs.performance_host_mode && secrets.TS_OAUTH_CLIENT_SECRET || '' }}
+          ANALYSIS_WORKER_MODE: ${{ inputs.analysis_worker_mode }}
+          ANALYSIS_DYNAMIC_MODE: ${{ inputs.analysis_dynamic_mode }}
+          ARTEX_DYNAMIC_REVIEWED_SHA: ${{ vars.ARTEX_DYNAMIC_REVIEWED_SHA }}
+          ARTEX_WINDOWS_HOST_RISK_ACCEPTED: ${{ vars.ARTEX_WINDOWS_HOST_RISK_ACCEPTED }}
+          ARTEX_ANDROID_WORKER_DERIVATION_KEY: ${{ secrets.ARTEX_ANDROID_WORKER_DERIVATION_KEY }}
+          ARTEX_WINDOWS_WORKER_DERIVATION_KEY: ${{ secrets.ARTEX_WINDOWS_WORKER_DERIVATION_KEY }}
+          ARTEX_WORKER_INGRESS_REVIEWED_SHA: ${{ vars.ARTEX_WORKER_INGRESS_REVIEWED_SHA }}
+          ARTEX_WORKER_ACL_REVIEWED: ${{ vars.ARTEX_WORKER_ACL_REVIEWED }}
+          ARTEX_ALLOCATED_CONTROLLER_ORIGIN: ${{ vars.ARTEX_ALLOCATED_CONTROLLER_ORIGIN }}
+          ARTEX_STATIC_TOOLBOX_IMAGE: ${{ vars.ARTEX_STATIC_TOOLBOX_IMAGE }}
+          ARTEX_LAB_PAT: ${{ inputs.performance_host_mode && github.token || secrets.ARTEX_LAB_PAT }}
+          ARTEX_WORKER_DERIVATION_KEY: ${{ secrets.ARTEX_WORKER_DERIVATION_KEY }}
+          ARTEX_STATIC_WORKER_DERIVATION_KEY: ${{ secrets.ARTEX_STATIC_WORKER_DERIVATION_KEY }}
+        run: |
+          set -euo pipefail
+          if [ "$ARTEX_PERFORMANCE_MODE" = true ]; then
+            private_ip="$(docker compose -f "$ARTEX_COMPOSE_FILE" exec -T tailscale tailscale ip -4)"
+            export ARTEX_ALLOCATED_CONTROLLER_ORIGIN="http://${private_ip}:8793"
+          fi
+          sudo --preserve-env=ARTEX_PERFORMANCE_MODE,ARTEX_PERFORMANCE_BOOTSTRAP_SEED,GITHUB_ACTOR,GITHUB_RUN_ID,ARTEX_LAB_PAT,ARTEX_WORKER_DERIVATION_KEY,ARTEX_STATIC_WORKER_DERIVATION_KEY,ARTEX_WORKER_INGRESS_REVIEWED_SHA,ARTEX_WORKER_ACL_REVIEWED,ARTEX_ALLOCATED_CONTROLLER_ORIGIN,ARTEX_STATIC_TOOLBOX_IMAGE,GITHUB_SHA,GITHUB_REPOSITORY,GITHUB_REF_NAME,ARTEX_DYNAMIC_REVIEWED_SHA,ARTEX_WINDOWS_HOST_RISK_ACCEPTED,ARTEX_ANDROID_WORKER_DERIVATION_KEY,ARTEX_WINDOWS_WORKER_DERIVATION_KEY \
+            python3 scripts/lab/prepare_analysis_allocators.py --runtime-dir /tmp/artex-analysis-runtime --mode "${ANALYSIS_WORKER_MODE:-none}" --dynamic-mode "${ANALYSIS_DYNAMIC_MODE:-none}"
+          bash scripts/lab/configure_worker_ingress.sh enable
+          if [ "${ANALYSIS_DYNAMIC_MODE:-none}" != none ]; then
+            sudo python3 scripts/lab/start_host_service.py --runtime-dir /tmp/artex-analysis-runtime --state-dir /tmp/artex-analysis-state --service dynamic-allocator
+          fi
+          case "$ANALYSIS_WORKER_MODE" in
+            fixture|both) sudo python3 scripts/lab/start_host_service.py --runtime-dir /tmp/artex-analysis-runtime --state-dir /tmp/artex-analysis-state --service fixture-allocator ;;
+          esac
+          case "$ANALYSIS_WORKER_MODE" in
+            static|both) sudo python3 scripts/lab/start_host_service.py --runtime-dir /tmp/artex-analysis-runtime --state-dir /tmp/artex-analysis-state --service static-allocator ;;
+          esac
+
+      - name: Run session watch loop (configured periodic checkpoints + Stop & Save signal polling)
         env:
           ARTEX_SNAPSHOT_AGE_RECIPIENT: ${{ secrets.ARTEX_SNAPSHOT_AGE_RECIPIENT }}
         run: |
@@ -386,6 +614,9 @@ jobs:
                 --compose-file "$ARTEX_COMPOSE_FILE" \
                 --work-dir "$PWD" \
                 --retention "$ARTEX_DRIVE_RETENTION"
+              if [ -f /tmp/artex-analysis-restore-ok ]; then
+                sudo python3 scripts/lab/run_host_operation.py --operation checkpoint --runtime-dir /tmp/artex-analysis-runtime --state-dir /tmp/artex-analysis-state --remote "$ARTEX_DRIVE_REMOTE"
+              fi
               last_ckpt=$(date +%s)
             fi
 
@@ -408,8 +639,28 @@ jobs:
             echo "Stopping artex cleanly before final encrypted snapshot..."
             docker compose -f "$ARTEX_COMPOSE_FILE" stop -t 30 artex || true
             docker compose -f "$ARTEX_COMPOSE_FILE" stop -t 15 artex-runner || true
-            if [ "$ARTEX_COMPOSE_FILE" = /tmp/artex-compose-lab.json ]; then
+            if [ "${{ inputs.enable_lab_preflight }}" = "true" ]; then
               docker compose -f "$ARTEX_COMPOSE_FILE" stop -t 20 lab-broker || true
+            fi
+
+            if [ -f /tmp/artex-analysis-restore-ok ]; then
+              docker compose -f "$ARTEX_COMPOSE_FILE" stop -t 20 lab-analysis || true
+              analysis_stop_rc=0
+              for analysis_service in dynamic-allocator fixture-allocator static-allocator static-daemon; do
+                sudo python3 scripts/lab/stop_host_service.py --runtime-dir /tmp/artex-analysis-runtime --service "$analysis_service" --seconds 45
+                stopped_rc=$?
+                if [ "$stopped_rc" -ne 0 ]; then analysis_stop_rc="$stopped_rc"; echo "::error title=Analysis final quiesce::service=$analysis_service status=$stopped_rc"; fi
+              done
+              sudo python3 scripts/lab/run_host_operation.py --operation quiesce --runtime-dir /tmp/artex-analysis-runtime --state-dir /tmp/artex-analysis-state
+              quiesce_rc=$?
+              if [ "$quiesce_rc" -ne 0 ]; then echo "::error title=Analysis final quiesce::journal_status=$quiesce_rc"; fi
+              if [ "$quiesce_rc" -ne 0 ]; then analysis_stop_rc="$quiesce_rc"; fi
+              sudo python3 scripts/lab/run_host_operation.py --operation checkpoint --runtime-dir /tmp/artex-analysis-runtime --state-dir /tmp/artex-analysis-state --remote "$ARTEX_DRIVE_REMOTE"
+              analysis_save_rc=$?
+              if [ "$analysis_save_rc" -ne 0 ]; then echo "::error title=Analysis final persistence::save_status=$analysis_save_rc"; fi
+              if [ "$analysis_stop_rc" -ne 0 ]; then analysis_save_rc="$analysis_stop_rc"; fi
+            else
+              analysis_save_rc=0
             fi
 
             python3 scripts/snapshot_manager.py save \
@@ -421,6 +672,8 @@ jobs:
               --work-dir "$PWD" \
               --retention "$ARTEX_DRIVE_RETENTION"
             save_rc=$?
+            if [ "$save_rc" -ne 0 ]; then echo "::error title=Main final persistence::save_status=$save_rc"; fi
+            if [ "$analysis_save_rc" -ne 0 ]; then save_rc="$analysis_save_rc"; fi
 
             python3 scripts/snapshot_manager.py control clear-stop \
               --remote "$ARTEX_DRIVE_REMOTE" \
@@ -433,4 +686,29 @@ jobs:
           docker compose -f "$ARTEX_COMPOSE_FILE" --profile tailscale down --volumes --remove-orphans || true
           rm -rf /tmp/artex-rclone.conf /tmp/artex-age.key /tmp/artex-current-url.txt /tmp/artex-restore-ok .env data keys
           sudo rm -rf /tmp/artex-compose-lab.json "$RUNNER_TEMP/artex-lab-runtime" .lab-runtime-state
+          if [ "${save_rc:-1}" -eq 0 ]; then
+            sudo rm -rf /tmp/artex-analysis-runtime /tmp/artex-compose-analysis.json "/tmp/artex-analysis-state" /tmp/artex-analysis-inbox /tmp/artex-analysis-restore-ok
+          else
+            echo "A final save failed; private analysis state retained until runner disposal, never uploaded publicly."
+          fi
           exit "$save_rc"
+
+  session-storage-diagnostic:
+    if: inputs.storage_diagnostic_only == true && github.repository == 'sgpt1906-ui/own_artex' && github.actor == github.repository_owner
+    name: Session persistence repair diagnostic
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      - name: Install storage transport only
+        run: sudo apt-get update -qq && sudo apt-get install -y -qq rclone
+      - name: Check session persistence without starting application
+        env:
+          ARTEX_DRIVE_RCLONE_CONFIG: ${{ secrets.ARTEX_DRIVE_RCLONE_CONFIG }}
+          ARTEX_DRIVE_REMOTE: ${{ vars.ARTEX_DRIVE_REMOTE || 'gdrive:own_artex_state' }}
+          ARTEX_STORAGE_WATCH_SECONDS: ${{ inputs.storage_watch_seconds }}
+        run: python3 scripts/session_storage_diagnostic.py

@@ -1,0 +1,6 @@
+# BUILD ONLY: candidate exact versions; not installed or verified in this window.
+# Promotion requires reviewed wheels/hashes, license and image-boundary checks.
+pefile==2024.8.26
+lief==0.16.6
+capstone==5.0.6
+yara-python==4.5.4

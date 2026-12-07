@@ -41,6 +41,7 @@ def prepare_session(runtime, output, pat):
     # single-use key. Do not freeze its absent key during config resolution.
     # Preserve the placeholder, not a credential, for Compose's later read.
     value['services']['tailscale']['environment']['TS_AUTHKEY'] = '${TS_AUTHKEY:-}'
+    value['services']['tailscale']['environment']['TS_HOSTNAME'] = '${TS_HOSTNAME:-artex}'
     fd = os.open(output,os.O_WRONLY|os.O_CREAT|os.O_EXCL|getattr(os,'O_NOFOLLOW',0),0o600)
     with os.fdopen(fd,'w') as target:
         json.dump(value,target)

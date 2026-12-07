@@ -1,0 +1,49 @@
+name: Disposable performance allocation E2E (owned bytes only)
+on:
+  workflow_dispatch:
+    inputs:
+      confirm_owned_only:
+        type: boolean
+        required: true
+        default: false
+        description: Compile only fixed owned EXE/APK and exercise actual remote performance dispatch, actions and evidence; no production state
+  push:
+    branches: [arena/e83b5908-own-artex]
+    paths: [.github/workflows/lab-performance-e2e.yml]
+permissions:
+  contents: read
+  actions: write
+concurrency:
+  group: owned-performance-e2e
+  cancel-in-progress: false
+jobs:
+  controller:
+    if: github.repository == 'sgpt1906-ui/own_artex' && github.actor == github.repository_owner && inputs.confirm_owned_only == true
+    runs-on: ubuntu-24.04
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - uses: tailscale/github-action@064b10558093f38325e838ddea35486bdc6b1d5c
+        with:
+          log-mode: quiet
+          use-cache: false
+          oauth-client-id: ${{ secrets.TS_OAUTH_CLIENT_ID }}
+          oauth-secret: ${{ secrets.TS_OAUTH_CLIENT_SECRET }}
+          tags: tag:artex
+          hostname: artex-p${{ github.run_id }}-http
+      - name: Prepare only fixed owned compilation tools and parser/controller images
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends gcc-mingw-w64-x86-64
+          "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" 'platforms;android-35' 'build-tools;35.0.0' > /dev/null
+          docker build -f Dockerfile.lab-analysis -t artex-lab-analysis:test .
+          docker build -f Dockerfile.lab-static -t artex-lab-static:test .
+      - name: Actual scheduler dispatch through scoped gateway to disposable Windows and network Android
+        env:
+          ARTEX_LAB_PAT: ${{ github.token }}
+          ARTEX_PERFORMANCE_BOOTSTRAP_SEED: ${{ secrets.TS_OAUTH_CLIENT_SECRET }}
+        run: python3 scripts/lab/performance_e2e.py
+# Does not restore/mutate user Drive, start a production session or publish data.
+# Child jobs receive no PAT, Drive/provider key or bootstrap secret after ingress.

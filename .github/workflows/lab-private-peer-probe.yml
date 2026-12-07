@@ -1,0 +1,39 @@
+name: Independent private UI peer diagnostics
+run-name: Independent private UI peer diagnostics
+on:
+  workflow_dispatch:
+    inputs:
+      expected_sha:
+        type: string
+        required: true
+        description: Exact reviewed immutable source SHA; no private origin in dispatch metadata
+permissions:
+  contents: read
+concurrency:
+  group: artex-independent-private-peer-diagnostics
+  cancel-in-progress: false
+jobs:
+  probe:
+    if: github.actor == github.repository_owner && github.sha == inputs.expected_sha && vars.ARTEX_PRIVATE_PEER_PROBE_ENABLED == 'true' && vars.ARTEX_PRIVATE_PEER_PROBE_REVIEWED_SHA == github.sha
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - name: Join separate diagnostic-only peer identity
+        uses: tailscale/github-action@064b10558093f38325e838ddea35486bdc6b1d5c
+        with:
+          log-mode: quiet
+          use-cache: false
+          args: --accept-routes=false
+          oauth-client-id: ${{ secrets.TS_PROBE_OAUTH_CLIENT_ID }}
+          oauth-secret: ${{ secrets.TS_PROBE_OAUTH_CLIENT_SECRET }}
+          tags: ${{ vars.ARTEX_PRIVATE_PEER_PROBE_TAG }}
+          hostname: artex-peer-${{ github.run_id }}-${{ github.run_attempt }}
+      - name: Distinguish actual peer DNS TCP TLS and private HTTP readiness
+        env:
+          ARTEX_PRIVATE_UI_PROBE_ORIGIN: ${{ secrets.ARTEX_PRIVATE_UI_PROBE_ORIGIN }}
+        run: python3 scripts/session_peer_probe.py --github-notice
+# No Drive, PAT, model, user-data artifact, production mutation, certificate
+# bypass or public listener. This is not proof of a phone browser rendering.

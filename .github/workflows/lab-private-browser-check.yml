@@ -1,0 +1,82 @@
+name: Independent private browser (owned current-source fixture)
+on:
+  workflow_dispatch:
+    inputs:
+      confirm_owned_private_http:
+        description: Two ephemeral peers, private HTTP, generated evidence only; no user state, phone, HTTPS or ACL-isolation claim
+        type: boolean
+        required: true
+        default: false
+  push:
+    branches: [arena/e83b5908-own-artex]
+    paths: [.github/workflows/lab-private-browser-check.yml]
+permissions:
+  contents: read
+  packages: read
+concurrency:
+  group: owned-independent-private-browser
+  cancel-in-progress: false
+jobs:
+  host:
+    if: github.repository == 'sgpt1906-ui/own_artex' && github.actor == github.repository_owner && inputs.confirm_owned_private_http == true
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - uses: tailscale/github-action@064b10558093f38325e838ddea35486bdc6b1d5c
+        with:
+          log-mode: quiet
+          oauth-client-id: ${{ secrets.TS_OAUTH_CLIENT_ID }}
+          oauth-secret: ${{ secrets.TS_OAUTH_CLIENT_SECRET }}
+          tags: tag:artex
+          hostname: artex-bh-${{ github.run_id }}-${{ github.run_attempt }}
+      - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - name: Build only current-source application and disposable controller
+        run: |
+          docker pull ghcr.io/sgpt1906-ui/own_artex:latest
+          docker pull postgres:16-alpine@sha256:f2f98726820d0342055351c6e9d36e705f5bfffb3dd53ff556325114b08afb6d
+          docker build -f Dockerfile.lab-analysis -t artex-lab-analysis:test .
+          docker build --target build --build-arg ARTEX_REVISION="$GITHUB_SHA" -t artex-source-build:test .
+          docker build -f Dockerfile.lab-current-app --build-arg ARTEX_REVISION="$GITHUB_SHA" -t artex-analysis-current:test .
+      - name: Run local browser then await independently verified owned peer
+        env:
+          LAB_BROWSER_BOOTSTRAP_SEED: ${{ secrets.TS_OAUTH_CLIENT_SECRET }}
+          ARTEX_TEST_APP_IMAGE: artex-analysis-current:test
+          ARTEX_BROWSER_FIXTURE: 'true'
+          ARTEX_PRIVATE_BROWSER_HOST: 'true'
+        run: sudo --preserve-env=LAB_BROWSER_BOOTSTRAP_SEED,ARTEX_TEST_APP_IMAGE,ARTEX_BROWSER_FIXTURE,ARTEX_PRIVATE_BROWSER_HOST,GITHUB_RUN_ID,GITHUB_RUN_ATTEMPT python3 scripts/lab/analysis_runtime_test.py
+  peer:
+    if: github.repository == 'sgpt1906-ui/own_artex' && github.actor == github.repository_owner && inputs.confirm_owned_private_http == true
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - uses: tailscale/github-action@064b10558093f38325e838ddea35486bdc6b1d5c
+        with:
+          log-mode: quiet
+          oauth-client-id: ${{ secrets.TS_OAUTH_CLIENT_ID }}
+          oauth-secret: ${{ secrets.TS_OAUTH_CLIENT_SECRET }}
+          tags: tag:artex
+          hostname: artex-bp-${{ github.run_id }}-${{ github.run_attempt }}
+      - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - name: Prepare Chromium toolbox without application state
+        run: docker pull ghcr.io/sgpt1906-ui/own_artex:latest
+      - name: Verify actual private UI and live evidence from a separate runner
+        env:
+          LAB_BROWSER_BOOTSTRAP_SEED: ${{ secrets.TS_OAUTH_CLIENT_SECRET }}
+        run: python3 scripts/lab/private_browser_peer.py
+# Run-scoped generated password/session references only. OAuth/bootstrap never
+# enters application/browser containers. No PAT, Drive, model keys, submitted
+# payloads, public Serve/Funnel, published artifacts or production mutation.
