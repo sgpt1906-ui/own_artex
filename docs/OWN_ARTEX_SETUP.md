@@ -1,6 +1,12 @@
 # own_artex Setup & Operations Guide
 
-Follow these one-time steps to configure encrypted Google Drive backups, Tailscale Funnel exposure, and GitHub Actions Secrets/Variables for `sgpt1906-ui/own_artex`.
+Follow these one-time steps to configure encrypted Google Drive backups, private Tailscale access (default `serve-http`; public Funnel is optional), and GitHub Actions Secrets/Variables for `sgpt1906-ui/own_artex`.
+
+> **Current restart gate (December 7):** the prior session has ended and its old
+> URL is not live. Drive capacity was below one snapshot; free sufficient space
+> or approve a scoped cleanup before starting another stateful session. New
+> application/capability source remains untested and undeployed. See
+> [delivery status](DELIVERY_STATUS_2026-12-07.md) and the storage sections below.
 
 > **Public vs. Private Repository Note**
 > Check **Settings → General → Danger Zone** if you intend for `sgpt1906-ui/own_artex` to be public or private.
@@ -39,12 +45,21 @@ Keep a backup copy of `artex-snapshot.key` in your password manager. Without it,
 
 ---
 
-## Step 3: Configure Tailscale Funnel & Auth Credentials
+## Step 3: Configure Private Tailscale Access & Auth Credentials
 
-1. In the [Tailscale Admin Console](https://login.tailscale.com/admin/dns):
-   - Enable **MagicDNS**.
-   - Enable **HTTPS Certificates**.
-2. Under **Access Controls (ACL)**, ensure `tag:artex` exists and has the `funnel` node attribute:
+1. For default **`serve-http`**, connect your client device (including your phone)
+   to the permitted tailnet, enable **MagicDNS**, and allow that client to reach
+   the ARTEX node on **TCP 80** under your tailnet policy. Use the exact generated
+   **`http://`** address, not an old `https://` bookmark. Transport is encrypted by
+   Tailscale, but this is not browser TLS. An authenticated peer check is not
+   proof that your own phone has the correct client/DNS/ACL configuration.
+2. Only if explicitly selecting private HTTPS **`serve`** or public HTTPS
+   **`funnel`**, enable **HTTPS Certificates** in the
+   [Tailscale Admin Console](https://login.tailscale.com/admin/dns) and resolve
+   certificate provisioning failures before relying on that mode. There is no
+   silent TLS downgrade. **Funnel is public exposure**, not required for private
+   access. For Funnel only, ensure `tag:artex` has the `funnel` node attribute
+   (private modes still need their own appropriate ACL/tag policy):
    ```json
    {
      "tagOwners": {
@@ -93,7 +108,7 @@ Open your repository on GitHub: **Settings → Secrets and variables → Actions
 | :--- | :--- | :--- |
 | `ARTEX_DRIVE_REMOTE` | `gdrive:own_artex_state` | Drive remote & folder path for snapshots, stop signal, and `current-url.txt`. |
 | `ARTEX_DRIVE_RETENTION` | `24` | Number of historical snapshots retained in Drive. |
-| `TS_HOSTNAME` | `artex` | Tailscale node hostname (`https://<TS_HOSTNAME>.<tailnet>.ts.net`). |
+| `TS_HOSTNAME` | `artex` | Tailscale node hostname; use the generated URL's exact scheme for the selected mode, not a guessed HTTPS address. |
 | `TS_OAUTH_TAG` | `tag:artex` | Tailscale ACL tag assigned to ephemeral OAuth keys. |
 
 ---
