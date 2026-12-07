@@ -118,3 +118,31 @@ Open your repository on GitHub: **Settings → Secrets and variables → Actions
    - Every **10 minutes**, an encrypted checkpoint (`pg_dump` + `data/` + `keys/` + `skills/`) is pushed to Google Drive while scans continue running.
    - At **345 minutes** (5h 45m), the workflow automatically closes Tailscale, stops `artex`, saves a final quiesced snapshot, and cleans up.
    - To stop earlier and save immediately, trigger **Actions → Stop & Save ARTEX Session → Run workflow**—the running session will detect the signal within ~15 seconds, save cleanly, and exit.
+
+
+## Reliable session access (7 December 2026)
+
+The default session access mode is now **serve-http**: private HTTP inside an
+encrypted Tailscale network, without depending on the failing certificate
+service. This is not public access and not browser HTTPS. No HTTPS verification
+is disabled, and selecting HTTPS explicitly will still require working TLS.
+
+1. Open Run ARTEX Session in GitHub Actions. For the unmerged custom build,
+   select branch `arena/e83b5908-own-artex` and enable performance_host_mode.
+2. Choose `serve-http`, keep the URL out of public summaries, and wait for
+   the session watch-loop step. Restore/build can take several minutes.
+3. On the computer/phone, connect Tailscale to the same tailnet and enable its
+   DNS/MagicDNS support. The device must be permitted to reach the server's
+   tag on TCP/80 by the tailnet access policy. A logged-in Tailscale app alone
+   does not prove that permission.
+4. Read `own_artex_state/current-url.txt` privately in Drive. Use the **new**
+   `http://...-http....ts.net` URL exactly, not an old saved HTTPS URL.
+   Each performance session gets a new hostname.
+5. Log in with ARTEX's configured administrator password. Do not paste that
+   password or provider keys into GitHub logs, issues, or this chat.
+6. The link stops serving after Stop & Save or session expiry. Check the run's
+   status before treating a saved Drive link as live.
+
+Independent desktop Chromium has reached/authenticated/rendered this access
+mode. Your own phone's connectivity and tailnet ACLs require a real device
+observation; server-side success cannot prove those client-side conditions.

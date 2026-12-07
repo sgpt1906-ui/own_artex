@@ -22,9 +22,9 @@ on:
         required: false
         default: "10"
       tailscale_mode:
-        description: "Tailscale access: serve (private HTTPS), serve-http (explicit private HTTP over encrypted tailnet, no certificate service), funnel (public HTTPS)"
+        description: "Default: private HTTP over encrypted Tailscale (Tailscale required on device). serve requires working HTTPS certificates; funnel is public HTTPS"
         required: false
-        default: "serve"
+        default: "serve-http"
         type: choice
         options:
           - funnel
@@ -427,6 +427,10 @@ jobs:
           ARTEX_ADMIN_PASSWORD: ${{ secrets.ARTEX_ADMIN_PASSWORD }}
           GITHUB_MODELS_TOKEN: ${{ inputs.github_models_fallback && github.token || '' }}
           NUMES_API_KEY: ${{ secrets.NUMES_API_KEY }}
+          NUMES_API_KEY_1: ${{ secrets.NUMES_API_KEY_1 }}
+          NUMES_API_KEY_2: ${{ secrets.NUMES_API_KEY_2 }}
+          NUMES_API_KEY_3: ${{ secrets.NUMES_API_KEY_3 }}
+          NUMES_API_KEY_4: ${{ secrets.NUMES_API_KEY_4 }}
           EXTRA_API_KEYS_JSON: ${{ secrets.EXTRA_API_KEYS_JSON }}
           APPLY_NUMES_CONFIG: ${{ inputs.apply_numes_config }}
           ENABLE_LAB_PREFLIGHT: ${{ inputs.enable_lab_preflight }}

@@ -154,15 +154,33 @@ def main() -> int:
 
     _, existing = request("GET", "/api/llm/profiles", token=token)
     profiles = existing.get("profiles") or []
-    numes_key = os.environ.get("NUMES_API_KEY", "").strip()
+    # Bootstrap-only secrets: never place provider keys in runner/tool environments.
+    legacy_numes_key = os.environ.pop("NUMES_API_KEY", "").strip()
+    numes_keys = [os.environ.pop(f"NUMES_API_KEY_{slot}", "").strip() for slot in range(1, 5)]
+    if legacy_numes_key and not numes_keys[0]:
+        numes_keys[0] = legacy_numes_key
+    configured_numes = [(slot, key) for slot, key in enumerate(numes_keys, 1) if key]
+    if len({key for _, key in configured_numes}) != len(configured_numes):
+        raise RuntimeError("Numes pool slots must use distinct credentials; values withheld")
+    if any(any(character.isspace() for character in key) for _, key in configured_numes):
+        raise RuntimeError("Invalid Numes credential format; values withheld")
+    numes_key = numes_keys[0] or next((key for _, key in configured_numes), "")
     apply_cfg = args.apply_numes or os.environ.get("APPLY_NUMES_CONFIG", "false").lower() == "true"
 
     triage_pid: int | None = None
     if (fresh_init or apply_cfg or len(profiles) == 0) and numes_key:
         profile_tpl = json.loads((ROOT / "config/numes-optimized-profile.json").read_text())
-        pid = upsert_profile(token, profile_tpl, numes_key, activate=True)
-        triage_pid = int(pid)
-        print(f"Applied tuned Numes profile (id={pid})")
+        # Stable profile names make reapplying keys update rather than duplicate slots.
+        # The first configured slot remains the active head; the existing pool
+        # handles rate-limit cooldown/failover before output, never mid-tool replay.
+        for index, (slot, key) in enumerate(configured_numes):
+            slot_profile = dict(profile_tpl)
+            if slot != 1:
+                slot_profile["name"] = f"Numes DeepSeek v4.1 Flash (Key {slot})"
+            pid = upsert_profile(token, slot_profile, key, activate=index == 0)
+            if index == 0:
+                triage_pid = int(pid)
+        print(f"Applied {len(configured_numes)} Numes pool profile(s); credential values withheld")
     elif profiles:
         active = next((p for p in profiles if p.get("is_default") or p.get("active")), profiles[0])
         if active and active.get("id") is not None:
