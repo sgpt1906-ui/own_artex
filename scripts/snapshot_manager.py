@@ -265,6 +265,7 @@ def save_snapshot(args: argparse.Namespace) -> int:
                     os.fsync(writer.fileno())
             print(f"LOCAL_ENCRYPTED_RECOVERY {encrypted_path.name}; not a durable remote-save receipt")
 
+            check_storage_capacity(rclone_cfg, remote_dir, enc_size)
             snaps_remote = remote_path(remote_dir, "snapshots")
             run([*rclone_base(rclone_cfg), "mkdir", snaps_remote])
             run([*rclone_base(rclone_cfg), "copyto", str(encrypted_path), f"{snaps_remote}/{encrypted_path.name}"])
@@ -405,9 +406,57 @@ def restore_snapshot(args: argparse.Namespace) -> int:
     return 0
 
 
+def check_storage_capacity(rclone_cfg: Path, remote_dir: str, snapshot_size: int | None = None) -> dict:
+    """Fail before a session/upload when known Drive capacity is insufficient.
+
+    This check never prunes, empties trash or treats a tiny probe as proof that a
+    large snapshot fits. Reserve two main snapshots plus headroom; analysis state
+    needs additional capacity and future growth still cannot be guaranteed.
+    """
+    remote_name = remote_dir.split(":", 1)[0] + ":"
+    quota = subprocess.run([*rclone_base(rclone_cfg), "about", remote_name, "--json"],
+                           capture_output=True, text=True, timeout=90)
+    if quota.returncode:
+        raise RuntimeError("Drive quota check failed; session not safe to start (run storage diagnostic)")
+    data = json.loads(quota.stdout)
+    free = data.get("free")
+    if type(free) is not int or free < 0:
+        raise RuntimeError("Drive free capacity unavailable; cannot attest checkpoint headroom")
+    if snapshot_size is None:
+        pointer = subprocess.run([*rclone_base(rclone_cfg), "cat", remote_path(remote_dir, "latest.json"),
+                                  "--head", "65536"], capture_output=True, text=True, timeout=90)
+        if pointer.returncode == 0:
+            latest = json.loads(pointer.stdout)
+            snapshot_size = latest.get("size")
+            if type(snapshot_size) is not int or snapshot_size <= 0:
+                raise RuntimeError("Latest snapshot size missing/invalid; capacity cannot be estimated")
+        else:
+            # A missing pointer may be a first installation, but an existing
+            # unreadable pointer must never silently become a fresh install.
+            entries = subprocess.run([*rclone_base(rclone_cfg), "lsjson", remote_dir,
+                                      "--files-only", "--include", "latest.json"],
+                                     capture_output=True, text=True, timeout=90)
+            if entries.returncode or json.loads(entries.stdout or "[]"):
+                raise RuntimeError("Latest snapshot metadata unreadable; capacity cannot be estimated")
+            snapshot_size = 256 * 1024 * 1024
+    required = 2 * snapshot_size + 64 * 1024 * 1024
+    result = {"free_bytes": free, "required_bytes": required,
+              "main_snapshot_estimate_bytes": snapshot_size,
+              "additional_analysis_capacity_reserved": False}
+    print("STORAGE_CAPACITY " + json.dumps(result, sort_keys=True))
+    if free < required:
+        raise RuntimeError("Insufficient Drive capacity for checkpoint/final-save headroom; "
+                           "free storage or provision another approved remote before starting. "
+                           "Trashed files still consume quota; nothing was deleted automatically.")
+    return result
+
+
 def control_cmd(args: argparse.Namespace) -> int:
     rclone_cfg = Path(args.rclone_config)
     marker = remote_path(args.remote_dir, "control/stop-requested.json")
+    if args.action == "check-storage":
+        check_storage_capacity(rclone_cfg, args.remote_dir)
+        return 0
     if args.action == "request-stop":
         with tempfile.TemporaryDirectory() as tmp:
             p = Path(tmp) / "stop-requested.json"
@@ -471,7 +520,7 @@ def build_parser() -> argparse.ArgumentParser:
     sp_restore.add_argument("--confirm-fresh-install", action="store_true")
 
     sp_ctrl = sub.add_parser("control", parents=[common])
-    sp_ctrl.add_argument("action", choices=["request-stop", "check-stop", "clear-stop", "check-remote", "save-url"])
+    sp_ctrl.add_argument("action", choices=["request-stop", "check-stop", "clear-stop", "check-remote", "check-storage", "save-url"])
     sp_ctrl.add_argument("--reason", default="")
     sp_ctrl.add_argument("--file", default="")
 

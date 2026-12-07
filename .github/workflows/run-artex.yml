@@ -312,6 +312,12 @@ jobs:
             echo "ARTEX_SNAPSHOT_AGE_IDENTITY_FILE=/tmp/artex-age.key"
           } >> "$GITHUB_ENV"
 
+      - name: Refuse stateful startup without Drive checkpoint capacity
+        run: |
+          python3 scripts/snapshot_manager.py control check-storage \
+            --remote "$ARTEX_DRIVE_REMOTE" \
+            --rclone-config "$ARTEX_RCLONE_CONFIG"
+
       - name: Pull container images
         run: |
           docker compose -f "$ARTEX_COMPOSE_FILE" --profile build-only --profile tailscale pull

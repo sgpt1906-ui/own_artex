@@ -178,3 +178,32 @@ credential is placed there; no GitHub artifact upload is enabled. An owner must
 retrieve ciphertext before disposal or provide an approved durable recovery
 volume. Analysis-state persistence is separate and is not covered by this main
 snapshot recovery copy. This change is source-only and unvalidated.
+
+#### Confirmed session storage blocker (December 7, 19:20 IST)
+
+The owner-dispatched session-only diagnostic `47834783227` succeeded without
+starting ARTEX. It reported 281,152,385 free bytes out of 16,106,127,360 total;
+8,028,675,143 bytes were in trash. A non-secret run-scoped upload and exact-file
+cleanup succeeded. The latest main snapshot is 322,497,003 bytes, larger than
+available capacity. This establishes a storage blocker independently of tailnet
+access or authentication. Do not empty the user's trash automatically.
+
+Drive `latest.json` still points to `20261207T132940Z-47828122064`, a periodic
+checkpoint published at about 19:00 IST. The matching archive exists and its
+listed size agrees with the pointer. This was metadata inspection, not download,
+checksum verification, decryption or restore verification. Changes after that
+checkpoint are not confirmed saved.
+
+New startup and pre-upload checks require two estimated main snapshots plus
+64 MiB headroom (712,102,870 bytes for the current snapshot). They fail closed
+if quota or existing pointer metadata cannot be read. This is a minimum reserve,
+not a guarantee against growth or concurrent account usage; analysis evidence
+requires additional capacity. The first-install estimate is 256 MiB per main
+snapshot. The check does not delete snapshots or empty trash. Owner action is
+required to free quota or configure an approved Drive remote with sufficient
+capacity. Seven mocked session-capacity cases passed under the explicit
+session-fix testing exception; no integrated application tests/builds ran.
+
+Retention deletes old snapshots through rclone's normal Drive behavior, which
+can move them to trash instead of reclaiming quota. Review retention and account
+capacity together; never infer that a successful retention pass freed bytes.
