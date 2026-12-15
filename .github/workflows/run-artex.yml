@@ -63,6 +63,7 @@ jobs:
       ARTEX_COMPOSE_FILE: docker-compose.deploy.yml
       ARTEX_DRIVE_REMOTE: ${{ vars.ARTEX_DRIVE_REMOTE || 'gdrive:own_artex_state' }}
       ARTEX_DRIVE_RETENTION: ${{ vars.ARTEX_DRIVE_RETENTION || '24' }}
+      ARTEX_HERMES_ENABLED: ${{ vars.ARTEX_HERMES_ENABLED || '0' }}
       TS_HOSTNAME: ${{ vars.TS_HOSTNAME || 'artex' }}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
@@ -75,6 +76,7 @@ jobs:
           ARTEX_DRIVE_RCLONE_CONFIG: ${{ secrets.ARTEX_DRIVE_RCLONE_CONFIG }}
           ARTEX_SNAPSHOT_AGE_IDENTITY: ${{ secrets.ARTEX_SNAPSHOT_AGE_IDENTITY }}
           ARTEX_SNAPSHOT_AGE_RECIPIENT: ${{ secrets.ARTEX_SNAPSHOT_AGE_RECIPIENT }}
+          ARTEX_HERMES_ENABLED: ${{ vars.ARTEX_HERMES_ENABLED || '0' }}
           TS_AUTHKEY: ${{ secrets.TS_AUTHKEY }}
           TS_OAUTH_CLIENT_ID: ${{ secrets.TS_OAUTH_CLIENT_ID }}
           TS_OAUTH_CLIENT_SECRET: ${{ secrets.TS_OAUTH_CLIENT_SECRET }}
@@ -91,6 +93,11 @@ jobs:
           for req in ("ARTEX_ADMIN_PASSWORD", "ARTEX_DRIVE_RCLONE_CONFIG", "ARTEX_SNAPSHOT_AGE_IDENTITY", "ARTEX_SNAPSHOT_AGE_RECIPIENT"):
               if not os.environ.get(req, "").strip():
                   fail("secrets", f"Required GitHub Secret '{req}' is empty or not configured.")
+          hermes_enabled = os.environ.get("ARTEX_HERMES_ENABLED", "0")
+          if hermes_enabled not in ("0", "1"):
+              fail("inputs", "ARTEX_HERMES_ENABLED must be 0 or 1.")
+          if hermes_enabled == "1":
+              fail("inputs", "Hermes runtime, Webapp assets, and process supervision are not packaged yet; keep ARTEX_HERMES_ENABLED=0.")
 
           pw = os.environ["ARTEX_ADMIN_PASSWORD"]
           pw_bytes = len(pw.encode("utf-8"))
@@ -176,6 +183,8 @@ jobs:
             "POSTGRES_PASSWORD=${pg_pw}" \
             "POSTGRES_DB=artex" \
             "ARTEX_RUNNER_TOKEN=${runner_tok}" \
+            "ARTEX_SANDBOX=required" \
+            "ARTEX_STATEFUL_GUARD=on" \
             "ARTEX_HOST_WORKSPACE_ROOT=${PWD}/data/tasks" \
             "ARTEX_HOST_AUDIT_ROOT=${PWD}/data/egress-audit" \
             "TS_HOSTNAME=${TS_HOSTNAME}" > .env
@@ -326,6 +335,7 @@ jobs:
           TS_OAUTH_CLIENT_SECRET: ${{ secrets.TS_OAUTH_CLIENT_SECRET }}
           TS_OAUTH_TAG: ${{ vars.TS_OAUTH_TAG || 'tag:artex' }}
           TS_EXPOSE_MODE: ${{ inputs.tailscale_mode }}
+          ARTEX_HERMES_ENABLED: ${{ vars.ARTEX_HERMES_ENABLED || '0' }}
         run: |
           set -euo pipefail
           ts_url="$(bash scripts/tailscale-up.sh)"

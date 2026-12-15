@@ -17,6 +17,19 @@ cd "$(dirname "$0")" || exit 1
 BIN=./artex
 [ -x "$BIN" ] || { echo "[artex] executable $BIN not found" >&2; exit 1; }
 
+case "${ARTEX_HERMES_ENABLED:-0}" in
+	0|"") ;;
+	1)
+		python3 ./scripts/prepare_hermes_state.py /app/data/hermes || exit 1
+		echo "[hermes] runtime, Webapp assets, and process supervision are not packaged; refusing enable" >&2
+		exit 1
+		;;
+	*)
+		echo "[hermes] ARTEX_HERMES_ENABLED must be 0 or 1" >&2
+		exit 1
+		;;
+esac
+
 MAX_DELAY=60
 
 child=0

@@ -17,6 +17,8 @@ import os
 from pathlib import Path
 import re
 import shutil
+import sqlite3
+import stat
 import subprocess
 import sys
 import tarfile
@@ -25,6 +27,21 @@ import tempfile
 
 ROOT = Path(__file__).resolve().parents[1]
 LOCK_FILE = Path("/tmp/own_artex_snapshot.lock")
+
+# Hermes uses HERMES_HOME=/app/data/hermes. Keep that mutable state under data/
+# so it is included in the encrypted state bundle. Hermes runs as root in the
+# shared ARTEX container, so snapshot restore preserves root:root ownership while
+# retaining strict 0700/0600 modes. ARTEX task commands remain isolated in the
+# separate unprivileged runner. The age identity and rclone config remain outside
+# these roots; only the age-encrypted bundle is uploaded to Drive.
+STATE_ARCHIVE_ROOTS = ("data", "keys", "skills")
+HERMES_STATE_REL = Path("data/hermes")
+HERMES_DB_NAME = "state.db"
+HERMES_UID = 0
+HERMES_GID = 0
+HERMES_PRIVATE_DIR_MODE = 0o700
+HERMES_PRIVATE_FILE_MODE = 0o600
+HERMES_DB_SIDECARS = ("-wal", "-shm", "-journal")
 
 
 def sha256_file(path: Path) -> str:
@@ -161,24 +178,133 @@ def dump_postgres(compose_file: str, pg_user: str, pg_db: str, out_dump: Path) -
     return pg_version
 
 
+def hermes_state_dir() -> Path | None:
+    data_dir = ROOT / "data"
+    try:
+        data_info = data_dir.lstat()
+    except FileNotFoundError:
+        return None
+    if stat.S_ISLNK(data_info.st_mode) or not stat.S_ISDIR(data_info.st_mode):
+        raise RuntimeError(f"Hermes state parent must be a real data directory: {data_dir}")
+
+    state_dir = ROOT / HERMES_STATE_REL
+    try:
+        state_info = state_dir.lstat()
+    except FileNotFoundError:
+        return None
+    if stat.S_ISLNK(state_info.st_mode) or not stat.S_ISDIR(state_info.st_mode):
+        raise RuntimeError(f"Hermes state path must be a real directory: {state_dir}")
+    return state_dir
+
+
 def archive_state_dirs(out_tar: Path, *, allow_live_changes: bool) -> None:
     dirs = []
-    for name in ("data", "keys", "skills"):
+    for name in STATE_ARCHIVE_ROOTS:
         p = ROOT / name
         p.mkdir(parents=True, exist_ok=True)
         dirs.append(name)
 
-    cmd = [*maybe_sudo(), "tar", "-czf", str(out_tar)]
-    if allow_live_changes:
-        cmd.append("--warning=no-file-changed")
-    cmd.extend(dirs)
-    res = subprocess.run(cmd, cwd=str(ROOT), capture_output=True, text=True)
-    # tar returns 1 when files changed while reading during live periodic checkpoint.
+    state_dir = hermes_state_dir()
+    with tempfile.TemporaryDirectory(prefix="artex-hermes-db-", dir=out_tar.parent) as backup_dir:
+        backup_path = Path(backup_dir) / "hermes-state.db"
+        has_db_backup = False
+        if state_dir is not None:
+            helper = ROOT / "scripts/backup_hermes_sqlite.py"
+            backup_cmd = [*maybe_sudo(), sys.executable, str(helper), "--optional",
+                          str(state_dir / HERMES_DB_NAME), str(backup_path)]
+            backup = subprocess.run(backup_cmd, capture_output=True, text=True)
+            if backup.returncode != 0:
+                detail = (backup.stderr or backup.stdout or "online backup failed").strip()
+                raise RuntimeError(f"Hermes SQLite backup failed (code={backup.returncode}): {detail}")
+            has_db_backup = backup_path.is_file()
+
+        cmd = [*maybe_sudo(), "tar", "-czf", str(out_tar)]
+        if allow_live_changes:
+            cmd.append("--warning=no-file-changed")
+        # Never archive a live SQLite WAL/SHM alongside the database. The backup
+        # API below supplies one self-contained state.db at the same archive path.
+        for suffix in ("", *HERMES_DB_SIDECARS):
+            cmd.append(f"--exclude={HERMES_STATE_REL.as_posix()}/{HERMES_DB_NAME}{suffix}")
+        cmd.extend(["-C", str(ROOT), *dirs])
+        if has_db_backup:
+            cmd.extend([
+                "--transform=s|^hermes-state.db$|data/hermes/state.db|",
+                "-C", backup_dir, backup_path.name,
+            ])
+        res = subprocess.run(cmd, cwd=str(ROOT), capture_output=True, text=True)
+
+    # tar returns 1 when files changed while reading during a live periodic checkpoint.
     if res.returncode == 0 or (allow_live_changes and res.returncode == 1):
         if maybe_sudo():
             run([*maybe_sudo(), "chown", f"{os.getuid()}:{os.getgid()}", str(out_tar)])
         return
     raise RuntimeError(f"tar state archive failed (code={res.returncode}): {res.stderr.strip()}")
+
+
+def verify_hermes_archive(files_tar: Path, scratch_dir: Path) -> bool:
+    """Validate Hermes archive ownership/modes and a self-contained SQLite DB.
+
+    Returns False for pre-Hermes snapshots. A snapshot that contains Hermes state
+    must restore to root:root without granting group/other access.
+    """
+    root_name = HERMES_STATE_REL.as_posix()
+    db_name = f"{root_name}/{HERMES_DB_NAME}"
+    sidecar_names = {db_name + suffix for suffix in HERMES_DB_SIDECARS}
+    db_copy = scratch_dir / "hermes-state-verify.db"
+    with tarfile.open(files_tar, "r:*") as tf:
+        members = tf.getmembers()
+        selected: dict[str, tarfile.TarInfo] = {}
+        for member in members:
+            name = member.name.removeprefix("./").rstrip("/")
+            if name == root_name or name.startswith(root_name + "/"):
+                if name in selected:
+                    raise RuntimeError(f"Duplicate Hermes archive member rejected: {name}")
+                selected[name] = member
+
+        if not selected:
+            return False
+        root_member = selected.get(root_name)
+        if root_member is None or not root_member.isdir():
+            raise RuntimeError("Hermes archive must contain its state root directory")
+        for name, member in selected.items():
+            if member.uid != HERMES_UID or member.gid != HERMES_GID:
+                raise RuntimeError(f"Hermes archive owner mismatch for {name}")
+            if member.issym() or member.islnk() or not (member.isdir() or member.isfile()):
+                raise RuntimeError(f"Unsupported file type in Hermes archive: {name}")
+            expected_mode = HERMES_PRIVATE_DIR_MODE if member.isdir() else HERMES_PRIVATE_FILE_MODE
+            if member.mode != expected_mode:
+                raise RuntimeError(f"Hermes archive permissions mismatch for {name}")
+            if name in sidecar_names:
+                raise RuntimeError(f"Live SQLite sidecar must not be archived: {name}")
+
+        db_member = selected.get(db_name)
+        if db_member is None:
+            return True
+        if not db_member.isfile():
+            raise RuntimeError("Hermes state.db archive member must be a regular file")
+        source = tf.extractfile(db_member)
+        if source is None:
+            raise RuntimeError("Hermes state.db archive member is unreadable")
+        try:
+            with db_copy.open("wb") as output:
+                shutil.copyfileobj(source, output)
+        finally:
+            source.close()
+
+    try:
+        uri = db_copy.resolve().as_uri() + "?mode=ro"
+        connection = sqlite3.connect(uri, uri=True, timeout=15.0)
+        try:
+            result = connection.execute("PRAGMA integrity_check").fetchone()
+            if not result or result[0] != "ok":
+                raise RuntimeError("Hermes SQLite archive failed integrity_check")
+        finally:
+            connection.close()
+    except sqlite3.DatabaseError as exc:
+        raise RuntimeError("Hermes SQLite archive is not a valid database") from exc
+    finally:
+        db_copy.unlink(missing_ok=True)
+    return True
 
 
 def save_snapshot(args: argparse.Namespace) -> int:
@@ -208,6 +334,7 @@ def save_snapshot(args: argparse.Namespace) -> int:
 
             pg_version = dump_postgres(compose_file, args.pg_user, args.pg_db, db_dump)
             archive_state_dirs(files_tar, allow_live_changes=(args.kind == "periodic"))
+            verify_hermes_archive(files_tar, tmp_dir)
             # Broker-only state is deliberately outside data/ (the application
             # mount). Snapshot a consistent SQLite copy, never runtime secrets.
             broker_checkpoint = tmp_dir / "lab-broker.db"
@@ -345,6 +472,9 @@ def restore_snapshot(args: argparse.Namespace) -> int:
 
         files_tar = extract_dir / "files.tar.gz"
         verify_safe_tar(files_tar)
+        has_hermes_state = verify_hermes_archive(files_tar, tmp_dir)
+        if has_hermes_state and os.geteuid() != 0 and not maybe_sudo():
+            raise RuntimeError("restoring Hermes state requires root so numeric UID/GID ownership is preserved")
 
         # Ensure postgres is up and clean, while artex is NOT running yet.
         with (extract_dir / "db.dump").open("rb") as f:
@@ -363,7 +493,7 @@ def restore_snapshot(args: argparse.Namespace) -> int:
                 raise RuntimeError(f"pg_restore failed (code={proc.returncode}): {err}")
 
         run([*maybe_sudo(), "rm", "-rf", str(ROOT / "data"), str(ROOT / "keys"), str(ROOT / "skills")])
-        run([*maybe_sudo(), "tar", "-xzf", str(files_tar), "-C", str(ROOT)])
+        run([*maybe_sudo(), "tar", "--numeric-owner", "-xzf", str(files_tar), "-C", str(ROOT)])
         if (ROOT / "keys").exists():
             run([*maybe_sudo(), "chmod", "700", str(ROOT / "keys")])
             for k in (ROOT / "keys").glob("*.key"):

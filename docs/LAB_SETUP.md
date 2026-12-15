@@ -1,7 +1,6 @@
 # Lab foundation setup and operational boundary
 
-This is a staged implementation, not a ready-to-detonate malware service. See
-`ARTEX_LAB_PLAN.md` and `security/LAB_IMPLEMENTATION_STATUS.md` for status.
+This is a staged implementation, not a ready-to-detonate malware service. The former lab plan is retained for history at [history/ARTEX_LAB_PLAN_2026-12-14.md](history/ARTEX_LAB_PLAN_2026-12-14.md); the active [`ARTEX_LAB_PLAN.md`](ARTEX_LAB_PLAN.md) path is a supersession notice. For current lab scope and status, read `security/LAB_IMPLEMENTATION_STATUS.md` and the dated runtime progress reports. Hermes architecture is tracked separately in [ARTEX_HERMES_INTEGRATION_PLAN.md](ARTEX_HERMES_INTEGRATION_PLAN.md).
 
 ## What can run today
 

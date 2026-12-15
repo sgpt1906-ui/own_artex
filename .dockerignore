@@ -7,6 +7,9 @@ server/webui/dist
 /data
 keys
 backups
+# Backup archives also appear under custom --output-dir directories.
+**/artex-db-*.sql.gz
+**/artex-data-*.tar.gz
 .env
 .env.*
 rclone.conf
@@ -15,6 +18,7 @@ rclone.conf
 current-url.txt
 config.json
 jwt.key
+secret.key
 *.db
 transcripts
 bench/kv
@@ -24,16 +28,19 @@ bench/.env
 bench/scheduler.py
 bench/entrypoint_v2.sh
 bench/seed_v2.sh
-# Private analysis inputs and evidence
+# Private analysis inputs and evidence must not enter image build contexts.
 samples
 analysis-results
 private-analysis-evidence
 *.dmp
 *.pcap
 *.pcapng
-secret.key
-
+# Local credential-isolated lab state is never part of an image.
 .lab-state
 .lab-secrets
-
 .lab-runtime-state
+# Operator-pulled upstream wordlists (fetch-seclists.sh scratch space).
+# Never bake them into the image; the checkout already git-ignores them.
+wordlists/.cache
+wordlists/upstream
+wordlists/seclists

@@ -3,8 +3,13 @@
 Reconciled 2026-12-02 against main
 [`8f91643`](https://github.com/BaaRai/ARTEX/tree/8f91643).
 **Current execution backend: Docker, already integrated upstream.**
-Companions: [scope/audit status](managed-execution-scope-and-audit.md) and
-[backend decision](bubblewrap-backend-plan.md).
+Companions: [scope/audit status](managed-execution-scope-and-audit.md),
+[backend decision](bubblewrap-backend-plan.md), and
+[Hermes integration architecture](ARTEX_HERMES_INTEGRATION_PLAN.md).
+
+**Scope boundary:** this evaluation covers ARTEX task-worker runtimes only. It
+does not validate Hermes tool permissions or make Hermes' local terminal backend
+acceptable; Hermes integration remains gated by the Hermes plan.
 
 ## Evidence and scope
 

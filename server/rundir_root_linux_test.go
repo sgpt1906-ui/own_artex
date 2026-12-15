@@ -89,6 +89,89 @@ func TestRunDirLayoutAsRoot(t *testing.T) {
 	}
 }
 
+// A full Drive restore preserves root-owned Hermes state, and the next ARTEX
+// startup repairs restored canonical task directories before the executor runs.
+func TestDriveRestoreOwnershipRepairAsRoot(t *testing.T) {
+	f := newExecRootFixture(t)
+
+	// Model a numeric-owner Drive extraction: the executor created the task tree
+	// before the snapshot, while Hermes's private state belongs to its own UID.
+	task := filepath.Join(f.data, "tasks", "2")
+	mainDir := filepath.Join(task, "main")
+	if err := os.MkdirAll(mainDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	note := filepath.Join(mainDir, "restored.txt")
+	if err := os.WriteFile(note, []byte("Drive-restored task state"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chown(task, int(DefaultExecUID), int(DefaultExecGID)); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chown(mainDir, int(DefaultExecUID), int(DefaultExecGID)); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chown(note, int(DefaultExecUID), int(DefaultExecGID)); err != nil {
+		t.Fatal(err)
+	}
+
+	hermesHome := filepath.Join(f.data, "hermes")
+	if err := os.Mkdir(hermesHome, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	hermesConfig := filepath.Join(hermesHome, "config.yaml")
+	if err := os.WriteFile(hermesConfig, []byte("selected Hermes config"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chown(hermesHome, 0, 0); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chown(hermesConfig, 0, 0); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := PrepareExecPrivilege(&f.priv, f.data, "", ""); err != nil {
+		t.Fatalf("repair the post-Drive-restore task tree: %v", err)
+	}
+	checkDir(t, filepath.Join(f.data, "tasks"), 0, parentDirMode)
+	checkDir(t, task, 0, parentDirMode)
+	checkDir(t, mainDir, DefaultExecGID, leafDirMode)
+	if fi, err := os.Lstat(note); err != nil {
+		t.Fatal(err)
+	} else if st := fi.Sys().(*syscall.Stat_t); st.Uid != DefaultExecUID || st.Gid != DefaultExecGID || fi.Mode().Perm() != 0o660 {
+		t.Errorf("restored run file: %v uid %d gid %d, want 0660 %d:%d", fi.Mode(), st.Uid, st.Gid, DefaultExecUID, DefaultExecGID)
+	}
+	for path, mode := range map[string]os.FileMode{hermesHome: 0o700, hermesConfig: 0o600} {
+		fi, err := os.Lstat(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		st := fi.Sys().(*syscall.Stat_t)
+		if st.Uid != 0 || st.Gid != 0 || fi.Mode().Perm() != mode {
+			t.Errorf("private Hermes state %s: %v uid %d gid %d, want %04o root:root", path, fi.Mode(), st.Uid, st.Gid, mode)
+		}
+	}
+	code := `import errno, json, os, sys
+path = json.load(sys.stdin)["path"]
+try:
+    open(path, "rb").read()
+    print("hermes_state=read")
+except OSError as e:
+    print("hermes_state=" + errno.errorcode.get(e.errno, str(e.errno)))
+`
+	py, err := exec.LookPath("python3")
+	if err != nil {
+		t.Fatalf("python3 is needed for the executor probe: %v", err)
+	}
+	out, err := execPython(context.Background(), py, "probe", code, map[string]any{"path": hermesConfig}, f.work, nil, 30*time.Second, f.priv)
+	if err != nil {
+		t.Fatalf("executor Hermes-state isolation probe: %v\n%s", err, out)
+	}
+	if !strings.Contains(out, "hermes_state=EACCES") && !strings.Contains(out, "hermes_state=EPERM") {
+		t.Errorf("executor read Hermes state after Drive restore:\n%s", out)
+	}
+}
+
 // An executor process started in the main agent's run directory cannot rename or
 // remove a worker's run directory or its own, and cannot create an entry in the
 // task directory or in tasks/.
