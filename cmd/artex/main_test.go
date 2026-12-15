@@ -43,3 +43,26 @@ func TestShutdownContextPreservesNamedCause(t *testing.T) {
 		t.Fatalf("code=%q ok=%v, want shutdown", code, ok)
 	}
 }
+
+func TestHermesEnabledEnvironmentIsOptInAndStrict(t *testing.T) {
+	for _, tc := range []struct {
+		value string
+		want  bool
+	}{
+		{value: "", want: false},
+		{value: "0", want: false},
+		{value: "1", want: true},
+	} {
+		t.Setenv("ARTEX_HERMES_ENABLED", tc.value)
+		got, err := hermesEnabledFromEnv()
+		if err != nil || got != tc.want {
+			t.Errorf("ARTEX_HERMES_ENABLED=%q: got %v, err %v; want %v", tc.value, got, err, tc.want)
+		}
+	}
+	for _, value := range []string{"true", "false", "yes", "2", " 1 "} {
+		t.Setenv("ARTEX_HERMES_ENABLED", value)
+		if _, err := hermesEnabledFromEnv(); err == nil {
+			t.Errorf("ARTEX_HERMES_ENABLED=%q accepted; want a configuration error", value)
+		}
+	}
+}

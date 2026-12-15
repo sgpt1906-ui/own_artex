@@ -1,7 +1,6 @@
 # Final runtime-window results — 6 December 2026
 
-Read together with LAB_RUNTIME_PROGRESS.md and ARTEX_LAB_PLAN.md. This is a
-partial-delivery report, not a declaration that autonomous sample analysis is done.
+Read together with LAB_RUNTIME_PROGRESS.md and the archived [ARTEX lab plan](history/ARTEX_LAB_PLAN_2026-12-14.md). The active [`ARTEX_LAB_PLAN.md`](ARTEX_LAB_PLAN.md) path is a pointer/supersession notice, not the former plan. This is dated evidence for the sample-analysis lab only; it does not establish Hermes integration readiness or declare autonomous sample analysis complete.
 
 ## Proven
 

@@ -1,6 +1,6 @@
 # own_artex Architecture & Agent Guide
 
-This repository (`sgpt1906-ui/own_artex`) is a clean deployment of upstream [`BaaRai/ARTEX`](https://github.com/BaaRai/ARTEX) (`490b4e68310ab28babc52a3db6db1a1b4e7117ed`) configured for ephemeral 6-hour GitHub Actions compute, prebuilt GHCR container images, encrypted Google Drive persistence, Tailscale Funnel ingress, and tuned Numes `deepseek/deepseek-v4.1-flash:free` multi-key execution.
+This repository (`sgpt1906-ui/own_artex`) started from upstream [`BaaRai/ARTEX`](https://github.com/BaaRai/ARTEX) commit `490b4e68310ab28babc52a3db6db1a1b4e7117ed` and now includes upstream `main` through `ce046429b50b1993ab51873bd902e421d3bdd4ae` (14 December 2026), with the deployment-specific additions described here: ephemeral 6-hour GitHub Actions compute, prebuilt GHCR container images, encrypted Google Drive persistence, Tailscale Funnel ingress, and tuned Numes `deepseek/deepseek-v4.1-flash:free` multi-key execution.
 
 ## 1. Targeted Upstream Fixes Carried in This Repo
 
@@ -18,14 +18,17 @@ This repository (`sgpt1906-ui/own_artex`) is a clean deployment of upstream [`Ba
 | Service | Purpose | Networks | Exposed Ports |
 | :--- | :--- | :--- | :--- |
 | `postgres` | PostgreSQL 16 state (`pgdata`) | `artex_backend` (internal) | None |
-| `artex` | Go backend + embedded Next.js UI + `./data`, `./keys`, `./skills` | `artex_backend`, `runner-net`, `artex_front` | `127.0.0.1:8787`, `127.0.0.1:8788` |
-| `artex-runner` | Per-task Docker sandbox orchestrator (`/var/run/docker.sock`) | `runner-net` (internal) | None |
-| `artex-worker` / `artex-egress-proxy` | Per-task worker & egress proxy images (`build-only` profile) | `artex-task-<id>`, `egress-net` | None |
+| `artex` | Go backend + embedded Next.js UI + `./data`, `./keys`, `./skills` | `artex_backend`, `runner-net`, `artex_front`, `capture-net` | `127.0.0.1:8787`, `127.0.0.1:8788` |
+| `artex-runner` | Per-task Docker sandbox orchestrator (`/var/run/docker.sock`); drops all capabilities except `CHOWN` | `runner-net` (internal) | None |
+| `artex-worker` / `artex-egress-proxy` | Per-task worker & egress proxy images (`build-only` profile); optional capture CA/recording chain | Worker: `artex-task-<id>` only; proxy: task network + `egress-net`, plus `capture-net` while capture is enabled | None |
 | `tailscale` | Userspace Tailscale Funnel/Serve proxy (`172.28.0.10`) | `artex_front` (`172.28.0.0/24`) | Funnel/Serve -> `http://artex:8787` |
 
 **Key security invariants:**
+- The live workflow writes `ARTEX_SANDBOX=required` and `ARTEX_STATEFUL_GUARD=on`. Required mode fails closed if the Docker runner is unavailable; it never silently falls back to local host execution. `ARTEX_SANDBOX=off` is an explicit degraded mode and is not used by the live-session workflow.
+- The per-task runner is the only service with `/var/run/docker.sock`; it drops all capabilities except `CHOWN`, has `no-new-privileges`, and receives neither the panel's keys nor the Tailscale credentials.
+- `capture-net` is internal. When capture is enabled, a scoped task proxy may chain through the ARTEX recorder and its public CA is mounted read-only into that worker; without capture, the proxy dials targets directly. Capture does not expand the task's approved egress scope.
 - `ARTEX_TRUSTED_PROXIES=172.28.0.10/32` trusts **only** the `tailscale` sidecar IP—never `127.0.0.1/8`—so local agent processes cannot spoof `X-Forwarded-*` headers.
-- `tailscale` has zero mounts to `./data`, `./keys`, `./skills`, `.env`, or `/var/run/docker.sock`, and is not on `artex_backend` or `runner-net`.
+- `tailscale` has zero mounts to `./data`, `./keys`, `./skills`, `.env`, or `/var/run/docker.sock`, and is not on `artex_backend`, `runner-net`, or `capture-net`.
 - `ARTEX_SECRET_KEY` is left unset in Compose so `keys/secret.key` (persisted inside the encrypted Drive archive) stays canonical across ephemeral runners.
 - Password login (`username: ARTEX`) requires a `12..72`-byte password (`server/auth.go`: `minPasswordRunes = 12`, `maxPasswordBytes = 72`).
 

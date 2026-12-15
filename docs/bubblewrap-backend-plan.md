@@ -3,8 +3,8 @@
 Status: **the former Go/bubblewrap implementation prerequisite is superseded**.
 Reconciled 2026-12-02 against main
 [`8f91643`](https://github.com/BaaRai/ARTEX/tree/8f91643).
-The historical filename is retained so existing PR/issue links keep working.
-Companion: [scope/audit design and completion matrix](managed-execution-scope-and-audit.md).
+The historical filename is retained so existing PR/issue links keep working. It is a Docker execution-boundary decision, not an active bubblewrap implementation plan.
+Companions: [scope/audit design and completion matrix](managed-execution-scope-and-audit.md) and [Hermes integration architecture](ARTEX_HERMES_INTEGRATION_PLAN.md). Hermes must use the existing ARTEX task-worker boundary; this document does not authorize local app-container command execution.
 
 ## Decision
 

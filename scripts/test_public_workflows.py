@@ -22,6 +22,26 @@ class WorkflowSecurity(unittest.TestCase):
         text = (ROOT / '.github/workflows/run-artex.yml').read_text()
         self.assertNotIn('tag="${{ inputs.image_tag }}"', text)
         self.assertIn('default: "serve"', text)
+
+    def test_hermes_route_is_reserved_private_serve_only(self):
+        script = (ROOT / 'scripts/tailscale-up.sh').read_text()
+        self.assertIn('HERMES_ENABLED="${ARTEX_HERMES_ENABLED:-0}"', script)
+        self.assertIn('tailscale serve --bg --https=8443 off', script)
+        self.assertIn('tailscale serve --bg --https=8443', script)
+        self.assertNotIn('tailscale funnel 8443 off', script)
+        self.assertIn('tailscale funnel status --json', script)
+        self.assertIn('--hostname "$dns_name"', script)
+        self.assertIn('verify_tailscale_hermes_route.py', script)
+        self.assertNotIn('tailscale serve reset', script)
+        self.assertNotIn('tailscale funnel --bg --https=8443', script)
+        self.assertLess(script.index('tailscale serve status --json'),
+                        script.index('tailscale serve --bg --https=8443 off'))
+
+        compose = yaml.safe_load((ROOT / 'docker-compose.deploy.yml').read_text())
+        app_ports = compose['services']['artex'].get('ports', [])
+        self.assertFalse(any(':8443' in str(port) or ':9120' in str(port) for port in app_ports))
+        workflow = (ROOT / '.github/workflows/run-artex.yml').read_text()
+        self.assertIn("ARTEX_HERMES_ENABLED: ${{ vars.ARTEX_HERMES_ENABLED || '0' }}", workflow)
     def test_lab_credential_workflows_are_manual_owner_main_only(self):
         for name in ('lab-access-check', 'lab-dispatch-check', 'lab-broker-check', 'lab-runtime-check'):
             path = ROOT / f'.github/workflows/{name}.yml'
@@ -79,6 +99,37 @@ class WorkflowSecurity(unittest.TestCase):
     def test_ci_read_only(self):
         data = yaml.safe_load((ROOT / '.github/workflows/ci.yml').read_text())
         self.assertEqual(data['permissions'], {'contents': 'read'})
+
+    def test_deployment_compose_is_fail_closed_and_hardened(self):
+        data = yaml.safe_load((ROOT / 'docker-compose.deploy.yml').read_text())
+        services = data['services']
+        app = services['artex']
+        runner = services['artex-runner']
+
+        self.assertEqual(app['environment']['ARTEX_SANDBOX'], '${ARTEX_SANDBOX:-required}')
+        self.assertEqual(app['environment']['ARTEX_STATEFUL_GUARD'], '${ARTEX_STATEFUL_GUARD:-on}')
+        self.assertIn('capture-net', app['networks'])
+        self.assertTrue(data['networks']['capture-net']['internal'])
+        self.assertNotIn('egress-net', app['networks'])
+        self.assertEqual(runner['security_opt'], ['no-new-privileges:true'])
+        self.assertEqual(runner['cap_drop'], ['ALL'])
+        self.assertEqual(runner['cap_add'], ['CHOWN'])
+        self.assertNotIn('privileged', runner)
+        self.assertEqual(runner['networks'], ['runner-net'])
+        self.assertFalse(any('./keys' in str(mount) or '/app/keys' in str(mount)
+                             for mount in runner['volumes']))
+        self.assertEqual(runner['environment']['ARTEX_CAPTURE_UPSTREAM'],
+                         '${ARTEX_CAPTURE_UPSTREAM-artex:8788}')
+        self.assertEqual(runner['environment']['ARTEX_CAPTURE_NET'],
+                         '${ARTEX_CAPTURE_NET:-capture-net}')
+        self.assertFalse(data['networks']['egress-net'].get('internal', False))
+        self.assertEqual(set(services['tailscale']['networks']), {'artex_front'})
+
+    def test_live_session_sets_required_sandbox(self):
+        text = (ROOT / '.github/workflows/run-artex.yml').read_text()
+        self.assertIn('"ARTEX_SANDBOX=required"', text)
+        self.assertIn('"ARTEX_STATEFUL_GUARD=on"', text)
+        self.assertNotIn('"ARTEX_SANDBOX=off"', text)
 
 if __name__ == '__main__':
     unittest.main()
