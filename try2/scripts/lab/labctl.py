@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import argparse
 import base64
+import configparser
 import json
 import os
 import subprocess
@@ -36,7 +37,32 @@ def env(name: str, default: str = "") -> str:
 
 
 def drive_remote() -> str:
-    return env("ARTEX_DRIVE_REMOTE", "gdrive:").rstrip("/")
+    """Lab Drive root (always the remote root, e.g. "gdrive:" / "artex:").
+
+    Uses ARTEX_LAB_DRIVE_REMOTE (default gdrive:), never ARTEX_DRIVE_REMOTE which
+    may carry the snapshot state subfolder (e.g. gdrive:own_artex_state). When the
+    requested remote name is missing from rclone.conf (the repo secret uses
+    [artex] while our tooling defaults to gdrive:), resolve to the single
+    drive-type section so both sides address the same Drive root.
+    """
+    raw = env("ARTEX_LAB_DRIVE_REMOTE", "gdrive:").strip() or "gdrive:"
+    name, sep, rest = raw.partition(":")
+    name = name.strip()
+    cfg = rclone_cfg()
+    try:
+        cp = configparser.ConfigParser(interpolation=None)
+        cp.read_string(Path(cfg).read_text(encoding="utf-8-sig", errors="replace"))
+        sections = cp.sections()
+        if name and name not in sections:
+            drives = [x for x in sections if cp.get(x, "type", fallback="").strip() == "drive"]
+            if len(drives) == 1:
+                name = drives[0]
+                sep = ":"
+    except Exception:
+        pass
+    if not sep:
+        sep, rest = ":", ""
+    return f"{name}:{rest}".rstrip("/")
 
 
 def rclone_cfg() -> str:

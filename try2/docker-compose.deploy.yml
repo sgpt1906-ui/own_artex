@@ -79,7 +79,10 @@ services:
       HERMES_DASHBOARD_BASIC_AUTH_SECRET: ${HERMES_DASHBOARD_BASIC_AUTH_SECRET:?Please set HERMES_DASHBOARD_BASIC_AUTH_SECRET}
       ARTEX_LAB_PAT: ${ARTEX_LAB_PAT:-}
       ARTEX_LAB_REPO: ${ARTEX_LAB_REPO:-sgpt1906-ui/Artex-Lab}
-      ARTEX_DRIVE_REMOTE: ${ARTEX_DRIVE_REMOTE:-gdrive:}
+      # Labs always address the Drive remote root. The snapshot state subfolder
+      # (ARTEX_DRIVE_REMOTE) must never be prepended to artex_labs/ paths.
+      ARTEX_LAB_DRIVE_REMOTE: ${ARTEX_LAB_DRIVE_REMOTE:-gdrive:}
+      ARTEX_DRIVE_REMOTE: ${ARTEX_LAB_DRIVE_REMOTE_OVERRIDE:-artex:}
       ARTEX_DRIVE_RCLONE_CONFIG_FILE: /run/artex/rclone.conf
     ports:
       - "127.0.0.1:8787:8787"

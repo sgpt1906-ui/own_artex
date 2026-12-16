@@ -34,6 +34,11 @@ on:
         required: false
         default: "true"
         type: boolean
+      smoke_labs:
+        description: "Run an automated static-lab smoke test after startup"
+        required: false
+        default: "false"
+        type: boolean
       image_tag:
         description: "GHCR image tag to run"
         required: false
@@ -340,6 +345,26 @@ jobs:
           test "$code" = "200"
           docker compose -f "$ARTEX_COMPOSE_FILE" exec -T artex id
           docker compose -f "$ARTEX_COMPOSE_FILE" exec -T artex ps -eo pid,user,args | head -10
+
+      - name: Optional labs smoke test
+        if: inputs.smoke_labs == true
+        run: |
+          cd "$ARTEX_DIR"
+          set -euo pipefail
+          sid="$(docker compose -f "$ARTEX_COMPOSE_FILE" exec -T artex python3 -B /app/lab/labctl.py start --lab static --minutes 5 | python3 -c 'import sys,json;print(json.load(sys.stdin)["session_id"])')"
+          echo "labs smoke session=$sid"
+          st=""
+          for i in $(seq 1 80); do
+            st="$(docker compose -f "$ARTEX_COMPOSE_FILE" exec -T artex python3 -B /app/lab/labctl.py status --session-id "$sid" | python3 -c 'import sys,json;print(json.load(sys.stdin).get("state",""))')"
+            echo "labs status=$st"
+            [ "$st" = "ready" ] && break
+            sleep 3
+          done
+          [ "$st" = "ready" ]
+          out="$(docker compose -f "$ARTEX_COMPOSE_FILE" exec -T artex python3 -B /app/lab/labctl.py exec --session-id "$sid" --command 'id; command -v jadx apktool analyzeHeadless radare2 yara capa floss' --timeout-s 120)"
+          echo "$out"
+          echo "$out" | python3 -c 'import sys,json; d=json.load(sys.stdin); assert d["exit"]==0, d; assert "uid=0(root)" in d["stdout"], d; assert "jadx" in d["stdout"], d; print("LABS_SMOKE_OK")'
+          docker compose -f "$ARTEX_COMPOSE_FILE" exec -T artex python3 -B /app/lab/labctl.py stop --session-id "$sid"
 
       - name: Start Tailscale sidecar and expose ARTEX UI
         env:
