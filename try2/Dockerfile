@@ -361,6 +361,7 @@ COPY scripts/hermes-config.template.yaml /app/hermes-config.template.yaml
 RUN chmod +x /app/hermes-start.sh
 ENV PATH="/root/.local/bin:${PATH}" \
     HERMES_RUNTIME_DIR="/opt/hermes/home/tools"
+COPY scripts/lab/labctl.py scripts/lab/mcp_server.py /app/lab/
 COPY skills/ /app/skills/
 # Declared last: an ARG is part of the cache key of every RUN after it, and the
 # revision changes on each commit, so declaring it earlier rebuilt the whole stage.
