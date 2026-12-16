@@ -108,7 +108,7 @@ def resolve_remote_dir(rclone_cfg: Path, remote_dir: str) -> str:
         drive_remotes = [s for s in sections if cp.get(s, "type", fallback="").strip() == "drive"]
         if len(drive_remotes) == 1:
             resolved = f"{drive_remotes[0]}:{suffix}"
-            print(f"Notice: remote 'gdrive' not in rclone.conf; using '{drive_remotes[0]}'")
+            print(f"Notice: remote 'gdrive' not in rclone.conf; using '{drive_remotes[0]}'", file=sys.stderr)
             return resolved
         raise RuntimeError(
             f"Remote 'gdrive' not found in rclone.conf (found: {sections or ['none']}). "
