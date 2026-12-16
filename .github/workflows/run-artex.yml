@@ -11,6 +11,11 @@ on:
         description: "Periodic encrypted Google Drive checkpoint interval in minutes"
         required: false
         default: "20"
+      public_tunnel:
+        description: "Expose public Cloudflare quick-tunnel HTTPS URLs (password-protected) for ARTEX and Hermes"
+        required: false
+        default: "true"
+        type: boolean
       tailscale_mode:
         description: "Tailscale exposure mode: funnel (public HTTPS URL) or serve (private tailnet only)"
         required: false
@@ -399,6 +404,60 @@ jobs:
             fi
           } >> "$GITHUB_STEP_SUMMARY"
 
+      - name: Public quick tunnels (Cloudflare)
+        if: inputs.public_tunnel == true
+        run: |
+          cd "$ARTEX_DIR"
+          set -euo pipefail
+          if [ ! -x /usr/local/bin/cloudflared ]; then
+            curl -fsSL -o /tmp/cloudflared "https://github.com/cloudflare/cloudflared/releases/latest/download/cloudflared-linux-amd64"
+            sudo install -m 0755 /tmp/cloudflared /usr/local/bin/cloudflared
+            rm -f /tmp/cloudflared
+          fi
+          cloudflared --version
+          curl -fsS -o /dev/null http://127.0.0.1:8787/api/ready
+          hcode="$(curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:9120/login)" || true
+          [ "$hcode" = "200" ]
+          rm -f /tmp/cf-artex.log /tmp/cf-hermes.log /tmp/cf-artex.pid /tmp/cf-hermes.pid
+          nohup cloudflared tunnel --no-autoupdate --protocol http2 --url http://127.0.0.1:8787 >/tmp/cf-artex.log 2>&1 &
+          echo $! > /tmp/cf-artex.pid
+          nohup cloudflared tunnel --no-autoupdate --protocol http2 --url http://127.0.0.1:9120 >/tmp/cf-hermes.log 2>&1 &
+          echo $! > /tmp/cf-hermes.pid
+          artex_pub=""; hermes_pub=""
+          for i in $(seq 1 60); do
+            [ -z "$artex_pub" ] && artex_pub="$(grep -oE 'https://[a-z0-9-]+\.trycloudflare\.com' /tmp/cf-artex.log | head -1 || true)"
+            [ -z "$hermes_pub" ] && hermes_pub="$(grep -oE 'https://[a-z0-9-]+\.trycloudflare\.com' /tmp/cf-hermes.log | head -1 || true)"
+            [ -n "$artex_pub" ] && [ -n "$hermes_pub" ] && break
+            sleep 2
+          done
+          [ -n "$artex_pub" ] && [ -n "$hermes_pub" ]
+          echo "::add-mask::$artex_pub"
+          echo "::add-mask::$hermes_pub"
+          a=""; h=""
+          for i in $(seq 1 30); do
+            a="$(curl -s -o /dev/null -w '%{http_code}' --max-time 10 "$artex_pub/" || true)"
+            h="$(curl -s -o /dev/null -w '%{http_code}' --max-time 10 "$hermes_pub/login" || true)"
+            if { [ "$a" = "200" ] || [ "$a" = "302" ] || [ "$a" = "401" ]; } && [ "$h" = "200" ]; then break; fi
+            sleep 3
+          done
+          echo "artex_public_http=${a:-none} hermes_public_http=${h:-none}"
+          test "$h" = "200"
+          case "$a" in 200|302|401) ;; *) exit 1 ;; esac
+          {
+            echo "ARTEX_PUBLIC_URL=$artex_pub"
+            echo "HERMES_PUBLIC_URL=$hermes_pub"
+            echo "TAILSCALE_URL=$(cat /tmp/artex-current-url.txt 2>/dev/null || true)"
+            echo "updated_at=$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+          } > /tmp/public-urls.txt
+          remote_dir="$(python3 - <<'PY2'
+import os, sys
+sys.path.insert(0, "scripts")
+import snapshot_manager as sm
+print(sm.resolve_remote_dir(sm.Path(os.environ["ARTEX_RCLONE_CONFIG"]), os.environ["ARTEX_DRIVE_REMOTE"]))
+PY2
+)"
+          rclone --config "$ARTEX_RCLONE_CONFIG" copyto /tmp/public-urls.txt "$remote_dir/public-urls.txt"
+
       - name: Run session watch loop (10m checkpoints + Stop & Save signal polling)
         env:
           ARTEX_SNAPSHOT_AGE_RECIPIENT: ${{ secrets.ARTEX_SNAPSHOT_AGE_RECIPIENT }}
@@ -483,6 +542,9 @@ jobs:
             echo "Skipping final Drive save because restore did not complete cleanly."
           fi
 
+          for pf in /tmp/cf-artex.pid /tmp/cf-hermes.pid; do
+            if [ -f "$pf" ]; then kill "$(cat "$pf")" 2>/dev/null || true; fi
+          done
           docker compose -f "$ARTEX_COMPOSE_FILE" --profile tailscale down --volumes --remove-orphans || true
           sudo rm -rf /tmp/artex-rclone.conf /tmp/artex-age.key /tmp/artex-current-url.txt /tmp/artex-restore-ok .env data keys runtime-secrets
           exit "$save_rc"

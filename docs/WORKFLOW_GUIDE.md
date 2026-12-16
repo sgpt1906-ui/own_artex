@@ -23,8 +23,12 @@ Tailscale, saves checkpoints every 20 minutes, and stops after ~6 hours.
 
 - ARTEX: https://artex.tail892c7b.ts.net — log in with your ARTEX admin password.
 - Hermes Webapp: https://artex.tail892c7b.ts.net:8443 — username `admin`, same ARTEX admin password.
-- Both are private Tailscale Serve URLs (not public). The current ARTEX URL is also stored at
+- Both are private Tailscale Serve URLs by default. The current ARTEX URL is also stored at
   `gdrive:own_artex_state/current-url.txt`.
+- Public links: with `public_tunnel=true` (default) the workflow also opens two Cloudflare
+  quick-tunnel URLs (ARTEX and Hermes, password-protected) and stores them in
+  `gdrive:own_artex_state/public-urls.txt`. They work from any network without Tailscale.
+  Set `public_tunnel=false` to disable.
 
 ## Stop a session (save first)
 

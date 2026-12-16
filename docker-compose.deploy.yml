@@ -60,7 +60,7 @@ services:
       # snapshots remains the single canonical encryption key for stored API keys.
       ARTEX_SECRET_KEY: ""
       # Trust ONLY the Tailscale proxy sidecar IP on artex_front.
-      ARTEX_TRUSTED_PROXIES: 172.28.0.10/32
+      ARTEX_TRUSTED_PROXIES: 172.28.0.10/32,172.28.0.1/32
       ARTEX_UPDATE_CHECK: "0"
       # Sandbox off + -exec-uid -1: ARTEX tools run as root in this container and can
       # download/install/use any tool. Analysis labs run remotely in Artex-Lab.
@@ -87,6 +87,7 @@ services:
     ports:
       - "127.0.0.1:8787:8787"
       - "127.0.0.1:8788:8788"
+      - "127.0.0.1:9120:9120"
     volumes:
       - ./data:/app/data
       - ./keys:/app/keys
