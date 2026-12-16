@@ -28,7 +28,7 @@ concurrency:
 
 jobs:
   verify-clean-context:
-    if: github.repository == 'sgpt1906-ui/own_artex' && github.actor == github.repository_owner && (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/try2-build')
+    if: github.repository == 'sgpt1906-ui/own_artex' && github.actor == github.repository_owner && github.ref == 'refs/heads/main'
     name: Verify no secrets in build context
     runs-on: ubuntu-24.04
     steps:
