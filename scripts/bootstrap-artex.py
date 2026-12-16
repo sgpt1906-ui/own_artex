@@ -125,8 +125,8 @@ def main() -> int:
     ap.add_argument("--base-url", default=BASE)
     ap.add_argument("--container-name", default="")
     ap.add_argument("--apply-numes", action="store_true")
-    ap.add_argument("--enable-lab-preflight", action="store_true",
-                    help="Register the four caller-only lab preflight tools after verified broker bootstrap")
+    ap.add_argument("--enable-labs", action="store_true",
+                    help="Register the labs MCP server for runtime analysis labs")
     args = ap.parse_args()
     BASE = args.base_url.rstrip("/")
 
@@ -235,31 +235,10 @@ def main() -> int:
             f"skills={len(ready_skills)}"
         )
 
-    extra_raw = os.environ.get("EXTRA_API_KEYS_JSON", "").strip()
-    if extra_raw:
-        extra_items = json.loads(extra_raw)
-        base_tpl = json.loads((ROOT / "config/numes-optimized-profile.json").read_text())
-        for idx, item in enumerate(extra_items, start=1):
-            if isinstance(item, str):
-                item = {"api_key": item}
-            key_val = (item.get("api_key") or "").strip()
-            if not key_val:
-                continue
-            prof = dict(base_tpl)
-            prof["name"] = item.get("name") or f"Backup Key #{idx}"
-            prof["base_url"] = item.get("base_url") or base_tpl["base_url"]
-            prof["model"] = item.get("model") or base_tpl["model"]
-            prof["format"] = item.get("format") or base_tpl["format"]
-            prof["priority"] = int(item.get("priority", max(10, 100 - idx * 10)))
-            if "reasoning_effort" in item:
-                prof["reasoning_effort"] = item["reasoning_effort"]
-            upsert_profile(token, prof, key_val, activate=False)
-        print(f"Seeded {len(extra_items)} additional profile entry/entries")
-
-    if args.enable_lab_preflight:
-        from lab.register_mcp import register
-        result = register(request, token)
-        print(f"Lab preflight MCP registered and verified (tools={result['tools']}, sample_execution=False)")
+    if args.enable_labs:
+        from lab.register_mcp import register_labs
+        result = register_labs(request, token)
+        print(f"Labs MCP registered and verified (tools={result['tools']})")
 
     _, check_profiles = request("GET", "/api/llm/profiles", token=token)
     count = len(check_profiles.get("profiles") or [])

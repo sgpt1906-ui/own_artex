@@ -63,8 +63,14 @@ def verify_safe_tar(archive: Path) -> None:
                 raise RuntimeError(f"Unsafe tar member path rejected: {name!r}")
             if member.issym() or member.islnk():
                 link = member.linkname
-                if link.startswith("/") or ".." in Path(link).parts:
+                if ".." in Path(link).parts:
                     raise RuntimeError(f"Unsafe tar symlink target rejected: {name!r} -> {link!r}")
+                if link.startswith("/"):
+                    # Hermes venvs created under data/hermes/installs link to the
+                    # image-provided tool store under /opt/hermes; that prefix is
+                    # read-only image content, not user state. Reject everything else.
+                    if not (member.issym() and link.startswith("/opt/hermes/")):
+                        raise RuntimeError(f"Unsafe tar symlink target rejected: {name!r} -> {link!r}")
 
 
 def rclone_base(rclone_cfg: Path) -> list[str]:
@@ -171,6 +177,16 @@ def archive_state_dirs(out_tar: Path, *, allow_live_changes: bool) -> None:
     cmd = [*maybe_sudo(), "tar", "-czf", str(out_tar)]
     if allow_live_changes:
         cmd.append("--warning=no-file-changed")
+    # Hermes keeps regenerable caches/virtualenvs under its home; they contain
+    # internal symlinks (uv cache, venv -> /opt/hermes tool store) and are large.
+    # Exclude them from snapshots; Hermes rebuilds them from the image at start.
+    for excluded in (
+        "data/hermes/cache",
+        "data/hermes/installs",
+        "data/hermes/tools",
+        "data/hermes/logs",
+    ):
+        cmd.append(f"--exclude={excluded}")
     cmd.extend(dirs)
     res = subprocess.run(cmd, cwd=str(ROOT), capture_output=True, text=True)
     # tar returns 1 when files changed while reading during live periodic checkpoint.
@@ -211,9 +227,10 @@ def save_snapshot(args: argparse.Namespace) -> int:
             # Broker-only state is deliberately outside data/ (the application
             # mount). Snapshot a consistent SQLite copy, never runtime secrets.
             broker_checkpoint = tmp_dir / "lab-broker.db"
-            run([*maybe_sudo(), sys.executable, str(ROOT / "scripts/lab/ledger.py"),
-                 "backup", "--directory", str(ROOT / ".lab-runtime-state"),
-                 "--file", str(broker_checkpoint)])
+            if (ROOT / "scripts/lab/ledger.py").is_file():
+                run([*maybe_sudo(), sys.executable, str(ROOT / "scripts/lab/ledger.py"),
+                     "backup", "--directory", str(ROOT / ".lab-runtime-state"),
+                     "--file", str(broker_checkpoint)])
 
             manifest = {
                 "format_version": 1,
@@ -372,7 +389,7 @@ def restore_snapshot(args: argparse.Namespace) -> int:
         # No credential directory is included. Old snapshots legitimately lack
         # the optional broker ledger; never merge stale host state into them.
         run([*maybe_sudo(), "rm", "-rf", str(ROOT / ".lab-runtime-state")])
-        if 'lab-broker.db' in manifest['files']:
+        if 'lab-broker.db' in manifest['files'] and (ROOT / "scripts/lab/ledger.py").is_file():
             run([*maybe_sudo(), sys.executable, str(ROOT / "scripts/lab/ledger.py"),
                  "restore", "--directory", str(ROOT / ".lab-runtime-state"),
                  "--file", str(extract_dir / "lab-broker.db")])
