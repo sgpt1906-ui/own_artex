@@ -449,13 +449,7 @@ jobs:
             echo "TAILSCALE_URL=$(cat /tmp/artex-current-url.txt 2>/dev/null || true)"
             echo "updated_at=$(date -u +%Y-%m-%dT%H:%M:%SZ)"
           } > /tmp/public-urls.txt
-          remote_dir="$(python3 - <<'PY2'
-import os, sys
-sys.path.insert(0, "scripts")
-import snapshot_manager as sm
-print(sm.resolve_remote_dir(sm.Path(os.environ["ARTEX_RCLONE_CONFIG"]), os.environ["ARTEX_DRIVE_REMOTE"]))
-PY2
-)"
+          remote_dir="$(python3 -c 'import os,sys; sys.path.insert(0,"scripts"); import snapshot_manager as sm; print(sm.resolve_remote_dir(sm.Path(os.environ["ARTEX_RCLONE_CONFIG"]), os.environ["ARTEX_DRIVE_REMOTE"]))')"
           rclone --config "$ARTEX_RCLONE_CONFIG" copyto /tmp/public-urls.txt "$remote_dir/public-urls.txt"
 
       - name: Run session watch loop (10m checkpoints + Stop & Save signal polling)
