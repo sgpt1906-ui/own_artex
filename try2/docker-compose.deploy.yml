@@ -65,6 +65,9 @@ services:
       # Sandbox off + -exec-uid -1: ARTEX tools run as root in this container and can
       # download/install/use any tool. Analysis labs run remotely in Artex-Lab.
       ARTEX_SANDBOX: off
+      # Explicit user-approved opt-out of upstream fail-closed agent isolation self-test:
+      # ARTEX and Hermes both run as root inside this container by design.
+      ARTEX_ALLOW_UNISOLATED: "1"
       ARTEX_RUNNER_URL: http://artex-runner:8789
       ARTEX_RUNNER_TOKEN: ${ARTEX_RUNNER_TOKEN:?Please set ARTEX_RUNNER_TOKEN in .env}
       ARTEX_HERMES_ENABLED: "1"
