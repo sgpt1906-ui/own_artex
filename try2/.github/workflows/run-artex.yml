@@ -65,6 +65,10 @@ jobs:
       ARTEX_DRIVE_REMOTE: ${{ vars.ARTEX_DRIVE_REMOTE || 'gdrive:own_artex_state' }}
       ARTEX_DRIVE_RETENTION: ${{ vars.ARTEX_DRIVE_RETENTION || '24' }}
       TS_HOSTNAME: ${{ vars.TS_HOSTNAME || 'artex' }}
+      HERMES_DASHBOARD_BASIC_AUTH_USERNAME: admin
+      HERMES_DASHBOARD_BASIC_AUTH_PASSWORD: ${{ secrets.HERMES_WEBAPP_PASSWORD || secrets.ARTEX_ADMIN_PASSWORD }}
+      HERMES_DASHBOARD_BASIC_AUTH_SECRET: ${{ secrets.HERMES_WEBAPP_AUTH_SECRET }}
+      ARTEX_LAB_PAT: ${{ secrets.ARTEX_LAB_PAT }}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
