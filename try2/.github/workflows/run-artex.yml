@@ -314,10 +314,17 @@ jobs:
           if [ "$ENABLE_LABS" = "true" ]; then
             boot_flags+=(--enable-labs)
           fi
-          python3 scripts/bootstrap-artex.py \
+          if ! python3 scripts/bootstrap-artex.py \
             --base-url "http://127.0.0.1:8787" \
             --container-name "$(docker compose -f "$ARTEX_COMPOSE_FILE" ps -q artex)" \
-            "${boot_flags[@]}"
+            "${boot_flags[@]}"; then
+            echo "::group::artex diagnostics"
+            docker compose -f "$ARTEX_COMPOSE_FILE" ps || true
+            docker compose -f "$ARTEX_COMPOSE_FILE" logs --no-color --tail=150 artex || true
+            docker compose -f "$ARTEX_COMPOSE_FILE" logs --no-color --tail=80 artex-runner || true
+            echo "::endgroup::"
+            exit 1
+          fi
 
       - name: Smoke check root + Hermes readiness
         run: |
