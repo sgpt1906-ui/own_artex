@@ -6,7 +6,7 @@ Two repos:
 
 One session = one GitHub Actions run on `own_artex`. It starts a container with ARTEX
 and Hermes (both as root), restores your data from Google Drive, exposes the UIs via
-Tailscale, saves checkpoints every 10 minutes, and stops after ~6 hours.
+Tailscale, saves checkpoints every 20 minutes, and stops after ~6 hours.
 
 ## Start a session
 
@@ -37,7 +37,7 @@ If you do nothing, the session saves and exits on its own at the end of its time
 
 - Google Drive `own_artex_state/` (encrypted snapshots of PostgreSQL + `data/` + `keys/` + `skills/`).
   This includes Hermes state (`/app/data/hermes`).
-- Restored automatically on the next session start. Checkpoints run every 10 minutes.
+- Restored automatically on the next session start. Checkpoints run every 20 minutes.
 - Hermes caches/virtualenvs are regenerated each start (not stored in snapshots).
 
 Not saved (ephemeral): packages you `apt-get install` in the app container, and anything

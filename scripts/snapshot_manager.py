@@ -74,7 +74,16 @@ def verify_safe_tar(archive: Path) -> None:
 
 
 def rclone_base(rclone_cfg: Path) -> list[str]:
-    return ["rclone", "--config", str(rclone_cfg)]
+    # Large 2GB+ encrypted snapshots are uploaded periodically; larger Drive
+    # chunks reduce API request pressure and tpslimit avoids 429 throttling.
+    return [
+        "rclone",
+        "--config", str(rclone_cfg),
+        "--drive-chunk-size", "64M",
+        "--tpslimit", "4",
+        "--retries", "5",
+        "--low-level-retries", "10",
+    ]
 
 
 def remote_path(remote_dir: str, rel: str = "") -> str:

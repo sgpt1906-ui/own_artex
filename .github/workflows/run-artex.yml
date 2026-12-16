@@ -10,7 +10,7 @@ on:
       checkpoint_interval_minutes:
         description: "Periodic encrypted Google Drive checkpoint interval in minutes"
         required: false
-        default: "10"
+        default: "20"
       tailscale_mode:
         description: "Tailscale exposure mode: funnel (public HTTPS URL) or serve (private tailnet only)"
         required: false
@@ -428,14 +428,16 @@ jobs:
 
             if [ $(( now - last_ckpt )) -ge "$ckpt_secs" ]; then
               echo "[$(date -u +%H:%M:%SZ)] Saving periodic encrypted checkpoint..."
-              python3 scripts/snapshot_manager.py save \
+              if ! python3 scripts/snapshot_manager.py save \
                 --kind periodic \
                 --remote "$ARTEX_DRIVE_REMOTE" \
                 --rclone-config "$ARTEX_RCLONE_CONFIG" \
                 --age-recipient "$ARTEX_SNAPSHOT_AGE_RECIPIENT" \
                 --compose-file "$ARTEX_COMPOSE_FILE" \
                 --work-dir "$PWD" \
-                --retention "$ARTEX_DRIVE_RETENTION"
+                --retention "$ARTEX_DRIVE_RETENTION"; then
+                echo "::warning title=checkpoint::periodic Drive checkpoint failed (throttled or transient); session continues and will retry next interval"
+              fi
               last_ckpt=$(date +%s)
             fi
 
