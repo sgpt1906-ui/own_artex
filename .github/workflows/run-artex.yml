@@ -42,7 +42,7 @@ on:
       image_tag:
         description: "GHCR image tag to run"
         required: false
-        default: "try2"
+        default: "latest"
       show_url_in_summary:
         description: "Print Tailscale URL in GitHub Actions summary (leave false on public repos; URL is always saved to Google Drive)"
         required: false
@@ -60,7 +60,7 @@ concurrency:
 
 jobs:
   run-artex:
-    if: github.repository == 'sgpt1906-ui/own_artex' && github.actor == github.repository_owner && (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/try2-build')
+    if: github.repository == 'sgpt1906-ui/own_artex' && github.actor == github.repository_owner && github.ref == 'refs/heads/main'
     name: ARTEX Live Session
     runs-on: ubuntu-24.04
     timeout-minutes: 360

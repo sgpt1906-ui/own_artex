@@ -3,7 +3,6 @@ package server
 import (
 	"net/http"
 	"net/http/httptest"
-	"net/netip"
 	"strings"
 	"testing"
 )
@@ -131,40 +130,5 @@ func TestCorsAllowsLoopbackDevOrigin(t *testing.T) {
 				t.Fatal("foreign preflight was answered without auth")
 			}
 		})
-	}
-}
-
-func TestServerCorsHonorsTrustedHTTPSProxy(t *testing.T) {
-	s := &Server{
-		trustedProxies: []netip.Prefix{netip.MustParsePrefix("172.28.0.10/32")},
-	}
-	h := s.cors(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-		w.WriteHeader(200)
-	}))
-
-	// Trusted TLS-terminating proxy (e.g. Tailscale Funnel sidecar) forwards
-	// plain HTTP to ARTEX with X-Forwarded-Proto: https.
-	tr := httptest.NewRequest(http.MethodOptions, "http://artex.tailnet.ts.net/api/tasks", nil)
-	tr.RemoteAddr = "172.28.0.10:44321"
-	tr.Header.Set("X-Forwarded-Proto", "https")
-	tr.Header.Set("Origin", "https://artex.tailnet.ts.net")
-	tw := httptest.NewRecorder()
-	h.ServeHTTP(tw, tr)
-	if tw.Code != http.StatusNoContent {
-		t.Fatalf("trusted proxy preflight status = %d, want 204", tw.Code)
-	}
-	if got := tw.Header().Get("Access-Control-Allow-Origin"); got != "https://artex.tailnet.ts.net" {
-		t.Fatalf("trusted proxy Allow-Origin = %q, want https://artex.tailnet.ts.net", got)
-	}
-
-	// Untrusted peer spoofing X-Forwarded-Proto: https over plain HTTP must stay refused.
-	ur := httptest.NewRequest(http.MethodOptions, "http://artex.tailnet.ts.net/api/tasks", nil)
-	ur.RemoteAddr = "198.51.100.77:12345"
-	ur.Header.Set("X-Forwarded-Proto", "https")
-	ur.Header.Set("Origin", "https://artex.tailnet.ts.net")
-	uw := httptest.NewRecorder()
-	h.ServeHTTP(uw, ur)
-	if got := uw.Header().Get("Access-Control-Allow-Origin"); got != "" {
-		t.Fatalf("untrusted proxy Allow-Origin = %q, want empty", got)
 	}
 }

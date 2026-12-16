@@ -33,6 +33,9 @@ services:
 
   artex:
     image: ${ARTEX_IMAGE:-ghcr.io/sgpt1906-ui/own_artex:latest}
+    # ARTEX runs tools locally as root inside the container (user-approved);
+    # sandbox is off and the uid/gid drop is disabled. Hermes shares this container.
+    command: ["-addr", ":8787", "-proxy", ":8788", "-exec-uid", "-1", "-exec-gid", "-1"]
     security_opt:
       - "no-new-privileges:true"
     depends_on:
@@ -59,13 +62,28 @@ services:
       # Trust ONLY the Tailscale proxy sidecar IP on artex_front.
       ARTEX_TRUSTED_PROXIES: 172.28.0.10/32
       ARTEX_UPDATE_CHECK: "0"
-      # Run tools locally as unprivileged uid 10001 (artex-exec) inside the ephemeral
-      # GitHub Actions container so full scanner toolset (nuclei, bbot, sqlmap, ffuf,
-      # katana, subfinder, dalfox, playwright-mcp, interactive_shell) is unlocked and
-      # Auto-spawned tasks run autonomously without manual Test Scope egress unlocks.
-      ARTEX_SANDBOX: ${ARTEX_SANDBOX:-off}
+      # Sandbox off + -exec-uid -1: ARTEX tools run as root in this container and can
+      # download/install/use any tool. Analysis labs run remotely in Artex-Lab.
+      ARTEX_SANDBOX: off
+      # Explicit user-approved opt-out of upstream fail-closed agent isolation self-test:
+      # ARTEX and Hermes both run as root inside this container by design.
+      ARTEX_ALLOW_UNISOLATED: "1"
       ARTEX_RUNNER_URL: http://artex-runner:8789
       ARTEX_RUNNER_TOKEN: ${ARTEX_RUNNER_TOKEN:?Please set ARTEX_RUNNER_TOKEN in .env}
+      ARTEX_HERMES_ENABLED: "1"
+      HERMES_AUTOSTART: "1"
+      HERMES_HOME: /app/data/hermes
+      HERMES_RUNTIME_DIR: /opt/hermes/home/tools
+      HERMES_DASHBOARD_BASIC_AUTH_USERNAME: ${HERMES_DASHBOARD_BASIC_AUTH_USERNAME:-admin}
+      HERMES_DASHBOARD_BASIC_AUTH_PASSWORD: ${HERMES_DASHBOARD_BASIC_AUTH_PASSWORD:?Please set HERMES_DASHBOARD_BASIC_AUTH_PASSWORD}
+      HERMES_DASHBOARD_BASIC_AUTH_SECRET: ${HERMES_DASHBOARD_BASIC_AUTH_SECRET:?Please set HERMES_DASHBOARD_BASIC_AUTH_SECRET}
+      ARTEX_LAB_PAT: ${ARTEX_LAB_PAT:-}
+      ARTEX_LAB_REPO: ${ARTEX_LAB_REPO:-sgpt1906-ui/Artex-Lab}
+      # Labs always address the Drive remote root. The snapshot state subfolder
+      # (ARTEX_DRIVE_REMOTE) must never be prepended to artex_labs/ paths.
+      ARTEX_LAB_DRIVE_REMOTE: ${ARTEX_LAB_DRIVE_REMOTE:-gdrive:}
+      ARTEX_DRIVE_REMOTE: ${ARTEX_LAB_DRIVE_REMOTE_OVERRIDE:-artex:}
+      ARTEX_DRIVE_RCLONE_CONFIG_FILE: /run/artex/rclone.conf
     ports:
       - "127.0.0.1:8787:8787"
       - "127.0.0.1:8788:8788"
@@ -73,6 +91,7 @@ services:
       - ./data:/app/data
       - ./keys:/app/keys
       - ./skills:/app/skills
+      - ./runtime-secrets/rclone.conf:/run/artex/rclone.conf:ro
     logging: *default-logging
     restart: unless-stopped
 
