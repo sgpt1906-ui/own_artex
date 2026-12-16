@@ -1,0 +1,8 @@
+webapp:
+  enabled: true
+  host: 0.0.0.0
+  port: 9120
+  public_url: ""
+dashboard:
+  trusted_proxies:
+    - "172.28.0.10/32"

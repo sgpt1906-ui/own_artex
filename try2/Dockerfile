@@ -162,12 +162,30 @@ RUN set -eux; \
     echo "baked nuclei templates: $count"; \
     test "$count" -gt 10000
 
+# ------------------------------------------------------------ hermes agent ---
+# Hermes Agent is installed from its pinned source installer into /opt/hermes
+# (code + seeded data + tool store) and copied into the ARTEX runtime image, so
+# Hermes and ARTEX share one container. At runtime HERMES_HOME points at
+# /app/data/hermes (persisted by the Drive snapshot) and Hermes runs as root.
+FROM python:3.12-slim-bookworm AS hermes_install
+ARG HERMES_COMMIT=3158e0779add50282a6fa69e16e4eb2a26a9a623
+RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates curl git tar xz-utils \
+    && rm -rf /var/lib/apt/lists/*
+RUN curl -fsSL https://hermesagent.com/install.sh -o /tmp/hermes-install.sh \
+ && bash /tmp/hermes-install.sh --commit "${HERMES_COMMIT}" \
+      --dir /opt/hermes/hermes-agent --hermes-home /opt/hermes/home \
+      --non-interactive --skip-browser --skip-computer-use --verbose \
+ && /root/.local/bin/hermes --version \
+ && /root/.local/bin/hermes webapp --build-only \
+ && test -f /opt/hermes/hermes-agent/apps/desktop/dist-webapp/index.html \
+ && test -f /opt/hermes/home/config.yaml
+
 # ---------------------------------------------------------------- runtime ---
 FROM python:3.12-slim-bookworm@sha256:44cf1793efa7c7a476bb0f2cff81443f4a072c90c1cb127e2924933daa3e8c64
 ARG TARGETARCH
 # Common tools: ripgrep / curl / vim, plus a set of recon staples (add/remove as needed).
 RUN apt-get update && apt-get install -y --no-install-recommends \
-      ca-certificates ripgrep curl wget vim git jq unzip xz-utils \
+      ca-certificates ripgrep curl wget vim git jq unzip xz-utils rclone \
       dnsutils iputils-ping netcat-openbsd inetutils-telnet whois nmap \
       arp-scan arping fping iproute2 netdiscover net-tools nfs-common \
       python3-impacket python3-paramiko python3-scapy rpcbind sqlite3 xxd \
@@ -336,6 +354,13 @@ RUN chmod 0711 /app \
 # agent process runs as the executor and must not regain root through one, even
 # when the container runs without docker-compose.yml's no-new-privileges.
 RUN find / -xdev -perm /6000 -type f -exec chmod a-s {} +
+COPY --from=hermes_install /opt/hermes /opt/hermes
+COPY --from=hermes_install /root/.local /root/.local
+COPY scripts/hermes-start.sh /app/hermes-start.sh
+COPY scripts/hermes-config.template.yaml /app/hermes-config.template.yaml
+RUN chmod +x /app/hermes-start.sh
+ENV PATH="/root/.local/bin:${PATH}" \
+    HERMES_RUNTIME_DIR="/opt/hermes/home/tools"
 COPY skills/ /app/skills/
 # Declared last: an ARG is part of the cache key of every RUN after it, and the
 # revision changes on each commit, so declaring it earlier rebuilt the whole stage.

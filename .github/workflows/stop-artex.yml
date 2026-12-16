@@ -8,12 +8,15 @@ on:
         required: false
         default: "manual-stop"
 
+env:
+  ARTEX_DIR: ${{ vars.ARTEX_DIR || '.' }}
+
 permissions:
   contents: read
 
 jobs:
   request-stop:
-    if: github.repository == 'sgpt1906-ui/own_artex' && github.actor == github.repository_owner && github.ref == 'refs/heads/main'
+    if: github.repository == 'sgpt1906-ui/own_artex' && github.actor == github.repository_owner && (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/try2-build')
     name: Signal live session to save & shut down
     runs-on: ubuntu-24.04
     env:
@@ -27,6 +30,7 @@ jobs:
         env:
           ARTEX_DRIVE_RCLONE_CONFIG: ${{ secrets.ARTEX_DRIVE_RCLONE_CONFIG }}
         run: |
+          cd "$ARTEX_DIR"
           if [ -z "${ARTEX_DRIVE_RCLONE_CONFIG:-}" ]; then
             echo "ERROR: Secret ARTEX_DRIVE_RCLONE_CONFIG is not configured." >&2
             exit 1
@@ -34,6 +38,7 @@ jobs:
 
       - name: Install rclone
         run: |
+          cd "$ARTEX_DIR"
           sudo apt-get update -qq
           sudo apt-get install -y --no-install-recommends rclone
 
@@ -42,6 +47,7 @@ jobs:
           ARTEX_DRIVE_RCLONE_CONFIG: ${{ secrets.ARTEX_DRIVE_RCLONE_CONFIG }}
           STOP_REASON: ${{ github.event.inputs.reason }}
         run: |
+          cd "$ARTEX_DIR"
           set -euo pipefail
           umask 077
           printf '%s\n' "$ARTEX_DRIVE_RCLONE_CONFIG" > /tmp/artex-rclone.conf

@@ -21,6 +21,7 @@ MAX_DELAY=60
 
 child=0
 stopping=0
+hermes_pid=0
 
 # Forward stop signals to artex itself.
 #
@@ -32,8 +33,17 @@ forward() {
 	if [ "$child" -ne 0 ]; then
 		kill -TERM "$child" 2>/dev/null || true
 	fi
+	if [ "$hermes_pid" -ne 0 ]; then
+		touch /run/hermes.stopping 2>/dev/null || true
+		kill -TERM "$hermes_pid" 2>/dev/null || true
+	fi
 }
 trap forward INT TERM
+
+if [ "${HERMES_AUTOSTART:-0}" = "1" ] && [ -x /app/hermes-start.sh ]; then
+	/app/hermes-start.sh &
+	hermes_pid=$!
+fi
 
 delay=1
 while :; do

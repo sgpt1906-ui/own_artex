@@ -2,7 +2,7 @@ name: Build & Push Images
 
 on:
   push:
-    branches: [main]
+    branches: [main, try2-build]
     paths-ignore:
       - "**.md"
       - "docs/**"
@@ -15,6 +15,9 @@ on:
         required: false
         default: "latest"
 
+env:
+  ARTEX_DIR: ${{ vars.ARTEX_DIR || '.' }}
+
 permissions:
   contents: read
   packages: write
@@ -25,7 +28,7 @@ concurrency:
 
 jobs:
   verify-clean-context:
-    if: github.repository == 'sgpt1906-ui/own_artex' && github.actor == github.repository_owner && github.ref == 'refs/heads/main'
+    if: github.repository == 'sgpt1906-ui/own_artex' && github.actor == github.repository_owner && (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/try2-build')
     name: Verify no secrets in build context
     runs-on: ubuntu-24.04
     steps:
@@ -34,6 +37,7 @@ jobs:
           persist-credentials: false
       - name: Check .dockerignore and forbidden tracked files
         run: |
+          cd "$ARTEX_DIR"
           for pat in '.env' 'rclone.conf' 'keys' 'data' '*.age'; do
             grep -qxF "$pat" .dockerignore || grep -qF "$pat" .dockerignore || {
               echo "ERROR: $pat missing from .dockerignore" >&2
@@ -55,24 +59,20 @@ jobs:
         include:
           - component: app
             image: own_artex
-            dockerfile: Dockerfile
-            context: .
-          - component: lab-control
-            image: own_artex-lab-control
-            dockerfile: Dockerfile.lab-control
-            context: .
+            dockerfile: ${{ vars.ARTEX_DIR || '.' }}/Dockerfile
+            context: ${{ vars.ARTEX_DIR || '.' }}
           - component: runner
             image: own_artex-runner
-            dockerfile: Dockerfile.runner
-            context: .
+            dockerfile: ${{ vars.ARTEX_DIR || '.' }}/Dockerfile.runner
+            context: ${{ vars.ARTEX_DIR || '.' }}
           - component: worker
             image: own_artex-worker
-            dockerfile: Dockerfile.worker
-            context: .
+            dockerfile: ${{ vars.ARTEX_DIR || '.' }}/Dockerfile.worker
+            context: ${{ vars.ARTEX_DIR || '.' }}
           - component: egress-proxy
             image: own_artex-egress-proxy
-            dockerfile: Dockerfile.egress-proxy
-            context: .
+            dockerfile: ${{ vars.ARTEX_DIR || '.' }}/Dockerfile.egress-proxy
+            context: ${{ vars.ARTEX_DIR || '.' }}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:

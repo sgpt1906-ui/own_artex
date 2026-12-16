@@ -29,15 +29,15 @@ on:
         required: false
         default: true
         type: boolean
-      enable_lab_preflight:
-        description: "Enable the isolated caller-only lab broker and register its four harmless preflight tools (not sample execution)"
+      enable_labs:
+        description: "Register the labs MCP server"
         required: false
-        default: false
+        default: "true"
         type: boolean
       image_tag:
         description: "GHCR image tag to run"
         required: false
-        default: "latest"
+        default: "try2"
       show_url_in_summary:
         description: "Print Tailscale URL in GitHub Actions summary (leave false on public repos; URL is always saved to Google Drive)"
         required: false
@@ -55,11 +55,12 @@ concurrency:
 
 jobs:
   run-artex:
-    if: github.repository == 'sgpt1906-ui/own_artex' && github.actor == github.repository_owner && github.ref == 'refs/heads/main'
+    if: github.repository == 'sgpt1906-ui/own_artex' && github.actor == github.repository_owner && (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/try2-build')
     name: ARTEX Live Session
     runs-on: ubuntu-24.04
     timeout-minutes: 360
     env:
+      ARTEX_DIR: ${{ vars.ARTEX_DIR || '.' }}
       ARTEX_COMPOSE_FILE: docker-compose.deploy.yml
       ARTEX_DRIVE_REMOTE: ${{ vars.ARTEX_DRIVE_REMOTE || 'gdrive:own_artex_state' }}
       ARTEX_DRIVE_RETENTION: ${{ vars.ARTEX_DRIVE_RETENTION || '24' }}
@@ -81,6 +82,7 @@ jobs:
           SESSION_MINUTES: ${{ inputs.session_minutes }}
           CKPT_MINUTES: ${{ inputs.checkpoint_interval_minutes }}
         run: |
+          cd "$ARTEX_DIR"
           python3 - <<'PY'
           import base64, os, re, sys
 
@@ -130,6 +132,7 @@ jobs:
 
       - name: Install age (v1.4.0 with PQ support) and rclone
         run: |
+          cd "$ARTEX_DIR"
           sudo apt-get update -qq
           sudo apt-get install -y --no-install-recommends rclone
           curl -fsSL -o /tmp/age.tar.gz "https://github.com/FiloSottile/age/releases/download/v1.4.0/age-v1.4.0-linux-amd64.tar.gz"
@@ -152,6 +155,7 @@ jobs:
           ARTEX_SNAPSHOT_AGE_IDENTITY: ${{ secrets.ARTEX_SNAPSHOT_AGE_IDENTITY }}
           IMAGE_TAG: ${{ inputs.image_tag }}
         run: |
+          cd "$ARTEX_DIR"
           set -euo pipefail
           owner="${GITHUB_REPOSITORY_OWNER,,}"
           tag="$IMAGE_TAG"
@@ -161,7 +165,6 @@ jobs:
             echo "ARTEX_RUNNER_IMAGE=ghcr.io/${owner}/own_artex-runner:${tag}"
             echo "ARTEX_WORKER_IMAGE=ghcr.io/${owner}/own_artex-worker:${tag}"
             echo "ARTEX_EGRESS_PROXY_IMAGE=ghcr.io/${owner}/own_artex-egress-proxy:${tag}"
-            echo "ARTEX_LAB_CONTROL_IMAGE=ghcr.io/${owner}/own_artex-lab-control:${tag}"
           } >> "$GITHUB_ENV"
 
           pg_pw="$(openssl rand -hex 24)"
@@ -183,6 +186,7 @@ jobs:
 
           umask 077
           printf '%s\n' "$ARTEX_DRIVE_RCLONE_CONFIG" > /tmp/artex-rclone.conf
+          mkdir -p runtime-secrets && install -m 600 /tmp/artex-rclone.conf runtime-secrets/rclone.conf
           ARTEX_SNAPSHOT_AGE_RECIPIENT="${{ secrets.ARTEX_SNAPSHOT_AGE_RECIPIENT }}" python3 - <<'PY'
           import base64, os, re, subprocess, sys
           from pathlib import Path
@@ -243,12 +247,14 @@ jobs:
 
       - name: Pull container images
         run: |
+          cd "$ARTEX_DIR"
           docker compose -f "$ARTEX_COMPOSE_FILE" --profile build-only --profile tailscale pull
 
       - name: Restore encrypted state from Google Drive (before starting ARTEX)
         env:
           ARTEX_SNAPSHOT_AGE_RECIPIENT: ${{ secrets.ARTEX_SNAPSHOT_AGE_RECIPIENT }}
         run: |
+          cd "$ARTEX_DIR"
           set -euo pipefail
           python3 scripts/snapshot_manager.py control check-remote \
             --remote "$ARTEX_DRIVE_REMOTE" \
@@ -282,28 +288,18 @@ jobs:
           # Only permit final Drive save during teardown once restore is verified.
           touch /tmp/artex-restore-ok
 
-      - name: Configure isolated lab preflight broker after successful restore
-        if: inputs.enable_lab_preflight
-        env:
-          ARTEX_LAB_PAT: ${{ secrets.ARTEX_LAB_PAT }}
-        run: |
-          set -euo pipefail
-          sudo --preserve-env=ARTEX_LAB_PAT,ARTEX_IMAGE,ARTEX_RUNNER_IMAGE,ARTEX_WORKER_IMAGE,ARTEX_EGRESS_PROXY_IMAGE,ARTEX_LAB_CONTROL_IMAGE \
-            python3 scripts/lab/prepare_session.py \
-            --runtime-dir "$RUNNER_TEMP/artex-lab-runtime" \
-            --output /tmp/artex-compose-lab.json
-          echo "ARTEX_COMPOSE_FILE=/tmp/artex-compose-lab.json" >> "$GITHUB_ENV"
-          docker compose -f /tmp/artex-compose-lab.json pull lab-broker
-          docker compose -f /tmp/artex-compose-lab.json up -d lab-broker
-
       - name: Start ARTEX privately and bootstrap auth + LLM pool
         env:
           ARTEX_ADMIN_PASSWORD: ${{ secrets.ARTEX_ADMIN_PASSWORD }}
           NUMES_API_KEY: ${{ secrets.NUMES_API_KEY }}
-          EXTRA_API_KEYS_JSON: ${{ secrets.EXTRA_API_KEYS_JSON }}
           APPLY_NUMES_CONFIG: ${{ inputs.apply_numes_config }}
-          ENABLE_LAB_PREFLIGHT: ${{ inputs.enable_lab_preflight }}
+          ENABLE_LABS: ${{ inputs.enable_labs }}
+          HERMES_DASHBOARD_BASIC_AUTH_USERNAME: admin
+          HERMES_DASHBOARD_BASIC_AUTH_PASSWORD: ${{ secrets.HERMES_WEBAPP_PASSWORD || secrets.ARTEX_ADMIN_PASSWORD }}
+          HERMES_DASHBOARD_BASIC_AUTH_SECRET: ${{ secrets.HERMES_WEBAPP_AUTH_SECRET }}
+          ARTEX_LAB_PAT: ${{ secrets.ARTEX_LAB_PAT }}
         run: |
+          cd "$ARTEX_DIR"
           set -euo pipefail
           docker compose -f "$ARTEX_COMPOSE_FILE" up -d artex-runner artex
 
@@ -311,13 +307,28 @@ jobs:
           if [ "$APPLY_NUMES_CONFIG" = "true" ]; then
             boot_flags+=(--apply-numes)
           fi
-          if [ "$ENABLE_LAB_PREFLIGHT" = "true" ]; then
-            boot_flags+=(--enable-lab-preflight)
+          if [ "$ENABLE_LABS" = "true" ]; then
+            boot_flags+=(--enable-labs)
           fi
           python3 scripts/bootstrap-artex.py \
             --base-url "http://127.0.0.1:8787" \
             --container-name "$(docker compose -f "$ARTEX_COMPOSE_FILE" ps -q artex)" \
             "${boot_flags[@]}"
+
+      - name: Smoke check root + Hermes readiness
+        run: |
+          cd "$ARTEX_DIR"
+          set -euo pipefail
+          code=""
+          for i in $(seq 1 30); do
+            code="$(docker compose -f "$ARTEX_COMPOSE_FILE" exec -T artex sh -lc 'curl -s -o /dev/null -w "%{http_code}" http://127.0.0.1:9120/login' 2>/dev/null || true)"
+            [ "$code" = "200" ] && break
+            sleep 2
+          done
+          echo "hermes_login_http=${code:-none}"
+          test "$code" = "200"
+          docker compose -f "$ARTEX_COMPOSE_FILE" exec -T artex id
+          docker compose -f "$ARTEX_COMPOSE_FILE" exec -T artex ps -eo pid,user,args | head -10
 
       - name: Start Tailscale sidecar and expose ARTEX UI
         env:
@@ -326,7 +337,9 @@ jobs:
           TS_OAUTH_CLIENT_SECRET: ${{ secrets.TS_OAUTH_CLIENT_SECRET }}
           TS_OAUTH_TAG: ${{ vars.TS_OAUTH_TAG || 'tag:artex' }}
           TS_EXPOSE_MODE: ${{ inputs.tailscale_mode }}
+          ARTEX_HERMES_ENABLED: "1"
         run: |
+          cd "$ARTEX_DIR"
           set -euo pipefail
           ts_url="$(bash scripts/tailscale-up.sh)"
           if [ "${{ inputs.show_url_in_summary }}" != "true" ]; then
@@ -354,6 +367,7 @@ jobs:
         env:
           ARTEX_SNAPSHOT_AGE_RECIPIENT: ${{ secrets.ARTEX_SNAPSHOT_AGE_RECIPIENT }}
         run: |
+          cd "$ARTEX_DIR"
           set -euo pipefail
           session_secs=$(( ${{ inputs.session_minutes }} * 60 ))
           ckpt_secs=$(( ${{ inputs.checkpoint_interval_minutes }} * 60 ))
@@ -397,6 +411,7 @@ jobs:
         env:
           ARTEX_SNAPSHOT_AGE_RECIPIENT: ${{ secrets.ARTEX_SNAPSHOT_AGE_RECIPIENT }}
         run: |
+          cd "$ARTEX_DIR"
           set +e
           if [ -n "$(docker compose -f "$ARTEX_COMPOSE_FILE" ps -q tailscale 2>/dev/null)" ]; then
             docker compose -f "$ARTEX_COMPOSE_FILE" exec -T tailscale tailscale funnel reset || true
@@ -431,6 +446,5 @@ jobs:
           fi
 
           docker compose -f "$ARTEX_COMPOSE_FILE" --profile tailscale down --volumes --remove-orphans || true
-          rm -rf /tmp/artex-rclone.conf /tmp/artex-age.key /tmp/artex-current-url.txt /tmp/artex-restore-ok .env data keys
-          sudo rm -rf /tmp/artex-compose-lab.json "$RUNNER_TEMP/artex-lab-runtime" .lab-runtime-state
+          rm -rf /tmp/artex-rclone.conf /tmp/artex-age.key /tmp/artex-current-url.txt /tmp/artex-restore-ok .env data keys runtime-secrets
           exit "$save_rc"

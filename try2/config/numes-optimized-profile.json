@@ -1,0 +1,32 @@
+{
+  "name": "Numes DeepSeek v4.1 Flash (Tuned)",
+  "format": "openai",
+  "base_url": "https://api.numes.ai/api/v1",
+  "model": "deepseek/deepseek-v4.1-flash:free",
+  "reasoning_effort": "none",
+  "thinking_type": "",
+  "streaming": true,
+  "max_tokens": 3072,
+  "max_tokens_field": "",
+  "context_window_k": 896,
+  "rate_per_second": 3,
+  "rate_per_minute": 180,
+  "priority": 100,
+  "pool_exclude": false,
+  "price_input_per_m": 0,
+  "price_output_per_m": 0,
+  "retry": {
+    "connect": {
+      "attempts": 4,
+      "interval_ms": 2500
+    },
+    "empty": {
+      "attempts": 2,
+      "interval_ms": 2000
+    },
+    "stream": {
+      "attempts": 3,
+      "interval_ms": 2500
+    }
+  }
+}
