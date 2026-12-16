@@ -32,3 +32,4 @@ data
 keys
 .env
 *.age
+rclone.conf
