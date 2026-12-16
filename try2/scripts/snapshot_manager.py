@@ -177,6 +177,16 @@ def archive_state_dirs(out_tar: Path, *, allow_live_changes: bool) -> None:
     cmd = [*maybe_sudo(), "tar", "-czf", str(out_tar)]
     if allow_live_changes:
         cmd.append("--warning=no-file-changed")
+    # Hermes keeps regenerable caches/virtualenvs under its home; they contain
+    # internal symlinks (uv cache, venv -> /opt/hermes tool store) and are large.
+    # Exclude them from snapshots; Hermes rebuilds them from the image at start.
+    for excluded in (
+        "data/hermes/cache",
+        "data/hermes/installs",
+        "data/hermes/tools",
+        "data/hermes/logs",
+    ):
+        cmd.append(f"--exclude={excluded}")
     cmd.extend(dirs)
     res = subprocess.run(cmd, cwd=str(ROOT), capture_output=True, text=True)
     # tar returns 1 when files changed while reading during live periodic checkpoint.
