@@ -404,37 +404,35 @@ jobs:
             fi
           } >> "$GITHUB_STEP_SUMMARY"
 
-      - name: Public quick tunnels (Cloudflare)
+      - name: Public tunnels (localhost.run)
         if: inputs.public_tunnel == true
         run: |
           cd "$ARTEX_DIR"
           set -euo pipefail
-          if [ ! -x /usr/local/bin/cloudflared ]; then
-            curl -fsSL -o /tmp/cloudflared "https://github.com/cloudflare/cloudflared/releases/latest/download/cloudflared-linux-amd64"
-            sudo install -m 0755 /tmp/cloudflared /usr/local/bin/cloudflared
-            rm -f /tmp/cloudflared
-          fi
-          cloudflared --version
+          command -v ssh >/dev/null || sudo apt-get install -y --no-install-recommends openssh-client
           curl -fsS -o /dev/null http://127.0.0.1:8787/api/ready
           hcode="$(curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:9120/login)" || true
           [ "$hcode" = "200" ]
-          rm -f /tmp/cf-artex.log /tmp/cf-hermes.log /tmp/cf-artex.pid /tmp/cf-hermes.pid
-          nohup cloudflared tunnel --no-autoupdate --protocol http2 --url http://127.0.0.1:8787 >/tmp/cf-artex.log 2>&1 &
-          echo $! > /tmp/cf-artex.pid
-          nohup cloudflared tunnel --no-autoupdate --protocol http2 --url http://127.0.0.1:9120 >/tmp/cf-hermes.log 2>&1 &
-          echo $! > /tmp/cf-hermes.pid
+          rm -f /tmp/lhr-artex.log /tmp/lhr-hermes.log /tmp/lhr-artex.pid /tmp/lhr-hermes.pid
+          SSH_OPTS="-o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -o ConnectTimeout=20 -o ServerAliveInterval=30 -o ServerAliveCountMax=3 -o ExitOnForwardFailure=yes"
+          nohup ssh $SSH_OPTS -R 80:127.0.0.1:8787 nokey@localhost.run >/tmp/lhr-artex.log 2>&1 &
+          echo $! > /tmp/lhr-artex.pid
+          nohup ssh $SSH_OPTS -R 80:127.0.0.1:9120 nokey@localhost.run >/tmp/lhr-hermes.log 2>&1 &
+          echo $! > /tmp/lhr-hermes.pid
           artex_pub=""; hermes_pub=""
           for i in $(seq 1 60); do
-            [ -z "$artex_pub" ] && artex_pub="$(grep -oE 'https://[a-z0-9-]+\.trycloudflare\.com' /tmp/cf-artex.log | head -1 || true)"
-            [ -z "$hermes_pub" ] && hermes_pub="$(grep -oE 'https://[a-z0-9-]+\.trycloudflare\.com' /tmp/cf-hermes.log | head -1 || true)"
+            [ -z "$artex_pub" ] && artex_pub="$(grep -oE 'https://[a-z0-9.-]+\.app\.lhr\.life' /tmp/lhr-artex.log | head -1 || true)"
+            [ -z "$hermes_pub" ] && hermes_pub="$(grep -oE 'https://[a-z0-9.-]+\.app\.lhr\.life' /tmp/lhr-hermes.log | head -1 || true)"
             [ -n "$artex_pub" ] && [ -n "$hermes_pub" ] && break
             sleep 2
           done
-          [ -n "$artex_pub" ] && [ -n "$hermes_pub" ]
+          if [ -z "$artex_pub" ] || [ -z "$hermes_pub" ]; then
+            echo "::error title=public-tunnel::localhost.run URL not found"; tail -20 /tmp/lhr-artex.log /tmp/lhr-hermes.log; exit 1
+          fi
           echo "::add-mask::$artex_pub"
           echo "::add-mask::$hermes_pub"
           a=""; h=""
-          for i in $(seq 1 30); do
+          for i in $(seq 1 40); do
             a="$(curl -s -o /dev/null -w '%{http_code}' --max-time 10 "$artex_pub/" || true)"
             h="$(curl -s -o /dev/null -w '%{http_code}' --max-time 10 "$hermes_pub/login" || true)"
             if { [ "$a" = "200" ] || [ "$a" = "302" ] || [ "$a" = "401" ]; } && [ "$h" = "200" ]; then break; fi
@@ -536,7 +534,7 @@ jobs:
             echo "Skipping final Drive save because restore did not complete cleanly."
           fi
 
-          for pf in /tmp/cf-artex.pid /tmp/cf-hermes.pid; do
+          for pf in /tmp/cf-artex.pid /tmp/cf-hermes.pid /tmp/lhr-artex.pid /tmp/lhr-hermes.pid; do
             if [ -f "$pf" ]; then kill "$(cat "$pf")" 2>/dev/null || true; fi
           done
           docker compose -f "$ARTEX_COMPOSE_FILE" --profile tailscale down --volumes --remove-orphans || true
