@@ -63,8 +63,14 @@ def verify_safe_tar(archive: Path) -> None:
                 raise RuntimeError(f"Unsafe tar member path rejected: {name!r}")
             if member.issym() or member.islnk():
                 link = member.linkname
-                if link.startswith("/") or ".." in Path(link).parts:
+                if ".." in Path(link).parts:
                     raise RuntimeError(f"Unsafe tar symlink target rejected: {name!r} -> {link!r}")
+                if link.startswith("/"):
+                    # Hermes venvs created under data/hermes/installs link to the
+                    # image-provided tool store under /opt/hermes; that prefix is
+                    # read-only image content, not user state. Reject everything else.
+                    if not (member.issym() and link.startswith("/opt/hermes/")):
+                        raise RuntimeError(f"Unsafe tar symlink target rejected: {name!r} -> {link!r}")
 
 
 def rclone_base(rclone_cfg: Path) -> list[str]:
