@@ -404,50 +404,71 @@ jobs:
             fi
           } >> "$GITHUB_STEP_SUMMARY"
 
-      - name: Public tunnels (localhost.run)
+      - name: Public tunnels (tunnelmole primary + localhost.run backup)
         if: inputs.public_tunnel == true
         run: |
           cd "$ARTEX_DIR"
           set -euo pipefail
+          command -v npx >/dev/null || { sudo apt-get update -qq && sudo apt-get install -y --no-install-recommends nodejs npm; }
           command -v ssh >/dev/null || sudo apt-get install -y --no-install-recommends openssh-client
           curl -fsS -o /dev/null http://127.0.0.1:8787/api/ready
           hcode="$(curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:9120/login)" || true
           [ "$hcode" = "200" ]
-          rm -f /tmp/lhr-artex.log /tmp/lhr-hermes.log /tmp/lhr-artex.pid /tmp/lhr-hermes.pid
+          rm -f /tmp/tm-artex.log /tmp/tm-hermes.log /tmp/lhr-artex.log /tmp/lhr-hermes.log
+          rm -f /tmp/tm-artex.pid /tmp/tm-hermes.pid /tmp/lhr-artex.pid /tmp/lhr-hermes.pid
+          nohup npx -y tunnelmole 8787 >/tmp/tm-artex.log 2>&1 &
+          echo $! > /tmp/tm-artex.pid
+          nohup npx -y tunnelmole 9120 >/tmp/tm-hermes.log 2>&1 &
+          echo $! > /tmp/tm-hermes.pid
           SSH_OPTS="-o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -o ConnectTimeout=20 -o ServerAliveInterval=30 -o ServerAliveCountMax=3 -o ExitOnForwardFailure=yes"
           nohup ssh $SSH_OPTS -R 80:127.0.0.1:8787 nokey@localhost.run >/tmp/lhr-artex.log 2>&1 &
           echo $! > /tmp/lhr-artex.pid
           nohup ssh $SSH_OPTS -R 80:127.0.0.1:9120 nokey@localhost.run >/tmp/lhr-hermes.log 2>&1 &
           echo $! > /tmp/lhr-hermes.pid
-          artex_pub=""; hermes_pub=""
+          tm_artex=""; tm_hermes=""; lhr_artex=""; lhr_hermes=""
           for i in $(seq 1 60); do
-            [ -z "$artex_pub" ] && artex_pub="$(grep -oE 'https://[a-z0-9.-]+\.app\.lhr\.life' /tmp/lhr-artex.log | head -1 || true)"
-            [ -z "$hermes_pub" ] && hermes_pub="$(grep -oE 'https://[a-z0-9.-]+\.app\.lhr\.life' /tmp/lhr-hermes.log | head -1 || true)"
-            [ -n "$artex_pub" ] && [ -n "$hermes_pub" ] && break
+            [ -z "$tm_artex" ] && tm_artex="$(grep -oE 'https://[a-z0-9-]+\.tunnelmole\.net' /tmp/tm-artex.log | head -1 || true)"
+            [ -z "$tm_hermes" ] && tm_hermes="$(grep -oE 'https://[a-z0-9-]+\.tunnelmole\.net' /tmp/tm-hermes.log | head -1 || true)"
+            [ -z "$lhr_artex" ] && lhr_artex="$(grep -oE 'https://[a-z0-9.-]+\.app\.lhr\.life' /tmp/lhr-artex.log | head -1 || true)"
+            [ -z "$lhr_hermes" ] && lhr_hermes="$(grep -oE 'https://[a-z0-9.-]+\.app\.lhr\.life' /tmp/lhr-hermes.log | head -1 || true)"
+            [ -n "$tm_artex" ] && [ -n "$tm_hermes" ] && [ -n "$lhr_artex" ] && [ -n "$lhr_hermes" ] && break
             sleep 2
           done
-          if [ -z "$artex_pub" ] || [ -z "$hermes_pub" ]; then
-            echo "::error title=public-tunnel::localhost.run URL not found"; tail -20 /tmp/lhr-artex.log /tmp/lhr-hermes.log; exit 1
+          check_url() {
+            local url="$1" path="$2"
+            [ -n "$url" ] || return 1
+            for i in $(seq 1 25); do
+              local code
+              code="$(curl -s -o /dev/null -w '%{http_code}' --max-time 10 "${url}${path}" || true)"
+              case "$code" in 200|302|401) echo "$url"; return 0 ;; esac
+              sleep 3
+            done
+            return 1
+          }
+          artex_pub=""; hermes_pub=""; artex_alt=""; hermes_alt=""
+          if artex_pub="$(check_url "$tm_artex" "/")"; then
+            hermes_code_ok=1; hermes_pub="$(check_url "$tm_hermes" "/login")" || hermes_code_ok=0
+          else
+            artex_pub="$(check_url "$lhr_artex" "/")" || { echo "no working public URL for ARTEX"; exit 1; }
+            artex_alt=""
           fi
-          echo "::add-mask::$artex_pub"
-          echo "::add-mask::$hermes_pub"
-          a=""; h=""
-          for i in $(seq 1 40); do
-            a="$(curl -s -o /dev/null -w '%{http_code}' --max-time 10 "$artex_pub/" || true)"
-            h="$(curl -s -o /dev/null -w '%{http_code}' --max-time 10 "$hermes_pub/login" || true)"
-            if { [ "$a" = "200" ] || [ "$a" = "302" ] || [ "$a" = "401" ]; } && [ "$h" = "200" ]; then break; fi
-            sleep 3
-          done
-          echo "artex_public_http=${a:-none} hermes_public_http=${h:-none}"
-          test "$h" = "200"
-          case "$a" in 200|302|401) ;; *) exit 1 ;; esac
+          [ -n "${hermes_pub:-}" ] || hermes_pub="$(check_url "$lhr_hermes" "/login")" || { echo "no working public URL for Hermes"; exit 1; }
+          if [ -z "${artex_alt:-}" ] && [ -n "$lhr_artex" ] && [ "$lhr_artex" != "$artex_pub" ]; then artex_alt="$(check_url "$lhr_artex" "/" || true)"; fi
+          if [ -n "$tm_hermes" ] && [ "$tm_hermes" != "$hermes_pub" ]; then hermes_alt="$(check_url "$tm_hermes" "/login" || true)"; fi
+          if [ -n "$lhr_hermes" ] && [ "$lhr_hermes" != "$hermes_pub" ] && [ -z "$hermes_alt" ]; then hermes_alt="$(check_url "$lhr_hermes" "/login" || true)"; fi
+          [ -n "$artex_pub" ] && [ -n "$hermes_pub" ]
+          echo "::add-mask::$artex_pub"; echo "::add-mask::$hermes_pub"
+          echo "::add-mask::$artex_alt"; echo "::add-mask::$hermes_alt"
+          echo "artex_public_ok=1 hermes_public_ok=1"
           {
             echo "ARTEX_PUBLIC_URL=$artex_pub"
             echo "HERMES_PUBLIC_URL=$hermes_pub"
+            [ -n "$artex_alt" ] && echo "ARTEX_PUBLIC_URL_ALT=$artex_alt"
+            [ -n "$hermes_alt" ] && echo "HERMES_PUBLIC_URL_ALT=$hermes_alt"
             echo "TAILSCALE_URL=$(cat /tmp/artex-current-url.txt 2>/dev/null || true)"
             echo "updated_at=$(date -u +%Y-%m-%dT%H:%M:%SZ)"
           } > /tmp/public-urls.txt
-          remote_dir="$(python3 -c 'import os,sys; sys.path.insert(0,"scripts"); import snapshot_manager as sm; print(sm.resolve_remote_dir(sm.Path(os.environ["ARTEX_RCLONE_CONFIG"]), os.environ["ARTEX_DRIVE_REMOTE"]))')"
+          remote_dir="$(python3 -c 'import os,sys; sys.path.insert(0,"scripts"); import snapshot_manager as sm; print(sm.resolve_remote_dir(sm.Path(os.environ["ARTEX_RCLONE_CONFIG"]), os.environ["ARTEX_DRIVE_REMOTE"]))' 2>/dev/null)"
           rclone --config "$ARTEX_RCLONE_CONFIG" copyto /tmp/public-urls.txt "$remote_dir/public-urls.txt"
 
       - name: Run session watch loop (10m checkpoints + Stop & Save signal polling)
@@ -534,9 +555,10 @@ jobs:
             echo "Skipping final Drive save because restore did not complete cleanly."
           fi
 
-          for pf in /tmp/cf-artex.pid /tmp/cf-hermes.pid /tmp/lhr-artex.pid /tmp/lhr-hermes.pid; do
+          for pf in /tmp/cf-artex.pid /tmp/cf-hermes.pid /tmp/lhr-artex.pid /tmp/lhr-hermes.pid /tmp/tm-artex.pid /tmp/tm-hermes.pid; do
             if [ -f "$pf" ]; then kill "$(cat "$pf")" 2>/dev/null || true; fi
           done
+          pkill -f tunnelmole 2>/dev/null || true
           docker compose -f "$ARTEX_COMPOSE_FILE" --profile tailscale down --volumes --remove-orphans || true
           sudo rm -rf /tmp/artex-rclone.conf /tmp/artex-age.key /tmp/artex-current-url.txt /tmp/artex-restore-ok .env data keys runtime-secrets
           exit "$save_rc"
