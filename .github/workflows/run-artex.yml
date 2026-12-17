@@ -74,7 +74,7 @@ jobs:
       ARTEX_DIR: ${{ vars.ARTEX_DIR || '.' }}
       ARTEX_COMPOSE_FILE: docker-compose.deploy.yml
       ARTEX_DRIVE_REMOTE: ${{ vars.ARTEX_DRIVE_REMOTE || 'gdrive:own_artex_state' }}
-      ARTEX_DRIVE_RETENTION: ${{ vars.ARTEX_DRIVE_RETENTION || '24' }}
+      ARTEX_DRIVE_RETENTION: ${{ vars.ARTEX_DRIVE_RETENTION || '5' }}
       TS_HOSTNAME: ${{ vars.TS_HOSTNAME || 'artex' }}
       HERMES_DASHBOARD_BASIC_AUTH_USERNAME: admin
       HERMES_DASHBOARD_BASIC_AUTH_PASSWORD: ${{ secrets.HERMES_WEBAPP_PASSWORD || secrets.ARTEX_ADMIN_PASSWORD }}
