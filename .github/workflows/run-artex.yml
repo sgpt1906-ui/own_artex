@@ -98,6 +98,7 @@ jobs:
           CKPT_MINUTES: ${{ inputs.checkpoint_interval_minutes }}
         run: |
           cd "$ARTEX_DIR"
+          date +%s > /tmp/artex-run-start-ts
           python3 - <<'PY'
           import base64, os, re, sys
 
@@ -486,6 +487,12 @@ jobs:
           ckpt_secs=$(( ${{ inputs.checkpoint_interval_minutes }} * 60 ))
           start_ts=$(date +%s)
           end_ts=$(( start_ts + session_secs ))
+          run_start_ts=$(cat /tmp/artex-run-start-ts 2>/dev/null || echo "$start_ts")
+          hard_end_ts=$(( run_start_ts + 325 * 60 ))
+          if [ "$end_ts" -gt "$hard_end_ts" ]; then
+            echo "Capping session end to $(date -u -d "@$hard_end_ts" +%Y-%m-%dT%H:%M:%SZ) to reserve time for the final encrypted snapshot before GitHub's 6h job limit."
+            end_ts=$hard_end_ts
+          fi
           last_ckpt=$start_ts
 
           echo "Session active until $(date -u -d "@$end_ts" +%Y-%m-%dT%H:%M:%SZ) (or manual stop signal)."
@@ -505,7 +512,7 @@ jobs:
 
             if [ $(( now - last_ckpt )) -ge "$ckpt_secs" ]; then
               echo "[$(date -u +%H:%M:%SZ)] Saving periodic encrypted checkpoint..."
-              if ! python3 scripts/snapshot_manager.py save \
+              if ! timeout --kill-after=30 1200 python3 scripts/snapshot_manager.py save \
                 --kind periodic \
                 --remote "$ARTEX_DRIVE_REMOTE" \
                 --rclone-config "$ARTEX_RCLONE_CONFIG" \
@@ -513,7 +520,7 @@ jobs:
                 --compose-file "$ARTEX_COMPOSE_FILE" \
                 --work-dir "$PWD" \
                 --retention "$ARTEX_DRIVE_RETENTION"; then
-                echo "::warning title=checkpoint::periodic Drive checkpoint failed (throttled or transient); session continues and will retry next interval"
+                echo "::warning title=checkpoint::periodic Drive checkpoint failed or timed out (throttled/transient); session continues and Stop/End checks resume immediately"
               fi
               last_ckpt=$(date +%s)
             fi
@@ -542,7 +549,7 @@ jobs:
               docker compose -f "$ARTEX_COMPOSE_FILE" stop -t 20 lab-broker || true
             fi
 
-            python3 scripts/snapshot_manager.py save \
+            timeout --kill-after=30 1500 python3 scripts/snapshot_manager.py save \
               --kind final \
               --remote "$ARTEX_DRIVE_REMOTE" \
               --rclone-config "$ARTEX_RCLONE_CONFIG" \

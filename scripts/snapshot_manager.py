@@ -83,6 +83,8 @@ def rclone_base(rclone_cfg: Path) -> list[str]:
         "--tpslimit", "4",
         "--retries", "5",
         "--low-level-retries", "10",
+        "--contimeout", "30s",
+        "--timeout", "3m",
     ]
 
 
