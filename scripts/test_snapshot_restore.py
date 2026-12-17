@@ -39,7 +39,7 @@ from pathlib import Path
 STORE = Path({str(remote_store)!r})
 args = sys.argv[1:]
 while args and args[0].startswith("--"):
-    if args[0] in ("--config", "--drive-chunk-size", "--tpslimit", "--retries", "--low-level-retries"):
+    if args[0] in ("--config", "--drive-chunk-size", "--tpslimit", "--retries", "--low-level-retries", "--contimeout", "--timeout"):
         args = args[2:]
     else:
         args = args[1:]
