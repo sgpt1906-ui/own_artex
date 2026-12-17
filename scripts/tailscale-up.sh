@@ -201,7 +201,13 @@ case "$MODE" in
     ;;
 esac
 
-if [ "$HERMES_ENABLED" = "1" ] && [ "$MODE" != "serve-http" ]; then
+if [ "$HERMES_ENABLED" = "1" ] && [ "$MODE" = "serve-http" ]; then
+  if docker compose -f "$COMPOSE_FILE" exec -T tailscale tailscale serve --bg --http=8081 "$HERMES_UPSTREAM_URL" >/dev/null 2>&1; then
+    echo "NOTICE: Hermes is available over tailnet HTTP on port 8081" >&2
+  else
+    echo "::warning title=tailscale-up::Hermes tailnet HTTP on 8081 could not be configured; use its public tunnel link" >&2
+  fi
+elif [ "$HERMES_ENABLED" = "1" ]; then
   hermes_http_code="$(docker compose -f "$COMPOSE_FILE" exec -T artex \
     curl -sS -o /dev/null -w '%{http_code}' --max-time 5 "${HERMES_APP_URL}/" 2>/dev/null)" || {
       echo "::error title=tailscale-up::private Hermes Webapp is not listening on its internal interface" >&2

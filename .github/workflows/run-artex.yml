@@ -466,7 +466,11 @@ jobs:
             echo "HERMES_PUBLIC_URL=$hermes_pub"
             [ -n "$artex_alt" ] && echo "ARTEX_PUBLIC_URL_ALT=$artex_alt"
             [ -n "$hermes_alt" ] && echo "HERMES_PUBLIC_URL_ALT=$hermes_alt"
-            echo "TAILSCALE_URL=$(cat /tmp/artex-current-url.txt 2>/dev/null || true)"
+            ts_u="$(cat /tmp/artex-current-url.txt 2>/dev/null || true)"
+            echo "TAILSCALE_URL=$ts_u"
+            case "$ts_u" in
+              http://*) echo "HERMES_TAILSCALE_URL=http://${ts_u#http://}:8081" ;;
+            esac
             echo "updated_at=$(date -u +%Y-%m-%dT%H:%M:%SZ)"
           } > /tmp/public-urls.txt
           remote_dir="$(python3 -c 'import os,sys; sys.path.insert(0,"scripts"); import snapshot_manager as sm; print(sm.resolve_remote_dir(sm.Path(os.environ["ARTEX_RCLONE_CONFIG"]), os.environ["ARTEX_DRIVE_REMOTE"]))' 2>/dev/null)"

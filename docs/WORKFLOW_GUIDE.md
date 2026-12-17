@@ -24,7 +24,7 @@ Tailscale, saves checkpoints every 20 minutes, and stops after ~6 hours.
 - ARTEX: https://artex.tail892c7b.ts.net — log in with your ARTEX admin password.
 - Hermes Webapp: https://artex.tail892c7b.ts.net:8443 — username `admin`, same ARTEX admin password.
 - Tailscale modes (input `tailscale_mode`): `serve-http` (default; plain HTTP over the encrypted tailnet on `http://artex-http.<tailnet>.ts.net`, avoids the Tailscale HTTPS certificate service that fails on GitHub runners — the Tailscale app must be connected on your device), `serve` (tailnet HTTPS, works only when the cert service is healthy), `funnel` (public HTTPS if your tailnet allows Funnel). The current ARTEX URL is also stored at `gdrive:own_artex_state/current-url.txt`.
-- Note: in `serve-http` mode the Hermes 8443 tailnet route is not set; use Hermes via the public tunnel links or switch to `serve`/`funnel` if you need its tailnet HTTPS URL.
+- In `serve-http` mode Hermes is also served over tailnet HTTP at `http://artex-http.<tailnet>.ts.net:8081` (same Tailscale connection; username admin / ARTEX admin password).
 - Public links: with `public_tunnel=true` (default) the workflow also opens public HTTPS tunnel URLs
   (tunnelmole primary + localhost.run backup for ARTEX and Hermes, password-protected) and stores them in
   `gdrive:own_artex_state/public-urls.txt`. They work from any network without Tailscale.
