@@ -12,7 +12,7 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 
 COMPOSE_FILE="${ARTEX_COMPOSE_FILE:-docker-compose.deploy.yml}"
-MODE="${TS_EXPOSE_MODE:-funnel}" # funnel | serve for the ARTEX UI only
+MODE="${TS_EXPOSE_MODE:-funnel}" # funnel | serve | serve-http for the ARTEX UI only
 HERMES_ENABLED="${ARTEX_HERMES_ENABLED:-0}" # 1 enables private Serve on :8443; never Funnel
 HOST_BASE="${TS_HOSTNAME:-artex}"
 HERMES_UPSTREAM_URL="http://172.28.0.20:9120"
@@ -23,9 +23,14 @@ case "$HERMES_ENABLED" in
   *) echo "::error title=tailscale-up::ARTEX_HERMES_ENABLED must be 0 or 1" >&2; exit 1 ;;
 esac
 case "$MODE" in
-  funnel|serve) ;;
-  *) echo "::error title=tailscale-up::unknown TS_EXPOSE_MODE=$MODE (expected funnel or serve)" >&2; exit 1 ;;
+  funnel|serve|serve-http) ;;
+  *) echo "::error title=tailscale-up::unknown TS_EXPOSE_MODE=$MODE (expected funnel, serve or serve-http)" >&2; exit 1 ;;
 esac
+if [ "$MODE" = "serve-http" ]; then
+  case "$HOST_BASE" in *-http) ;; *) HOST_BASE="${HOST_BASE}-http" ;; esac
+  export TS_HOSTNAME="$HOST_BASE"
+  echo "NOTICE: Explicit tailnet-only HTTP over Tailscale (no browser TLS certificate); application password remains required." >&2
+fi
 
 if [ -n "${TS_OAUTH_CLIENT_ID:-}" ] && [ -n "${TS_OAUTH_CLIENT_SECRET:-}" ]; then
   export TS_HOST_BASE="$HOST_BASE"
@@ -184,13 +189,19 @@ case "$MODE" in
       exit 1
     fi
     ;;
+  serve-http)
+    if ! docker compose -f "$COMPOSE_FILE" exec -T tailscale tailscale serve --bg --http=80 "$TARGET_URL" >/dev/null 2>&1; then
+      echo "::error title=tailscale-up::tailscale serve --http=80 failed; this mode avoids the failing Tailscale HTTPS certificate service and requires your device to be on the tailnet" >&2
+      exit 1
+    fi
+    ;;
   *)
-    echo "::error title=tailscale-up::unknown TS_EXPOSE_MODE=$MODE (expected funnel or serve)" >&2
+    echo "::error title=tailscale-up::unknown TS_EXPOSE_MODE=$MODE (expected funnel, serve or serve-http)" >&2
     exit 1
     ;;
 esac
 
-if [ "$HERMES_ENABLED" = "1" ]; then
+if [ "$HERMES_ENABLED" = "1" ] && [ "$MODE" != "serve-http" ]; then
   hermes_http_code="$(docker compose -f "$COMPOSE_FILE" exec -T artex \
     curl -sS -o /dev/null -w '%{http_code}' --max-time 5 "${HERMES_APP_URL}/" 2>/dev/null)" || {
       echo "::error title=tailscale-up::private Hermes Webapp is not listening on its internal interface" >&2
@@ -274,4 +285,8 @@ if [ "$MODE" = "funnel" ]; then
   fi
 fi
 
-echo "https://${dns_name}"
+if [ "$MODE" = "serve-http" ]; then
+  echo "http://${dns_name}"
+else
+  echo "https://${dns_name}"
+fi

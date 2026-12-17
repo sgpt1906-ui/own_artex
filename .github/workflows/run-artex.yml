@@ -17,13 +17,14 @@ on:
         default: "true"
         type: boolean
       tailscale_mode:
-        description: "Tailscale exposure mode: funnel (public HTTPS URL) or serve (private tailnet only)"
+        description: "Tailscale exposure: serve-http (tailnet HTTP, avoids failing HTTPS cert service), serve (tailnet HTTPS), funnel (public HTTPS)"
         required: false
-        default: "serve"
+        default: "serve-http"
         type: choice
         options:
-          - funnel
+          - serve-http
           - serve
+          - funnel
       confirm_fresh_install:
         description: "Allow starting an empty database ONLY if Google Drive has no existing snapshot yet"
         required: false
