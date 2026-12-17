@@ -351,7 +351,7 @@ jobs:
           echo "hermes_login_http=${code:-none}"
           test "$code" = "200"
           docker compose -f "$ARTEX_COMPOSE_FILE" exec -T artex id
-          docker compose -f "$ARTEX_COMPOSE_FILE" exec -T artex ps -eo pid,user,args | head -10
+          docker compose -f "$ARTEX_COMPOSE_FILE" exec -T artex sh -lc 'ps -eo pid,user,args | sed -n "1,10p"'
 
       - name: Optional labs smoke test
         if: inputs.smoke_labs == true
