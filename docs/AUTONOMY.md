@@ -76,3 +76,74 @@ Keep Numes config manual (`apply_numes_config=false`); when configuring:
   start.
 - Periodic self-audit summary (tasks/findings/reports) saved to Drive at
   teardown.
+
+## Whole-workflow brainstorm: fully autonomous + free-model performance
+
+### 1) Autonomous control plane (mostly implemented)
+- Session runner survives the 6h cap via `auto-continue.yml`; manual Stop &
+  Save pauses it with `control/auto-continue.off`; manual start clears pause.
+- State is safe only if Drive checkpoints land. Current verified cadence:
+  ~24 min per 8.8 GB snapshot (pg_dump ~13 min + age/encrypt + 9×1 GiB part
+  uploads ~10 min), 20 min interval after completion, 50 min timeout.
+  Expect back-to-back coverage during a 6h session.
+- Add optional nightly scope watcher + backlog verifier once free-model
+  provider is configured (keep `apply_numes_config=false` until user sets it).
+- Add a Drive `session-health.json` written after each successful save
+  (snapshot id, size, duration, next due) for faster monitoring.
+
+### 2) Model fleet strategy on free endpoints
+- Use one strong long-context free model (current default:
+  `deepseek/deepseek-v4.1-flash:free` via Numes `https://api.numes.ai/api/v1`)
+  for planner / verifier / reporter, and a second free model in the pool for
+  failover when the first hits 429/timeout. Verify model IDs via
+  `/api/llm/models`; do not invent IDs.
+- Settings that help free quotas: workers=4, task concurrency=2, LLM pool +
+  bind fallback, traffic capture/agent traffic binding enabled for evidence,
+  llm_record on, noa_compaction on, balanced noise profile, triage minimum
+  confidence 0.5.
+- Reduce token burn: deterministic recon/scanners first; access_matrix /
+  jwt_lab / param_miner / graphql_probe / cache_probe return compact facts;
+  verifier re-runs a fresh request instead of trusting worker prose.
+- Separate roles/prompts: worker produces raw evidence; verifier tries to
+  falsify it; triager applies exclusion rubric + H1 duplicate check; reporter
+  writes only from verified evidence. This prevents free-model hallucinated
+  reports and raises accepted-report rate.
+- Keep context small per call: cap traffic bodies, diff JSON responses, batch
+  triage, dedupe before LLM calls. Use low temperature (0.2) and max_tokens
+  3072. Retry transient 429/5xx with backoff; never let one model outage stall
+  all tasks.
+
+### 3) Bounty lifecycle automation
+- Scope intake: `h1` tool spans programs/policy/scopes/scope_check; store
+  program handles in Drive; scope-diff watcher creates a recon task only for
+  newly added in-scope assets.
+- Verification gate: finding cannot become report until a fresh recorded
+  request reproduces it; `finding_retests` status must be verified.
+- Dedupe: key = host + path + vuln class + root cause; merge duplicates across
+  tasks and reference prior task IDs instead of creating 5 findings for one
+  leak.
+- Triage gate: H1 exclusion list (self-XSS, missing headers/version only,
+  open-redirect-only, rate-limit-only), duplicate search via hacktivity, CVSS
+  + CWE + structured scope; kill low-value findings before writing reports.
+- Reporting: H1 submission pack from evidence; `h1 submit` dry-run default,
+  confirm only after scope_check and policy compliance; persist H1 report id
+  and status back to findings (new → verified → report-ready → submitted →
+  triaged/duplicate/bounty).
+- Human touchpoint only for final approval of submissions if desired; keep
+  dry-run as default.
+
+### 4) External dependencies still needed
+- DNSLog / interactsh server domain + token for blind OOB proofs.
+- Rotating egress proxy pool for IP-blocked targets.
+- Notification webhook/Telegram channel for task/report alerts.
+- HackerOne API credentials (already stored as repo secrets).
+- Numes/LLM provider configured in container Hermes by the user (do not
+  auto-apply).
+
+### 5) Reliability/safety guardrails
+- Never let a Drive 429 fail the session; warning + retry + error log; parts
+  <2 GiB only; retention 5; old rescue backup untouched.
+- Validate target scope before any active probe; honor program policy and
+  rate limits; h1 submit needs explicit confirmation; secrets never logged.
+- Verify autonomous changes with a real session checkpoint (latest.json +
+  part hashes), not only unit tests.
