@@ -266,6 +266,15 @@ jobs:
           cd "$ARTEX_DIR"
           docker compose -f "$ARTEX_COMPOSE_FILE" --profile build-only --profile tailscale pull
 
+      - name: Free runner disk space for large snapshots
+        run: |
+          df -h / /tmp || true
+          for d in /usr/local/lib/android /usr/share/dotnet /opt/ghc /usr/local/share/boost /usr/local/share/powershell /opt/microsoft /opt/hostedtoolcache/CodeQL; do
+            if [ -d "$d" ]; then sudo rm -rf "$d" || true; fi
+          done
+          sudo rm -rf /tmp/artex-snap-* 2>/dev/null || true
+          df -h / /tmp || true
+
       - name: Restore encrypted state from Google Drive (before starting ARTEX)
         env:
           ARTEX_SNAPSHOT_AGE_RECIPIENT: ${{ secrets.ARTEX_SNAPSHOT_AGE_RECIPIENT }}
@@ -512,6 +521,7 @@ jobs:
 
             if [ $(( now - last_ckpt )) -ge "$ckpt_secs" ]; then
               echo "[$(date -u +%H:%M:%SZ)] Saving periodic encrypted checkpoint..."
+              rm -rf /tmp/artex-snap-* 2>/dev/null || true
               if ! timeout --kill-after=30 1200 python3 scripts/snapshot_manager.py save \
                 --kind periodic \
                 --remote "$ARTEX_DRIVE_REMOTE" \
@@ -549,6 +559,7 @@ jobs:
               docker compose -f "$ARTEX_COMPOSE_FILE" stop -t 20 lab-broker || true
             fi
 
+            rm -rf /tmp/artex-snap-* 2>/dev/null || true
             timeout --kill-after=30 1500 python3 scripts/snapshot_manager.py save \
               --kind final \
               --remote "$ARTEX_DRIVE_REMOTE" \

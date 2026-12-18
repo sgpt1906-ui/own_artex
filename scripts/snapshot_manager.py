@@ -267,8 +267,19 @@ def save_snapshot(args: argparse.Namespace) -> int:
                 tf.add(files_tar, arcname="files.tar.gz")
                 if broker_checkpoint.exists():
                     tf.add(broker_checkpoint, arcname="lab-broker.db")
+            # Drop large intermediates before encryption/upload so the runner's
+            # transient disk peak stays ~2x instead of ~3x the snapshot size.
+            for tmp_stage in (files_tar, db_dump, broker_checkpoint):
+                try:
+                    tmp_stage.unlink()
+                except FileNotFoundError:
+                    pass
 
             run(["age", "-r", recipient, "-o", str(encrypted_path), str(bundle_tar)])
+            try:
+                bundle_tar.unlink()
+            except FileNotFoundError:
+                pass
             enc_sha = sha256_file(encrypted_path)
             enc_size = encrypted_path.stat().st_size
             sha_path.write_text(f"{enc_sha}  {encrypted_path.name}\n")
