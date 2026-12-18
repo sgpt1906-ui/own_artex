@@ -66,7 +66,7 @@ permissions:
 
 # Single-writer global lock: never run two live sessions against the same Drive state.
 concurrency:
-  group: own-artex-live-session
+  group: own-artex-live-session-${{ inputs.concurrency_key || 'default' }}
   cancel-in-progress: false
 
 jobs:
