@@ -39,7 +39,35 @@ def register_labs(request, token):
     servers = api("GET", "/api/mcp").get("servers", [])
     matches = [row for row in servers if row.get("name") == NAME]
     if len(matches) > 1:
-        raise RegistrationError("Ambiguous labs MCP registration; manual review required")
+        def _matches_spec(row: dict) -> bool:
+            for key in ("transport", "command", "args", "env", "url", "insecure"):
+                default = {} if key == "env" else "" if key == "url" else None
+                if row.get(key, default) != SPEC[key]:
+                    return False
+            return True
+        valid = [r for r in matches if _matches_spec(r) and r.get("enabled")]
+        pool = valid or [r for r in matches if _matches_spec(r)]
+        if not pool:
+            raise RegistrationError("Ambiguous labs MCP registration; manual review required")
+        pool.sort(key=lambda r: int(r.get("id") or 0))
+        keep = pool[-1]
+        for row in matches:
+            if row.get("id") == keep.get("id") or not row.get("enabled"):
+                continue
+            payload = {
+                "id": int(row.get("id")),
+                "name": row.get("name", NAME),
+                "transport": row.get("transport", SPEC["transport"]),
+                "command": row.get("command") or "",
+                "args": row.get("args") or [],
+                "env": row.get("env") or {},
+                "url": row.get("url") or "",
+                "enabled": False,
+                "insecure": bool(row.get("insecure", False)),
+                "timeout_seconds": int(row.get("timeout_seconds") or 120),
+            }
+            api("POST", "/api/mcp", payload)
+        matches = [keep]
     created = False
     if matches:
         row = matches[0]
