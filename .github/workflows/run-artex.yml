@@ -3,6 +3,11 @@ name: Run ARTEX Session (6h)
 on:
   workflow_dispatch:
     inputs:
+      concurrency_key:
+        description: "Concurrency slot (leave default unless recovering alongside stale teardown)"
+        required: false
+        default: "default"
+        type: string
       session_minutes:
         description: "Max runtime in minutes before auto-save & shutdown (max 345 to finish safely before GitHub's 360m cutoff)"
         required: false
