@@ -256,6 +256,41 @@ def stream_bundle_to_drive(tmp_dir: Path, entries: list[str], recipient: str,
     return h.hexdigest(), total
 
 
+def encrypt_direct_snapshot(tmp_dir: Path, entries: list[str], root: Path,
+                            recipient: str, out_enc: Path, *, allow_live_changes: bool) -> None:
+    """tar(live data + db.dump + manifest) | age -o encrypted_path.
+
+    Never copies data/ into a staging tar and never writes a bundle.tar, so the
+    runner's transient disk use is only db.dump + final encrypted file.
+    """
+    tar_err = tmp_dir / "direct-tar.err"
+    age_err = tmp_dir / "direct-age.err"
+    cmd = ["tar", "-cf", "-", "-C", str(tmp_dir), *entries]
+    if allow_live_changes:
+        cmd.append("--warning=no-file-changed")
+    cmd += ["-C", str(root)]
+    for excluded in (
+        "data/hermes/cache",
+        "data/hermes/installs",
+        "data/hermes/tools",
+        "data/hermes/logs",
+    ):
+        cmd.append(f"--exclude={excluded}")
+    cmd += ["data", "keys", "skills"]
+    with tar_err.open("wb") as et, age_err.open("wb") as ea:
+        p_tar = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=et)
+        p_age = subprocess.Popen(["age", "-r", recipient, "-o", str(out_enc)],
+                                 stdin=p_tar.stdout, stdout=subprocess.DEVNULL, stderr=ea)
+        assert p_tar.stdout is not None
+        p_tar.stdout.close()
+        rc_age = p_age.wait()
+        rc_tar = p_tar.wait()
+    if rc_tar != 0 and not (allow_live_changes and rc_tar == 1):
+        raise RuntimeError(f"direct tar failed (rc={rc_tar}): {tar_err.read_text(errors='replace')[-400:]}")
+    if rc_age != 0:
+        raise RuntimeError(f"direct age failed (rc={rc_age}): {age_err.read_text(errors='replace')[-400:]}")
+
+
 def save_snapshot(args: argparse.Namespace) -> int:
     rclone_cfg = Path(args.rclone_config)
     remote_dir = args.remote_dir
@@ -283,7 +318,9 @@ def save_snapshot(args: argparse.Namespace) -> int:
             latest_path = tmp_dir / "latest.json"
 
             pg_version = dump_postgres(compose_file, args.pg_user, args.pg_db, db_dump)
-            archive_state_dirs(files_tar, allow_live_changes=(args.kind == "periodic"))
+            stream_mode = bool(getattr(args, "stream_upload", False))
+            if not stream_mode:
+                archive_state_dirs(files_tar, allow_live_changes=(args.kind == "periodic"))
             # Broker-only state is deliberately outside data/ (the application
             # mount). Snapshot a consistent SQLite copy, never runtime secrets.
             broker_checkpoint = tmp_dir / "lab-broker.db"
@@ -294,6 +331,7 @@ def save_snapshot(args: argparse.Namespace) -> int:
 
             manifest = {
                 "format_version": 1,
+                "layout": "direct-v1" if stream_mode else "bundle-v1",
                 "snapshot_id": snap_id,
                 "kind": args.kind,
                 "created_at": datetime.now(timezone.utc).isoformat(),
@@ -302,9 +340,12 @@ def save_snapshot(args: argparse.Namespace) -> int:
                 "repo_sha": os.environ.get("GITHUB_SHA", ""),
                 "files": {
                     "db.dump": {"sha256": sha256_file(db_dump), "size": db_dump.stat().st_size},
-                    "files.tar.gz": {"sha256": sha256_file(files_tar), "size": files_tar.stat().st_size},
                 },
             }
+            if not stream_mode:
+                manifest["files"]["files.tar.gz"] = {
+                    "sha256": sha256_file(files_tar), "size": files_tar.stat().st_size,
+                }
             if broker_checkpoint.exists():
                 manifest['files']['lab-broker.db'] = {
                     'sha256':sha256_file(broker_checkpoint), 'size':broker_checkpoint.stat().st_size}
@@ -312,18 +353,22 @@ def save_snapshot(args: argparse.Namespace) -> int:
 
             snaps_remote = remote_path(remote_dir, "snapshots")
             run([*rclone_base(rclone_cfg), "mkdir", snaps_remote])
-            if getattr(args, "stream_upload", False):
-                entries = ["manifest.json", "db.dump", "files.tar.gz"]
+            if stream_mode:
+                entries = ["manifest.json", "db.dump"]
                 if broker_checkpoint.exists():
                     entries.append("lab-broker.db")
-                enc_sha, enc_size = stream_bundle_to_drive(
-                    tmp_dir, entries, recipient, rclone_cfg, f"{snaps_remote}/{encrypted_name}")
-                sha_path.write_text(f"{enc_sha}  {encrypted_name}\n")
-                for tmp_stage in (files_tar, db_dump, broker_checkpoint):
+                encrypt_direct_snapshot(
+                    tmp_dir, entries, ROOT, recipient, encrypted_path,
+                    allow_live_changes=(args.kind == "periodic"))
+                for tmp_stage in (db_dump, broker_checkpoint):
                     try:
                         tmp_stage.unlink()
                     except FileNotFoundError:
                         pass
+                enc_sha = sha256_file(encrypted_path)
+                enc_size = encrypted_path.stat().st_size
+                sha_path.write_text(f"{enc_sha}  {encrypted_name}\n")
+                run([*rclone_base(rclone_cfg), "copyto", str(encrypted_path), f"{snaps_remote}/{encrypted_name}"])
                 run([*rclone_base(rclone_cfg), "copyto", str(sha_path), f"{snaps_remote}/{sha_path.name}"])
             else:
                 with tarfile.open(bundle_tar, "w") as tf:
@@ -430,9 +475,63 @@ def restore_snapshot(args: argparse.Namespace) -> int:
         extract_dir = tmp_dir / "extracted"
         extract_dir.mkdir(mode=0o700)
         with tarfile.open(bundle_tar, "r:*") as tf:
-            tf.extractall(extract_dir)
+            mf = tf.extractfile("manifest.json")
+            if mf is None:
+                raise RuntimeError("manifest.json missing from decrypted snapshot")
+            manifest = json.loads(mf.read().decode("utf-8"))
+        layout = manifest.get("layout", "bundle-v1")
 
-        manifest = json.loads((extract_dir / "manifest.json").read_text())
+        def pg_restore_file(dump_path: Path) -> None:
+            with dump_path.open("rb") as f:
+                proc = subprocess.run(
+                    [
+                        "docker", "compose", "-f", compose_file, "exec", "-T", "postgres",
+                        "pg_restore", "-U", args.pg_user, "-d", args.pg_db,
+                        "--clean", "--if-exists", "--no-owner", "--no-privileges",
+                    ],
+                    cwd=str(ROOT),
+                    stdin=f,
+                    stderr=subprocess.PIPE,
+                )
+                if proc.returncode != 0:
+                    err = (proc.stderr or b"").decode("utf-8", errors="replace")
+                    raise RuntimeError(f"pg_restore failed (code={proc.returncode}): {err}")
+
+        def fix_keys_and_broker() -> None:
+            if (ROOT / "keys").exists():
+                run([*maybe_sudo(), "chmod", "700", str(ROOT / "keys")])
+                for k in (ROOT / "keys").glob("*.key"):
+                    run([*maybe_sudo(), "chmod", "600", str(k)])
+            run([*maybe_sudo(), "rm", "-rf", str(ROOT / ".lab-runtime-state")])
+            if 'lab-broker.db' in manifest['files'] and (ROOT / "scripts/lab/ledger.py").is_file():
+                run([*maybe_sudo(), sys.executable, str(ROOT / "scripts/lab/ledger.py"),
+                     "restore", "--directory", str(ROOT / ".lab-runtime-state"),
+                     "--file", str(extract_dir / "lab-broker.db")])
+
+        if layout == "direct-v1":
+            allowed_files = {'db.dump', 'lab-broker.db'}
+            if 'db.dump' not in manifest.get('files', {}) or not set(manifest['files']) <= allowed_files:
+                raise RuntimeError('Unexpected direct snapshot manifest files')
+            small_members = ["manifest.json", "db.dump"]
+            if "lab-broker.db" in manifest["files"]:
+                small_members.append("lab-broker.db")
+            run(["tar", "-xf", str(bundle_tar), "-C", str(extract_dir), *small_members])
+            for fname, meta in manifest["files"].items():
+                fpath = extract_dir / fname
+                if not fpath.is_file():
+                    raise RuntimeError(f"Missing {fname} in decrypted snapshot")
+                if sha256_file(fpath) != meta["sha256"]:
+                    raise RuntimeError(f"Inner file {fname} SHA-256 mismatch")
+            pg_restore_file(extract_dir / "db.dump")
+            run([*maybe_sudo(), "rm", "-rf", str(ROOT / "data"), str(ROOT / "keys"), str(ROOT / "skills")])
+            run(["tar", "-xf", str(bundle_tar), "-C", str(ROOT), "data", "keys", "skills"])
+            fix_keys_and_broker()
+            print(f"RESTORED {latest['snapshot_id']}")
+            return 0
+
+        # Legacy bundle-v1 layout (nested files.tar.gz)
+        with tarfile.open(bundle_tar, "r:*") as tf:
+            tf.extractall(extract_dir)
         allowed_files = {'db.dump', 'files.tar.gz', 'lab-broker.db'}
         if not {'db.dump', 'files.tar.gz'} <= set(manifest['files']) <= allowed_files:
             raise RuntimeError('Unexpected snapshot manifest files')
@@ -448,35 +547,11 @@ def restore_snapshot(args: argparse.Namespace) -> int:
         verify_safe_tar(files_tar)
 
         # Ensure postgres is up and clean, while artex is NOT running yet.
-        with (extract_dir / "db.dump").open("rb") as f:
-            proc = subprocess.run(
-                [
-                    "docker", "compose", "-f", compose_file, "exec", "-T", "postgres",
-                    "pg_restore", "-U", args.pg_user, "-d", args.pg_db,
-                    "--clean", "--if-exists", "--no-owner", "--no-privileges",
-                ],
-                cwd=str(ROOT),
-                stdin=f,
-                stderr=subprocess.PIPE,
-            )
-            if proc.returncode != 0:
-                err = (proc.stderr or b"").decode("utf-8", errors="replace")
-                raise RuntimeError(f"pg_restore failed (code={proc.returncode}): {err}")
+        pg_restore_file(extract_dir / "db.dump")
 
         run([*maybe_sudo(), "rm", "-rf", str(ROOT / "data"), str(ROOT / "keys"), str(ROOT / "skills")])
         run([*maybe_sudo(), "tar", "-xzf", str(files_tar), "-C", str(ROOT)])
-        if (ROOT / "keys").exists():
-            run([*maybe_sudo(), "chmod", "700", str(ROOT / "keys")])
-            for k in (ROOT / "keys").glob("*.key"):
-                run([*maybe_sudo(), "chmod", "600", str(k)])
-
-        # No credential directory is included. Old snapshots legitimately lack
-        # the optional broker ledger; never merge stale host state into them.
-        run([*maybe_sudo(), "rm", "-rf", str(ROOT / ".lab-runtime-state")])
-        if 'lab-broker.db' in manifest['files'] and (ROOT / "scripts/lab/ledger.py").is_file():
-            run([*maybe_sudo(), sys.executable, str(ROOT / "scripts/lab/ledger.py"),
-                 "restore", "--directory", str(ROOT / ".lab-runtime-state"),
-                 "--file", str(extract_dir / "lab-broker.db")])
+        fix_keys_and_broker()
 
         print(f"RESTORED {latest['snapshot_id']}")
     return 0
