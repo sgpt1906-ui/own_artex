@@ -266,7 +266,7 @@ def encrypt_direct_snapshot(tmp_dir: Path, entries: list[str], root: Path,
     tar_err = tmp_dir / "direct-tar.err"
     age_err = tmp_dir / "direct-age.err"
     gz_err = tmp_dir / "direct-gzip.err"
-    cmd = ["tar", "-cf", "-", "-C", str(tmp_dir), *entries]
+    cmd = [*maybe_sudo(), "tar", "-cf", "-", "-C", str(tmp_dir), *entries]
     if allow_live_changes:
         cmd.append("--warning=no-file-changed")
     cmd += ["-C", str(root)]
@@ -609,7 +609,7 @@ def restore_snapshot(args: argparse.Namespace) -> int:
             small_members = ["manifest.json", "db.dump"]
             if "lab-broker.db" in manifest["files"]:
                 small_members.append("lab-broker.db")
-            run(["tar", "-xf", str(bundle_tar), "-C", str(extract_dir), *small_members])
+            run([*maybe_sudo(), "tar", "-xf", str(bundle_tar), "-C", str(extract_dir), *small_members])
             for fname, meta in manifest["files"].items():
                 fpath = extract_dir / fname
                 if not fpath.is_file():
@@ -618,7 +618,7 @@ def restore_snapshot(args: argparse.Namespace) -> int:
                     raise RuntimeError(f"Inner file {fname} SHA-256 mismatch")
             pg_restore_file(extract_dir / "db.dump")
             run([*maybe_sudo(), "rm", "-rf", str(ROOT / "data"), str(ROOT / "keys"), str(ROOT / "skills")])
-            run(["tar", "-xf", str(bundle_tar), "-C", str(ROOT), "data", "keys", "skills"])
+            run([*maybe_sudo(), "tar", "-xf", str(bundle_tar), "-C", str(ROOT), "data", "keys", "skills"])
             fix_keys_and_broker()
             print(f"RESTORED {latest['snapshot_id']}")
             return 0
