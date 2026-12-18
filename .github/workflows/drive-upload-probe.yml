@@ -1,0 +1,30 @@
+name: Drive Upload Probe
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  probe:
+    if: github.repository == 'sgpt1906-ui/own_artex' && github.actor == github.repository_owner && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Probe rclone uploads to Drive
+        env:
+          ARTEX_DRIVE_RCLONE_CONFIG: ${{ secrets.ARTEX_DRIVE_RCLONE_CONFIG }}
+        run: |
+          set -u
+          umask 077
+          printf '%s\n' "$ARTEX_DRIVE_RCLONE_CONFIG" > /tmp/rclone.conf
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends rclone >/dev/null
+          python3 -c "import os; [open(f'/tmp/probe_{m}mb.bin','wb').write(os.urandom(m*1024*1024)) for m in (1,20,200)]"
+          for mb in 1 20 200; do
+            echo "=== ${mb}MB upload ==="
+            timeout 180 rclone --config /tmp/rclone.conf --drive-chunk-size 64M --tpslimit 4 --retries 2 --low-level-retries 3 --contimeout 30s --timeout 3m copyto "/tmp/probe_${mb}mb.bin" "artex:own_artex_state/probe_${mb}mb.bin" 2>&1 | tail -5
+            echo "rc=$?"
+          done
+          rclone --config /tmp/rclone.conf lsl artex:own_artex_state 2>&1 | grep probe_ || true
+          for mb in 1 20 200; do rclone --config /tmp/rclone.conf deletefile "artex:own_artex_state/probe_${mb}mb.bin" >/dev/null 2>&1 || true; done
