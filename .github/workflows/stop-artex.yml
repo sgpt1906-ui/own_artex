@@ -56,5 +56,9 @@ jobs:
             --remote "$ARTEX_DRIVE_REMOTE" \
             --rclone-config /tmp/artex-rclone.conf \
             --reason "$STOP_REASON"
+          # Manual Stop & Save pauses autonomous continuation until the next manual start.
+          remote_dir="$(python3 -c 'import os,sys; sys.path.insert(0,"scripts"); import snapshot_manager as sm; print(sm.resolve_remote_dir(sm.Path("/tmp/artex-rclone.conf"), os.environ["ARTEX_DRIVE_REMOTE"]))' 2>/dev/null)"
+          printf 'paused %s reason=%s\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$STOP_REASON" > /tmp/auto-continue.off
+          rclone --config /tmp/artex-rclone.conf copyto /tmp/auto-continue.off "$remote_dir/control/auto-continue.off" || true
           echo "Stop signal written to ${ARTEX_DRIVE_REMOTE}/control/stop-requested.json."
           echo "The active 'Run ARTEX Session (6h)' job will detect it within ~15s, save a quiesced final snapshot, and exit."

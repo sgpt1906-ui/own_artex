@@ -1,0 +1,69 @@
+name: Auto-continue ARTEX Session
+
+on:
+  workflow_run:
+    workflows: ["Run ARTEX Session (6h)"]
+    types: [completed]
+
+permissions:
+  actions: write
+  contents: read
+  packages: read
+
+env:
+  ARTEX_DIR: ${{ vars.ARTEX_DIR || '.' }}
+
+jobs:
+  auto-continue:
+    if: >-
+      github.repository == 'sgpt1906-ui/own_artex' &&
+      github.event.workflow_run.conclusion == 'success' &&
+      github.event.workflow_run.head_branch == 'main'
+    name: Start next autonomous ARTEX session
+    runs-on: ubuntu-24.04
+    env:
+      GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+      ARTEX_DRIVE_REMOTE: ${{ vars.ARTEX_DRIVE_REMOTE || 'gdrive:own_artex_state' }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+          ref: main
+
+      - name: Check pause marker and active runs
+        env:
+          ARTEX_DRIVE_RCLONE_CONFIG: ${{ secrets.ARTEX_DRIVE_RCLONE_CONFIG }}
+        run: |
+          cd "$ARTEX_DIR"
+          set -euo pipefail
+          if [ -z "${ARTEX_DRIVE_RCLONE_CONFIG:-}" ]; then
+            echo "Drive secret missing; skipping auto-continue."; exit 0
+          fi
+          if ! command -v rclone >/dev/null 2>&1; then
+            sudo apt-get update -qq
+            sudo apt-get install -y --no-install-recommends rclone
+          fi
+          umask 077
+          printf '%s\n' "$ARTEX_DRIVE_RCLONE_CONFIG" > /tmp/artex-rclone.conf
+          remote_dir="$(python3 -c 'import os,sys; sys.path.insert(0,"scripts"); import snapshot_manager as sm; print(sm.resolve_remote_dir(sm.Path("/tmp/artex-rclone.conf"), os.environ["ARTEX_DRIVE_REMOTE"]))' 2>/dev/null)"
+          if rclone --config /tmp/artex-rclone.conf lsf "$remote_dir/control/auto-continue.off" 2>/dev/null | grep -q .; then
+            echo "Auto-continue paused by manual Stop & Save marker; not restarting."
+            exit 0
+          fi
+          active="$(gh run list -R "$GITHUB_REPOSITORY" --workflow run-artex.yml --json status --jq '[.[] | select(.status=="in_progress" or .status=="queued")] | length')"
+          if [ "$active" -gt 0 ]; then
+            echo "Another ARTEX session is already active/queued ($active); not dispatching."
+            exit 0
+          fi
+          echo "No pause marker and no active session; dispatching next session."
+          gh workflow run run-artex.yml -R "$GITHUB_REPOSITORY" --ref main \
+            -f session_minutes=345 \
+            -f checkpoint_interval_minutes=20 \
+            -f tailscale_mode=serve-http \
+            -f public_tunnel=true \
+            -f confirm_fresh_install=false \
+            -f apply_numes_config=false \
+            -f enable_labs=true \
+            -f smoke_labs=false \
+            -f image_tag=latest
+          echo "Auto-continued."

@@ -298,6 +298,10 @@ jobs:
             --remote "$ARTEX_DRIVE_REMOTE" \
             --rclone-config "$ARTEX_RCLONE_CONFIG"
 
+          # A manual start re-enables autonomous session continuation.
+          remote_dir="$(python3 -c 'import os,sys; sys.path.insert(0,"scripts"); import snapshot_manager as sm; print(sm.resolve_remote_dir(sm.Path(os.environ["ARTEX_RCLONE_CONFIG"]), os.environ["ARTEX_DRIVE_REMOTE"]))' 2>/dev/null)"
+          rclone --config "$ARTEX_RCLONE_CONFIG" deletefile "$remote_dir/control/auto-continue.off" 2>/dev/null || true
+
           docker compose -f "$ARTEX_COMPOSE_FILE" up -d postgres
           for i in $(seq 1 30); do
             if docker compose -f "$ARTEX_COMPOSE_FILE" exec -T postgres pg_isready -U artex -d artex >/dev/null 2>&1; then
@@ -567,8 +571,11 @@ jobs:
                 --age-recipient "$ARTEX_SNAPSHOT_AGE_RECIPIENT" \
                 --compose-file "$ARTEX_COMPOSE_FILE" \
                 --work-dir "$PWD" \
-                --retention "$ARTEX_DRIVE_RETENTION"; then
+                --retention "$ARTEX_DRIVE_RETENTION" > /tmp/artex-save.log 2>&1; then
                 echo "::warning title=checkpoint::periodic Drive checkpoint failed or timed out (throttled/transient); session continues and Stop/End checks resume immediately"
+                tail -25 /tmp/artex-save.log || true
+                sv_remote="$(python3 -c 'import os,sys; sys.path.insert(0,"scripts"); import snapshot_manager as sm; print(sm.resolve_remote_dir(sm.Path(os.environ["ARTEX_RCLONE_CONFIG"]), os.environ["ARTEX_DRIVE_REMOTE"]))' 2>/dev/null)"
+                rclone --config "$ARTEX_RCLONE_CONFIG" copyto /tmp/artex-save.log "$sv_remote/control/last-save-error.txt" 2>/dev/null || true
               fi
               last_ckpt=$(date +%s)
             fi
