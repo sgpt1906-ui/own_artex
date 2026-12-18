@@ -23,8 +23,10 @@ free model endpoints.
 
 ## Snapshot format (implemented)
 - New `direct-v1` snapshots: `tar(data, keys, skills, db.dump, manifest) |
-  gzip -1 | age -r ...` -> one local `.tar.gz.age` file -> parallel
-  `rclone copyto`. Peak runner temp is only db.dump + final encrypted file; no
+  gzip -1 | age -r ...` -> local `.tar.gz.age`, uploaded in 1 GiB parts
+  (`rclone copyto` each; single >5 GiB objects hit Google Drive HTTP 429
+  'Sorry' abuse throttling from Action runners). latest.json format v2 lists
+  part names/sizes/sha256. Peak runner temp is db.dump + encrypted file; no
   files.tar.gz or bundle.tar staging.
 - Restore streams `age -d | gunzip | tar` directly into the workspace, then
   `pg_restore` for Postgres. Legacy `bundle-v1` snapshots remain supported.
