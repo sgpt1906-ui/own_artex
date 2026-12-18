@@ -298,6 +298,58 @@ def encrypt_direct_snapshot(tmp_dir: Path, entries: list[str], root: Path,
         raise RuntimeError(f"direct age failed (rc={rc_age}): {age_err.read_text(errors='replace')[-400:]}")
 
 
+def upload_snapshot_multipart(rclone_cfg: Path, encrypted_path: Path, snaps_remote: str,
+                              encrypted_name: str, tmp_dir: Path, *,
+                              part_bytes: int = 1024 * 1024 * 1024) -> tuple[str, int, list[dict]]:
+    """Upload encrypted snapshot in <1 GiB parts.
+
+    Google Drive returns HTTP 429 ('Sorry... automated queries') when a single
+    large object upload crosses its abuse threshold from ephemeral Action
+    runners; <=2 GiB uploads consistently pass. Each part is uploaded with
+    normal rclone copyto and verified later via size/sha256 in latest.json.
+    """
+    h_total = hashlib.sha256()
+    total = 0
+    parts: list[dict] = []
+    uploaded: list[str] = []
+    idx = 0
+    try:
+        with encrypted_path.open("rb") as fh:
+            while True:
+                part_path = tmp_dir / f"upload-part-{idx:04d}.bin"
+                h_part = hashlib.sha256()
+                written = 0
+                with part_path.open("wb") as pf:
+                    while written < part_bytes:
+                        buf = fh.read(min(4 * 1024 * 1024, part_bytes - written))
+                        if not buf:
+                            break
+                        pf.write(buf)
+                        h_part.update(buf)
+                        h_total.update(buf)
+                        written += len(buf)
+                        total += len(buf)
+                if written == 0:
+                    part_path.unlink(missing_ok=True)
+                    break
+                part_name = f"{encrypted_name}.part-{idx:04d}"
+                run([*rclone_base(rclone_cfg), "copyto", str(part_path), f"{snaps_remote}/{part_name}"])
+                parts.append({"name": part_name, "size": written, "sha256": h_part.hexdigest()})
+                uploaded.append(part_name)
+                part_path.unlink(missing_ok=True)
+                idx += 1
+    except Exception:
+        for name in uploaded:
+            try:
+                run([*rclone_base(rclone_cfg), "deletefile", f"{snaps_remote}/{name}"])
+            except Exception:
+                pass
+        raise
+    if not parts:
+        raise RuntimeError("Encrypted snapshot is empty; refusing to publish")
+    return h_total.hexdigest(), total, parts
+
+
 def save_snapshot(args: argparse.Namespace) -> int:
     rclone_cfg = Path(args.rclone_config)
     remote_dir = args.remote_dir
@@ -372,10 +424,9 @@ def save_snapshot(args: argparse.Namespace) -> int:
                         tmp_stage.unlink()
                     except FileNotFoundError:
                         pass
-                enc_sha = sha256_file(encrypted_path)
-                enc_size = encrypted_path.stat().st_size
+                enc_sha, enc_size, parts = upload_snapshot_multipart(
+                    rclone_cfg, encrypted_path, snaps_remote, encrypted_name, tmp_dir)
                 sha_path.write_text(f"{enc_sha}  {encrypted_name}\n")
-                run([*rclone_base(rclone_cfg), "copyto", str(encrypted_path), f"{snaps_remote}/{encrypted_name}"])
                 run([*rclone_base(rclone_cfg), "copyto", str(sha_path), f"{snaps_remote}/{sha_path.name}"])
             else:
                 with tarfile.open(bundle_tar, "w") as tf:
@@ -399,13 +450,20 @@ def save_snapshot(args: argparse.Namespace) -> int:
                     pass
                 enc_sha = sha256_file(encrypted_path)
                 enc_size = encrypted_path.stat().st_size
+                parts = []
                 sha_path.write_text(f"{enc_sha}  {encrypted_name}\n")
                 run([*rclone_base(rclone_cfg), "copyto", str(encrypted_path), f"{snaps_remote}/{encrypted_name}"])
                 run([*rclone_base(rclone_cfg), "copyto", str(sha_path), f"{snaps_remote}/{sha_path.name}"])
 
-            stat = rclone_stat(rclone_cfg, f"{snaps_remote}/{encrypted_name}")
-            if not stat or int(stat.get("Size", -1)) != enc_size:
-                raise RuntimeError("Uploaded snapshot verification failed on remote Drive")
+            if parts:
+                for part in parts:
+                    stat = rclone_stat(rclone_cfg, f"{snaps_remote}/{part['name']}")
+                    if not stat or int(stat.get("Size", -1)) != part["size"]:
+                        raise RuntimeError(f"Uploaded snapshot part verification failed: {part['name']}")
+            else:
+                stat = rclone_stat(rclone_cfg, f"{snaps_remote}/{encrypted_name}")
+                if not stat or int(stat.get("Size", -1)) != enc_size:
+                    raise RuntimeError("Uploaded snapshot verification failed on remote Drive")
 
             latest_doc = {
                 "format_version": 1,
@@ -416,6 +474,9 @@ def save_snapshot(args: argparse.Namespace) -> int:
                 "kind": args.kind,
                 "created_at": manifest["created_at"],
             }
+            if parts:
+                latest_doc["format_version"] = 2
+                latest_doc["parts"] = parts
             latest_path.write_text(json.dumps(latest_doc, indent=2) + "\n")
             run([*rclone_base(rclone_cfg), "copyto", str(latest_path), remote_path(remote_dir, "latest.json")])
 
@@ -429,72 +490,67 @@ def prune_snapshots(rclone_cfg: Path, snaps_remote: str, *, keep: int, active_fi
         return
     res = run([*rclone_base(rclone_cfg), "lsjson", snaps_remote], capture=True)
     items = json.loads(res.stdout or "[]")
-    archives = sorted(
-        [i for i in items
-         if not i.get("IsDir") and i["Name"].startswith("artex-state-")
-         and (i["Name"].endswith(".tar.age") or i["Name"].endswith(".tar.gz.age"))],
-        key=lambda i: i["Name"],
-        reverse=True,
-    )
-    for old in archives[keep:]:
-        name = old["Name"]
-        if name == active_filename:
+    groups: dict[str, list[dict]] = {}
+    for item in items:
+        if item.get("IsDir"):
             continue
-        subprocess.run([*rclone_base(rclone_cfg), "deletefile", f"{snaps_remote}/{name}"], check=False)
-        subprocess.run([*rclone_base(rclone_cfg), "deletefile", f"{snaps_remote}/{name}.sha256"], check=False)
+        name = item["Name"]
+        if not name.startswith("artex-state-"):
+            continue
+        for suffix in (".tar.gz.age", ".tar.age"):
+            if suffix in name:
+                base = name.split(suffix, 1)[0] + suffix
+                groups.setdefault(base, []).append(item)
+                break
+    archives = sorted(groups, key=lambda n: n, reverse=True)
+    for base in archives[keep:]:
+        if base == active_filename:
+            continue
+        for item in groups[base]:
+            subprocess.run([*rclone_base(rclone_cfg), "deletefile", f"{snaps_remote}/{item['Name']}"], check=False)
 
 
-def restore_direct_gz_streaming(enc_local: Path, identity_file: Path, compose_file: str,
-                                args: argparse.Namespace, latest: dict, tmp_dir: Path) -> None:
-    """Stream age-decrypt -> gunzip -> tar extract for direct-v1 .tar.gz.age snapshots.
-
-    Avoids writing decrypted or bundle files to disk during restore.
-    """
+def _extract_direct_gz_stream(fileobj, extract_dir: Path) -> dict:
+    """Validate and extract a direct-v1 gzip tar stream into ROOT/extract_dir."""
     import gzip
-    age_err_path = tmp_dir / "restore-age.err"
-    with age_err_path.open("wb") as ae:
-        p_age = subprocess.Popen(
-            ["age", "-d", "-i", str(identity_file), str(enc_local)],
-            stdout=subprocess.PIPE, stderr=ae)
-        assert p_age.stdout is not None
-        extract_dir = tmp_dir / "extracted"
-        extract_dir.mkdir(mode=0o700)
-        manifest = None
-        cleared_root = False
-        with gzip.GzipFile(fileobj=p_age.stdout) as gz:
-            with tarfile.open(fileobj=gz, mode="r|") as tf:
-                for member in tf:
-                    name = member.name
-                    if name.startswith("/") or ".." in Path(name).parts:
-                        raise RuntimeError(f"Unsafe tar member path rejected: {name!r}")
-                    if member.issym() or member.islnk():
-                        link = member.linkname
-                        if ".." in Path(link).parts:
-                            raise RuntimeError(f"Unsafe tar symlink target rejected: {name!r} -> {link!r}")
-                        if link.startswith("/") and not (member.issym() and link.startswith("/opt/hermes/")):
-                            raise RuntimeError(f"Unsafe tar symlink target rejected: {name!r} -> {link!r}")
-                    if name == "manifest.json":
-                        fobj = tf.extractfile(member)
-                        if fobj is None:
-                            raise RuntimeError("manifest.json unreadable")
-                        manifest = json.loads(fobj.read().decode("utf-8"))
-                        if manifest.get("layout") != "direct-v1":
-                            raise RuntimeError("not a direct-v1 snapshot")
-                        if not cleared_root:
-                            run([*maybe_sudo(), "rm", "-rf", str(ROOT / "data"), str(ROOT / "keys"), str(ROOT / "skills")])
-                            cleared_root = True
-                        continue
-                    if manifest is None:
-                        raise RuntimeError("manifest.json must be first in snapshot")
-                    if name in ("db.dump", "lab-broker.db"):
-                        tf.extract(member, extract_dir, filter="fully_trusted")
-                    elif name in ("data", "keys", "skills") or name.startswith(("data/", "keys/", "skills/")):
-                        tf.extract(member, ROOT, filter="fully_trusted")
-        rc_age = p_age.wait()
-    if rc_age != 0:
-        raise RuntimeError(f"age decrypt failed (rc={rc_age}): {age_err_path.read_text(errors='replace')[-400:]}")
+    manifest = None
+    cleared_root = False
+    with gzip.GzipFile(fileobj=fileobj) as gz:
+        with tarfile.open(fileobj=gz, mode="r|") as tf:
+            for member in tf:
+                name = member.name
+                if name.startswith("/") or ".." in Path(name).parts:
+                    raise RuntimeError(f"Unsafe tar member path rejected: {name!r}")
+                if member.issym() or member.islnk():
+                    link = member.linkname
+                    if ".." in Path(link).parts:
+                        raise RuntimeError(f"Unsafe tar symlink target rejected: {name!r} -> {link!r}")
+                    if link.startswith("/") and not (member.issym() and link.startswith("/opt/hermes/")):
+                        raise RuntimeError(f"Unsafe tar symlink target rejected: {name!r} -> {link!r}")
+                if name == "manifest.json":
+                    fobj = tf.extractfile(member)
+                    if fobj is None:
+                        raise RuntimeError("manifest.json unreadable")
+                    manifest = json.loads(fobj.read().decode("utf-8"))
+                    if manifest.get("layout") != "direct-v1":
+                        raise RuntimeError("not a direct-v1 snapshot")
+                    if not cleared_root:
+                        run([*maybe_sudo(), "rm", "-rf", str(ROOT / "data"), str(ROOT / "keys"), str(ROOT / "skills")])
+                        cleared_root = True
+                    continue
+                if manifest is None:
+                    raise RuntimeError("manifest.json must be first in snapshot")
+                if name in ("db.dump", "lab-broker.db"):
+                    tf.extract(member, extract_dir, filter="fully_trusted")
+                elif name in ("data", "keys", "skills") or name.startswith(("data/", "keys/", "skills/")):
+                    tf.extract(member, ROOT, filter="fully_trusted")
     if manifest is None:
         raise RuntimeError("manifest.json missing from decrypted snapshot")
+    return manifest
+
+
+def _finalize_direct_restore(manifest: dict, extract_dir: Path, compose_file: str,
+                             args: argparse.Namespace, latest: dict) -> None:
     allowed_files = {'db.dump', 'lab-broker.db'}
     if 'db.dump' not in manifest.get('files', {}) or not set(manifest['files']) <= allowed_files:
         raise RuntimeError('Unexpected direct snapshot manifest files')
@@ -525,6 +581,88 @@ def restore_direct_gz_streaming(enc_local: Path, identity_file: Path, compose_fi
     print(f"RESTORED {latest['snapshot_id']}")
 
 
+def restore_direct_gz_streaming(enc_local: Path, identity_file: Path, compose_file: str,
+                                args: argparse.Namespace, latest: dict, tmp_dir: Path) -> None:
+    """Stream age-decrypt -> gunzip -> tar extract for direct-v1 .tar.gz.age snapshots."""
+    age_err_path = tmp_dir / "restore-age.err"
+    with age_err_path.open("wb") as ae:
+        p_age = subprocess.Popen(
+            ["age", "-d", "-i", str(identity_file), str(enc_local)],
+            stdout=subprocess.PIPE, stderr=ae)
+        assert p_age.stdout is not None
+        extract_dir = tmp_dir / "extracted"
+        extract_dir.mkdir(mode=0o700)
+        manifest = _extract_direct_gz_stream(p_age.stdout, extract_dir)
+        rc_age = p_age.wait()
+    if rc_age != 0:
+        raise RuntimeError(f"age decrypt failed (rc={rc_age}): {age_err_path.read_text(errors='replace')[-400:]}")
+    _finalize_direct_restore(manifest, extract_dir, compose_file, args, latest)
+
+
+def restore_multipart_direct_gz(rclone_cfg: Path, snaps_remote: str, latest: dict,
+                                identity_file: Path, compose_file: str,
+                                args: argparse.Namespace, tmp_dir: Path) -> None:
+    """Restore a multipart-uploaded direct-v1 .tar.gz.age snapshot by streaming parts."""
+    import threading
+    parts = latest.get("parts") or []
+    if not parts:
+        raise RuntimeError("latest.json parts list is empty")
+    part_dir = tmp_dir / "parts"
+    part_dir.mkdir(mode=0o700)
+    extract_dir = tmp_dir / "extracted"
+    extract_dir.mkdir(mode=0o700)
+    age_err_path = tmp_dir / "restore-age.err"
+    with age_err_path.open("wb") as ae:
+        p_age = subprocess.Popen(
+            ["age", "-d", "-i", str(identity_file)],
+            stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=ae)
+        assert p_age.stdin is not None and p_age.stdout is not None
+        result: dict = {"manifest": None, "error": None}
+        def _reader() -> None:
+            try:
+                result["manifest"] = _extract_direct_gz_stream(p_age.stdout, extract_dir)
+            except Exception as e:  # propagate after writer finishes
+                result["error"] = e
+        th = threading.Thread(target=_reader, daemon=True)
+        th.start()
+        try:
+            for i, part in enumerate(parts):
+                pname = part.get("name", "")
+                if not pname or "/" in pname or ".." in pname:
+                    raise RuntimeError(f"Unsafe snapshot part name: {pname!r}")
+                local = part_dir / f"part-{i:04d}"
+                run([*rclone_base(rclone_cfg), "copyto", f"{snaps_remote}/{pname}", str(local)])
+                if local.stat().st_size != int(part.get("size", -1)):
+                    raise RuntimeError(f"Snapshot part size mismatch: {pname}")
+                if sha256_file(local) != part.get("sha256"):
+                    raise RuntimeError(f"Snapshot part SHA-256 mismatch: {pname}")
+                with local.open("rb") as fh:
+                    while True:
+                        buf = fh.read(4 * 1024 * 1024)
+                        if not buf:
+                            break
+                        p_age.stdin.write(buf)
+                local.unlink()
+            p_age.stdin.close()
+        except Exception:
+            try:
+                p_age.kill()
+            except Exception:
+                pass
+            th.join(timeout=10)
+            raise
+        th.join()
+        rc_age = p_age.wait()
+    if result["error"] is not None:
+        raise result["error"]
+    if rc_age != 0:
+        raise RuntimeError(f"age decrypt failed (rc={rc_age}): {age_err_path.read_text(errors='replace')[-400:]}")
+    manifest = result["manifest"]
+    if manifest is None:
+        raise RuntimeError("manifest.json missing from decrypted snapshot")
+    _finalize_direct_restore(manifest, extract_dir, compose_file, args, latest)
+
+
 def restore_snapshot(args: argparse.Namespace) -> int:
     rclone_cfg = Path(args.rclone_config)
     remote_dir = args.remote_dir
@@ -551,6 +689,11 @@ def restore_snapshot(args: argparse.Namespace) -> int:
         expected_sha = latest["sha256"]
         if "/" in filename or ".." in filename:
             raise RuntimeError(f"Unsafe snapshot filename in latest.json: {filename!r}")
+
+        if latest.get("parts"):
+            restore_multipart_direct_gz(rclone_cfg, remote_path(remote_dir, "snapshots"),
+                                        latest, identity_file, compose_file, args, tmp_dir)
+            return 0
 
         enc_local = tmp_dir / filename
         bundle_tar = tmp_dir / "bundle.tar"
