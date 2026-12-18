@@ -208,6 +208,54 @@ def archive_state_dirs(out_tar: Path, *, allow_live_changes: bool) -> None:
     raise RuntimeError(f"tar state archive failed (code={res.returncode}): {res.stderr.strip()}")
 
 
+def stream_bundle_to_drive(tmp_dir: Path, entries: list[str], recipient: str,
+                           rclone_cfg: Path, dest: str) -> tuple[str, int]:
+    """Stream tar(bundle) | age | rclone rcat without local bundle/encrypted copies.
+
+    Keeps the exact same encrypted archive layout as the file-based path while
+    avoiding two full-size copies on the runner's small disk. Returns (sha256, size).
+    """
+    tar_err = tmp_dir / "stream-tar.err"
+    age_err = tmp_dir / "stream-age.err"
+    rc_err = tmp_dir / "stream-rclone.err"
+    tar_cmd = ["tar", "-C", str(tmp_dir), "-cf", "-", *entries]
+    age_cmd = ["age", "-r", recipient]
+    rc_cmd = [*rclone_base(rclone_cfg), "rcat", dest]
+    with tar_err.open("wb") as et, age_err.open("wb") as ea, rc_err.open("wb") as er:
+        p_tar = subprocess.Popen(tar_cmd, stdout=subprocess.PIPE, stderr=et)
+        p_age = subprocess.Popen(age_cmd, stdin=p_tar.stdout, stdout=subprocess.PIPE, stderr=ea)
+        assert p_tar.stdout is not None and p_age.stdout is not None
+        p_tar.stdout.close()
+        p_rc = subprocess.Popen(rc_cmd, stdin=subprocess.PIPE, stdout=subprocess.DEVNULL, stderr=er)
+        assert p_rc.stdin is not None
+        h = hashlib.sha256()
+        total = 0
+        try:
+            while True:
+                chunk = p_age.stdout.read(4 * 1024 * 1024)
+                if not chunk:
+                    break
+                h.update(chunk)
+                total += len(chunk)
+                p_rc.stdin.write(chunk)
+        finally:
+            try:
+                p_rc.stdin.close()
+            except Exception:
+                pass
+            p_age.stdout.close()
+        rc_tar = p_tar.wait()
+        rc_age = p_age.wait()
+        rc_rc = p_rc.wait()
+    if rc_tar != 0:
+        raise RuntimeError(f"stream tar failed (rc={rc_tar}): {tar_err.read_text(errors='replace')[-400:]}")
+    if rc_age != 0:
+        raise RuntimeError(f"stream age failed (rc={rc_age}): {age_err.read_text(errors='replace')[-400:]}")
+    if rc_rc != 0:
+        raise RuntimeError(f"stream rclone rcat failed (rc={rc_rc}): {rc_err.read_text(errors='replace')[-400:]}")
+    return h.hexdigest(), total
+
+
 def save_snapshot(args: argparse.Namespace) -> int:
     rclone_cfg = Path(args.rclone_config)
     remote_dir = args.remote_dir
@@ -229,7 +277,8 @@ def save_snapshot(args: argparse.Namespace) -> int:
             files_tar = tmp_dir / "files.tar.gz"
             manifest_path = tmp_dir / "manifest.json"
             bundle_tar = tmp_dir / "bundle.tar"
-            encrypted_path = tmp_dir / f"artex-state-{snap_id}.tar.age"
+            encrypted_name = f"artex-state-{snap_id}.tar.age"
+            encrypted_path = tmp_dir / encrypted_name
             sha_path = tmp_dir / f"artex-state-{snap_id}.tar.age.sha256"
             latest_path = tmp_dir / "latest.json"
 
@@ -261,42 +310,55 @@ def save_snapshot(args: argparse.Namespace) -> int:
                     'sha256':sha256_file(broker_checkpoint), 'size':broker_checkpoint.stat().st_size}
             manifest_path.write_text(json.dumps(manifest, indent=2) + "\n")
 
-            with tarfile.open(bundle_tar, "w") as tf:
-                tf.add(manifest_path, arcname="manifest.json")
-                tf.add(db_dump, arcname="db.dump")
-                tf.add(files_tar, arcname="files.tar.gz")
-                if broker_checkpoint.exists():
-                    tf.add(broker_checkpoint, arcname="lab-broker.db")
-            # Drop large intermediates before encryption/upload so the runner's
-            # transient disk peak stays ~2x instead of ~3x the snapshot size.
-            for tmp_stage in (files_tar, db_dump, broker_checkpoint):
-                try:
-                    tmp_stage.unlink()
-                except FileNotFoundError:
-                    pass
-
-            run(["age", "-r", recipient, "-o", str(encrypted_path), str(bundle_tar)])
-            try:
-                bundle_tar.unlink()
-            except FileNotFoundError:
-                pass
-            enc_sha = sha256_file(encrypted_path)
-            enc_size = encrypted_path.stat().st_size
-            sha_path.write_text(f"{enc_sha}  {encrypted_path.name}\n")
-
             snaps_remote = remote_path(remote_dir, "snapshots")
             run([*rclone_base(rclone_cfg), "mkdir", snaps_remote])
-            run([*rclone_base(rclone_cfg), "copyto", str(encrypted_path), f"{snaps_remote}/{encrypted_path.name}"])
-            run([*rclone_base(rclone_cfg), "copyto", str(sha_path), f"{snaps_remote}/{sha_path.name}"])
+            if getattr(args, "stream_upload", False):
+                entries = ["manifest.json", "db.dump", "files.tar.gz"]
+                if broker_checkpoint.exists():
+                    entries.append("lab-broker.db")
+                enc_sha, enc_size = stream_bundle_to_drive(
+                    tmp_dir, entries, recipient, rclone_cfg, f"{snaps_remote}/{encrypted_name}")
+                sha_path.write_text(f"{enc_sha}  {encrypted_name}\n")
+                for tmp_stage in (files_tar, db_dump, broker_checkpoint):
+                    try:
+                        tmp_stage.unlink()
+                    except FileNotFoundError:
+                        pass
+                run([*rclone_base(rclone_cfg), "copyto", str(sha_path), f"{snaps_remote}/{sha_path.name}"])
+            else:
+                with tarfile.open(bundle_tar, "w") as tf:
+                    tf.add(manifest_path, arcname="manifest.json")
+                    tf.add(db_dump, arcname="db.dump")
+                    tf.add(files_tar, arcname="files.tar.gz")
+                    if broker_checkpoint.exists():
+                        tf.add(broker_checkpoint, arcname="lab-broker.db")
+                # Drop large intermediates before encryption/upload so the runner's
+                # transient disk peak stays ~2x instead of ~3x the snapshot size.
+                for tmp_stage in (files_tar, db_dump, broker_checkpoint):
+                    try:
+                        tmp_stage.unlink()
+                    except FileNotFoundError:
+                        pass
 
-            stat = rclone_stat(rclone_cfg, f"{snaps_remote}/{encrypted_path.name}")
+                run(["age", "-r", recipient, "-o", str(encrypted_path), str(bundle_tar)])
+                try:
+                    bundle_tar.unlink()
+                except FileNotFoundError:
+                    pass
+                enc_sha = sha256_file(encrypted_path)
+                enc_size = encrypted_path.stat().st_size
+                sha_path.write_text(f"{enc_sha}  {encrypted_name}\n")
+                run([*rclone_base(rclone_cfg), "copyto", str(encrypted_path), f"{snaps_remote}/{encrypted_name}"])
+                run([*rclone_base(rclone_cfg), "copyto", str(sha_path), f"{snaps_remote}/{sha_path.name}"])
+
+            stat = rclone_stat(rclone_cfg, f"{snaps_remote}/{encrypted_name}")
             if not stat or int(stat.get("Size", -1)) != enc_size:
                 raise RuntimeError("Uploaded snapshot verification failed on remote Drive")
 
             latest_doc = {
                 "format_version": 1,
                 "snapshot_id": snap_id,
-                "filename": encrypted_path.name,
+                "filename": encrypted_name,
                 "sha256": enc_sha,
                 "size": enc_size,
                 "kind": args.kind,
@@ -305,7 +367,7 @@ def save_snapshot(args: argparse.Namespace) -> int:
             latest_path.write_text(json.dumps(latest_doc, indent=2) + "\n")
             run([*rclone_base(rclone_cfg), "copyto", str(latest_path), remote_path(remote_dir, "latest.json")])
 
-            prune_snapshots(rclone_cfg, snaps_remote, keep=args.keep, active_filename=encrypted_path.name)
+            prune_snapshots(rclone_cfg, snaps_remote, keep=args.keep, active_filename=encrypted_name)
             print(f"SAVED {snap_id} ({args.kind}, {enc_size} bytes)")
     return 0
 
@@ -480,6 +542,8 @@ def build_parser() -> argparse.ArgumentParser:
     sp_save.add_argument("--age-recipient", required=True)
     sp_save.add_argument("--keep", "--retention", dest="keep", type=int, default=12)
     sp_save.add_argument("--run-id", default=os.environ.get("GITHUB_RUN_ID", ""))
+    sp_save.add_argument("--stream-upload", action="store_true",
+                         help="stream tar|age|rclone rcat directly to Drive (no local bundle/encrypted copies)")
 
     sp_restore = sub.add_parser("restore", parents=[common])
     sp_restore.add_argument("--age-identity", "--age-identity-file", dest="age_identity", required=True)
