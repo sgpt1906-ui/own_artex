@@ -265,6 +265,7 @@ def encrypt_direct_snapshot(tmp_dir: Path, entries: list[str], root: Path,
     """
     tar_err = tmp_dir / "direct-tar.err"
     age_err = tmp_dir / "direct-age.err"
+    gz_err = tmp_dir / "direct-gzip.err"
     cmd = ["tar", "-cf", "-", "-C", str(tmp_dir), *entries]
     if allow_live_changes:
         cmd.append("--warning=no-file-changed")
@@ -277,16 +278,22 @@ def encrypt_direct_snapshot(tmp_dir: Path, entries: list[str], root: Path,
     ):
         cmd.append(f"--exclude={excluded}")
     cmd += ["data", "keys", "skills"]
-    with tar_err.open("wb") as et, age_err.open("wb") as ea:
+    with tar_err.open("wb") as et, age_err.open("wb") as ea, gz_err.open("wb") as eg:
         p_tar = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=et)
-        p_age = subprocess.Popen(["age", "-r", recipient, "-o", str(out_enc)],
-                                 stdin=p_tar.stdout, stdout=subprocess.DEVNULL, stderr=ea)
+        p_gz = subprocess.Popen(["gzip", "-1"], stdin=p_tar.stdout, stdout=subprocess.PIPE, stderr=eg)
         assert p_tar.stdout is not None
         p_tar.stdout.close()
+        p_age = subprocess.Popen(["age", "-r", recipient, "-o", str(out_enc)],
+                                 stdin=p_gz.stdout, stdout=subprocess.DEVNULL, stderr=ea)
+        assert p_gz.stdout is not None
+        p_gz.stdout.close()
         rc_age = p_age.wait()
+        rc_gz = p_gz.wait()
         rc_tar = p_tar.wait()
     if rc_tar != 0 and not (allow_live_changes and rc_tar == 1):
         raise RuntimeError(f"direct tar failed (rc={rc_tar}): {tar_err.read_text(errors='replace')[-400:]}")
+    if rc_gz != 0:
+        raise RuntimeError(f"direct gzip failed (rc={rc_gz}): {gz_err.read_text(errors='replace')[-400:]}")
     if rc_age != 0:
         raise RuntimeError(f"direct age failed (rc={rc_age}): {age_err.read_text(errors='replace')[-400:]}")
 
@@ -312,13 +319,13 @@ def save_snapshot(args: argparse.Namespace) -> int:
             files_tar = tmp_dir / "files.tar.gz"
             manifest_path = tmp_dir / "manifest.json"
             bundle_tar = tmp_dir / "bundle.tar"
-            encrypted_name = f"artex-state-{snap_id}.tar.age"
+            stream_mode = bool(getattr(args, "stream_upload", False))
+            encrypted_name = f"artex-state-{snap_id}" + (".tar.gz.age" if stream_mode else ".tar.age")
             encrypted_path = tmp_dir / encrypted_name
-            sha_path = tmp_dir / f"artex-state-{snap_id}.tar.age.sha256"
+            sha_path = tmp_dir / f"{encrypted_name}.sha256"
             latest_path = tmp_dir / "latest.json"
 
             pg_version = dump_postgres(compose_file, args.pg_user, args.pg_db, db_dump)
-            stream_mode = bool(getattr(args, "stream_upload", False))
             if not stream_mode:
                 archive_state_dirs(files_tar, allow_live_changes=(args.kind == "periodic"))
             # Broker-only state is deliberately outside data/ (the application
@@ -423,7 +430,9 @@ def prune_snapshots(rclone_cfg: Path, snaps_remote: str, *, keep: int, active_fi
     res = run([*rclone_base(rclone_cfg), "lsjson", snaps_remote], capture=True)
     items = json.loads(res.stdout or "[]")
     archives = sorted(
-        [i for i in items if not i.get("IsDir") and i["Name"].startswith("artex-state-") and i["Name"].endswith(".tar.age")],
+        [i for i in items
+         if not i.get("IsDir") and i["Name"].startswith("artex-state-")
+         and (i["Name"].endswith(".tar.age") or i["Name"].endswith(".tar.gz.age"))],
         key=lambda i: i["Name"],
         reverse=True,
     )
@@ -433,6 +442,87 @@ def prune_snapshots(rclone_cfg: Path, snaps_remote: str, *, keep: int, active_fi
             continue
         subprocess.run([*rclone_base(rclone_cfg), "deletefile", f"{snaps_remote}/{name}"], check=False)
         subprocess.run([*rclone_base(rclone_cfg), "deletefile", f"{snaps_remote}/{name}.sha256"], check=False)
+
+
+def restore_direct_gz_streaming(enc_local: Path, identity_file: Path, compose_file: str,
+                                args: argparse.Namespace, latest: dict, tmp_dir: Path) -> None:
+    """Stream age-decrypt -> gunzip -> tar extract for direct-v1 .tar.gz.age snapshots.
+
+    Avoids writing decrypted or bundle files to disk during restore.
+    """
+    import gzip
+    age_err_path = tmp_dir / "restore-age.err"
+    with age_err_path.open("wb") as ae:
+        p_age = subprocess.Popen(
+            ["age", "-d", "-i", str(identity_file), str(enc_local)],
+            stdout=subprocess.PIPE, stderr=ae)
+        assert p_age.stdout is not None
+        extract_dir = tmp_dir / "extracted"
+        extract_dir.mkdir(mode=0o700)
+        manifest = None
+        cleared_root = False
+        with gzip.GzipFile(fileobj=p_age.stdout) as gz:
+            with tarfile.open(fileobj=gz, mode="r|") as tf:
+                for member in tf:
+                    name = member.name
+                    if name.startswith("/") or ".." in Path(name).parts:
+                        raise RuntimeError(f"Unsafe tar member path rejected: {name!r}")
+                    if member.issym() or member.islnk():
+                        link = member.linkname
+                        if ".." in Path(link).parts:
+                            raise RuntimeError(f"Unsafe tar symlink target rejected: {name!r} -> {link!r}")
+                        if link.startswith("/") and not (member.issym() and link.startswith("/opt/hermes/")):
+                            raise RuntimeError(f"Unsafe tar symlink target rejected: {name!r} -> {link!r}")
+                    if name == "manifest.json":
+                        fobj = tf.extractfile(member)
+                        if fobj is None:
+                            raise RuntimeError("manifest.json unreadable")
+                        manifest = json.loads(fobj.read().decode("utf-8"))
+                        if manifest.get("layout") != "direct-v1":
+                            raise RuntimeError("not a direct-v1 snapshot")
+                        if not cleared_root:
+                            run([*maybe_sudo(), "rm", "-rf", str(ROOT / "data"), str(ROOT / "keys"), str(ROOT / "skills")])
+                            cleared_root = True
+                        continue
+                    if manifest is None:
+                        raise RuntimeError("manifest.json must be first in snapshot")
+                    if name in ("db.dump", "lab-broker.db"):
+                        tf.extract(member, extract_dir, filter="fully_trusted")
+                    elif name in ("data", "keys", "skills") or name.startswith(("data/", "keys/", "skills/")):
+                        tf.extract(member, ROOT, filter="fully_trusted")
+        rc_age = p_age.wait()
+    if rc_age != 0:
+        raise RuntimeError(f"age decrypt failed (rc={rc_age}): {age_err_path.read_text(errors='replace')[-400:]}")
+    if manifest is None:
+        raise RuntimeError("manifest.json missing from decrypted snapshot")
+    allowed_files = {'db.dump', 'lab-broker.db'}
+    if 'db.dump' not in manifest.get('files', {}) or not set(manifest['files']) <= allowed_files:
+        raise RuntimeError('Unexpected direct snapshot manifest files')
+    for fname, meta in manifest["files"].items():
+        fpath = extract_dir / fname
+        if not fpath.is_file():
+            raise RuntimeError(f"Missing {fname} in decrypted snapshot")
+        if sha256_file(fpath) != meta["sha256"]:
+            raise RuntimeError(f"Inner file {fname} SHA-256 mismatch")
+    with (extract_dir / "db.dump").open("rb") as f:
+        proc = subprocess.run(
+            ["docker", "compose", "-f", compose_file, "exec", "-T", "postgres",
+             "pg_restore", "-U", args.pg_user, "-d", args.pg_db,
+             "--clean", "--if-exists", "--no-owner", "--no-privileges"],
+            cwd=str(ROOT), stdin=f, stderr=subprocess.PIPE)
+        if proc.returncode != 0:
+            err = (proc.stderr or b"").decode("utf-8", errors="replace")
+            raise RuntimeError(f"pg_restore failed (code={proc.returncode}): {err}")
+    if (ROOT / "keys").exists():
+        run([*maybe_sudo(), "chmod", "700", str(ROOT / "keys")])
+        for k in (ROOT / "keys").glob("*.key"):
+            run([*maybe_sudo(), "chmod", "600", str(k)])
+    run([*maybe_sudo(), "rm", "-rf", str(ROOT / ".lab-runtime-state")])
+    if 'lab-broker.db' in manifest['files'] and (ROOT / "scripts/lab/ledger.py").is_file():
+        run([*maybe_sudo(), sys.executable, str(ROOT / "scripts/lab/ledger.py"),
+             "restore", "--directory", str(ROOT / ".lab-runtime-state"),
+             "--file", str(extract_dir / "lab-broker.db")])
+    print(f"RESTORED {latest['snapshot_id']}")
 
 
 def restore_snapshot(args: argparse.Namespace) -> int:
@@ -469,6 +559,10 @@ def restore_snapshot(args: argparse.Namespace) -> int:
         actual_sha = sha256_file(enc_local)
         if actual_sha != expected_sha:
             raise RuntimeError(f"Encrypted snapshot SHA-256 mismatch: expected {expected_sha}, got {actual_sha}")
+
+        if filename.endswith(".tar.gz.age"):
+            restore_direct_gz_streaming(enc_local, identity_file, compose_file, args, latest, tmp_dir)
+            return 0
 
         run(["age", "-d", "-i", str(identity_file), "-o", str(bundle_tar), str(enc_local)])
         verify_safe_tar(bundle_tar)
