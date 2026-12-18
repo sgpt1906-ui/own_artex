@@ -8,7 +8,7 @@
     {
       "name": "auth-jwt-session",
       "description": "Use when a target uses JWTs or session tokens: decode, test alg confusion/none, weak HMAC secrets, claim tampering, expiry handling, and session fixation safely.",
-      "instructions": "## JWT / session testing\n\n1. Capture the token from traffic; never hardcode tokens in reports.\n2. Run `jwt_lab` with the token to decode header/payload and note alg, kid, jku, iss, aud, exp, roles.\n3. Test: alg none acceptance, HS/RS confusion (public key as HMAC secret), weak HMAC secret dictionary (only with a small local list), claim tampering (role/admin/sub/tenant), expired token acceptance, signature stripping on refresh endpoints.\n4. For each promising bypass, verify impact with a privileged endpoint call; save request/response evidence.\n5. If the token signature validates but authorization is still wrong, that is an authz bug — switch to `idor-bola-matrix`."
+      "instructions": "## JWT / session testing\n\n1. Capture the token from traffic; never hardcode tokens in reports.\n2. Run `jwt_lab` with the token to decode header/payload and note alg, kid, jku, iss, aud, exp, roles.\n3. Test: alg none acceptance, HS/RS confusion (public key as HMAC secret), weak HMAC secret dictionary (only with a small local list), claim tampering (role/admin/sub/tenant), expired token acceptance, signature stripping on refresh endpoints.\n4. For each promising bypass, verify impact with a privileged endpoint call; save request/response evidence.\n5. If the token signature validates but authorization is still wrong, that is an authz bug \u2014 switch to `idor-bola-matrix`."
     },
     {
       "name": "graphql-testing",
@@ -49,16 +49,26 @@
       "name": "hackerone-submission-pack",
       "description": "Use when a verified finding is ready to report: assemble a concise HackerOne report with scope check, repro steps, impact, severity, and evidence.",
       "instructions": "## HackerOne submission pack\n\n1. Confirm the asset is in scope on the program policy page and note the exact scope entry.\n2. Check for duplicates/known disclosures before writing.\n3. Build the report: Title (vuln class + asset), Summary, Steps to reproduce (numbered, clean account), Impact (attacker capability), Severity/CVSS, Evidence (request/response, traffic ids, screenshots), Remediation.\n4. Keep it concise and reproducible without internal-only assumptions.\n5. After submission, record the report ID/status and link it to the finding; mark finding report-ready only after verification."
+    },
+    {
+      "name": "verification-retest",
+      "description": "Use when a finding is claimed: independently re-prove it from a clean context before it can be triaged or reported.",
+      "instructions": "## Verification / retest\n\n1. Ignore the previous worker's conclusion: re-read the finding claim, then create a fresh request from a clean session/user context.\n2. Reproduce the exact effect (data read/write, auth bypass, state change) with recorded traffic; capture request, response, status, timing and any state change read-back.\n3. Test negative control (without the alleged bug param/header/token) so the differential is clear.\n4. Check scope again and dedupe against other tasks/findings by host + path + root cause.\n5. Verdict: VERIFIED (with evidence ids), NEEDS-EVIDENCE (say exactly what is missing), or REJECTED (self-XSS/headers-only/version-only/rate-limit-only/out-of-scope/no-impact). Update finding status accordingly; never inflate impact."
+    },
+    {
+      "name": "asset-discovery-loop",
+      "description": "Use to find new attack surface first: scope changes, CT/DNS diffs, historical URLs, new JS endpoints, and fresh features.",
+      "instructions": "## Asset discovery loop\n\n1. Confirm program scope with the h1 tool (`scope_check` / `scopes`). Work only on eligible assets.\n2. Enumerate subdomains with `amass`/`dnsx`/`alterx`; resolve live hosts with `naabu`; TLS SANs with `tlsx`.\n3. Pull historical URLs with `gau` and wayback; probe only in-scope hosts.\n4. Pull JS bundles and run `js_secrets`; flag new endpoints, GraphQL paths, internal hosts and new feature strings (JS bundle hashes changed).\n5. Prioritize endpoints added since the last task or not covered by prior findings; write a short asset/hint summary for the task.\n6. Never mass-scan: keep request volume low and respect program rate limits."
     }
   ],
   "task_templates": [
     {
-      "name": "H1 Intake — Read-Only Recon & Verification",
+      "name": "H1 Intake \u2014 Read-Only Recon & Verification",
       "description": "Standard intake for a HackerOne program: scope gate, read-only testing, low volume, verified findings only.",
       "goal": "Engagement: <program handle / URL>.\nScope gate: test only assets explicitly listed in the program's structured scope; never touch out-of-scope assets or third-party services. Read-only by default: do not run destructive actions, mass scans, or high-volume fuzzing; respect program rate limits.\nObjective: map the attack surface, collect evidence with recorded traffic, independently verify each candidate finding (request -> response -> impact proof), dedupe against existing tasks/findings, and triage using the triage-rubric skill. Only promote findings that are reproducible and in scope. For each verified finding, record: asset, root cause, steps, impact, CVSS, evidence ids, and report state."
     },
     {
-      "name": "Verify → Triage → Report Backlog",
+      "name": "Verify \u2192 Triage \u2192 Report Backlog",
       "description": "Turn existing unverified findings into verified reports or close them.",
       "goal": "Go through findings with status pending/unverified/report_state none. For each: re-test independently from a clean context (fresh request recorded in traffic), confirm impact, dedupe by host+path+root-cause across tasks, then triage with triage-rubric (kill self-XSS/open-redirect/headers-only/version-only/rate-limit-only). Update finding status (new -> verified -> needs-evidence -> report-ready -> submitted). Produce submission-ready reports for valid findings using hackerone-submission-pack and list rejected ones with reasons."
     }

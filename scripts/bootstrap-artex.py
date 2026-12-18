@@ -144,7 +144,7 @@ def main() -> int:
     apply_cfg = args.apply_numes or os.environ.get("APPLY_NUMES_CONFIG", "false").lower() == "true"
 
     triage_pid: int | None = None
-    if (fresh_init or apply_cfg or len(profiles) == 0) and numes_key:
+    if (fresh_init or apply_cfg) and numes_key:
         profile_tpl = json.loads((ROOT / "config/numes-optimized-profile.json").read_text())
         pid = upsert_profile(token, profile_tpl, numes_key, activate=True)
         triage_pid = int(pid)

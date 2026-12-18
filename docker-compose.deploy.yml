@@ -82,6 +82,8 @@ services:
       # Labs always address the Drive remote root. The snapshot state subfolder
       # (ARTEX_DRIVE_REMOTE) must never be prepended to artex_labs/ paths.
       ARTEX_LAB_DRIVE_REMOTE: ${ARTEX_LAB_DRIVE_REMOTE:-gdrive:}
+      HACKERONE_API_USERNAME: ${HACKERONE_API_USERNAME:-}
+      HACKERONE_API_TOKEN: ${HACKERONE_API_TOKEN:-}
       ARTEX_DRIVE_REMOTE: ${ARTEX_LAB_DRIVE_REMOTE_OVERRIDE:-artex:}
       ARTEX_DRIVE_RCLONE_CONFIG_FILE: /run/artex/rclone.conf
     ports:

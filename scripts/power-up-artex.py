@@ -142,6 +142,45 @@ TOOL_SPECS = {
         },
         "timeout_ms": 60000,
     },
+    "param_miner": {
+        "file": "param_miner.py",
+        "description": "Probe a URL with a dictionary of hidden query parameters (id/user/token/debug/etc.) and report response differentials vs baseline.",
+        "schema": {
+            "type": "object",
+            "properties": {
+                "url": {"type": "string", "description": "Target URL (in scope)"},
+                "method": {"type": "string", "description": "HTTP method (default GET)"},
+                "headers": {"type": "object", "description": "Headers"},
+                "params": {"type": "string", "description": "Optional comma/newline separated parameter names"},
+                "max_params": {"type": "integer", "description": "Max params to test (default 60)"},
+            },
+            "required": ["url"],
+        },
+        "timeout_ms": 240000,
+    },
+    "h1": {
+        "file": "h1.py",
+        "description": "HackerOne Hacker API helper: check program policy/structured scopes, scope_check a target asset, list your reports, search disclosed hacktivity for duplicates, and prepare (dry-run by default) or submit reports.",
+        "schema": {
+            "type": "object",
+            "properties": {
+                "action": {"type": "string", "description": "me | programs | program | policy | scopes | scope_check | my_reports | hacktivity | submit"},
+                "handle": {"type": "string", "description": "Program handle (e.g. 'security')"},
+                "target": {"type": "string", "description": "Asset/host to check for scope_check"},
+                "query": {"type": "string", "description": "Lucene query for hacktivity, e.g. team:acme AND title:xss"},
+                "limit": {"type": "integer", "description": "Max results for hacktivity (default 25)"},
+                "title": {"type": "string", "description": "Report title for submit"},
+                "vulnerability_information": {"type": "string", "description": "Report body / steps for submit"},
+                "impact": {"type": "string", "description": "Impact for submit"},
+                "severity_rating": {"type": "string", "description": "none|low|medium|high|critical"},
+                "weakness_id": {"type": "integer", "description": "H1 CWE weakness id for submit"},
+                "structured_scope_id": {"type": "integer", "description": "H1 structured scope id for submit"},
+                "confirm": {"type": "boolean", "description": "Must be true to actually submit (default false = dry run)"},
+            },
+            "required": ["action"],
+        },
+        "timeout_ms": 90000,
+    },
 }
 
 

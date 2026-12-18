@@ -30,10 +30,15 @@ on:
         required: false
         default: false
         type: boolean
+      restore_emergency_id:
+        description: "Optional emergency rescue backup timestamp under own_artex_state/emergency/<id> to restore instead of the latest encrypted snapshot"
+        required: false
+        default: ""
+        type: string
       apply_numes_config:
         description: "Upsert tuned Numes profile, EXTRA_API_KEYS_JSON failover pool, and concurrency settings on startup"
         required: false
-        default: true
+        default: false
         type: boolean
       enable_labs:
         description: "Register the labs MCP server"
@@ -169,6 +174,8 @@ jobs:
         env:
           ARTEX_DRIVE_RCLONE_CONFIG: ${{ secrets.ARTEX_DRIVE_RCLONE_CONFIG }}
           ARTEX_SNAPSHOT_AGE_IDENTITY: ${{ secrets.ARTEX_SNAPSHOT_AGE_IDENTITY }}
+          HACKERONE_API_USERNAME: ${{ secrets.HACKERONE_API_USERNAME }}
+          HACKERONE_API_TOKEN: ${{ secrets.HACKERONE_API_TOKEN }}
           IMAGE_TAG: ${{ inputs.image_tag }}
         run: |
           cd "$ARTEX_DIR"
@@ -197,7 +204,9 @@ jobs:
             "ARTEX_RUNNER_TOKEN=${runner_tok}" \
             "ARTEX_HOST_WORKSPACE_ROOT=${PWD}/data/tasks" \
             "ARTEX_HOST_AUDIT_ROOT=${PWD}/data/egress-audit" \
-            "TS_HOSTNAME=${TS_HOSTNAME}" > .env
+            "TS_HOSTNAME=${TS_HOSTNAME}" \
+            "HACKERONE_API_USERNAME=${HACKERONE_API_USERNAME}" \
+            "HACKERONE_API_TOKEN=${HACKERONE_API_TOKEN}" > .env
           chmod 600 .env
 
           umask 077
@@ -297,18 +306,31 @@ jobs:
             sleep 2
           done
 
-          restore_flags=()
-          if [ "${{ inputs.confirm_fresh_install }}" = "true" ]; then
-            restore_flags+=(--confirm-fresh-install)
-          fi
+          if [ -n "${{ inputs.restore_emergency_id }}" ]; then
+            EID="${{ inputs.restore_emergency_id }}"
+            echo "Restoring emergency rescue backup $EID (unencrypted temporary rescue copy)"
+            remote_dir="$(python3 -c 'import os,sys; sys.path.insert(0,"scripts"); import snapshot_manager as sm; print(sm.resolve_remote_dir(sm.Path(os.environ["ARTEX_RCLONE_CONFIG"]), os.environ["ARTEX_DRIVE_REMOTE"]))' 2>/dev/null)"
+            rclone --config "$ARTEX_RCLONE_CONFIG" copyto "$remote_dir/emergency/$EID/files.tar.gz" /tmp/emergency-files.tar.gz
+            rclone --config "$ARTEX_RCLONE_CONFIG" copyto "$remote_dir/emergency/$EID/db.dump" /tmp/emergency-db.dump
+            tar -xzf /tmp/emergency-files.tar.gz -C "$PWD"
+            set -a; [ -f .env ] && . ./.env || true; set +a
+            docker compose -f "$ARTEX_COMPOSE_FILE" exec -T postgres pg_restore -U "${POSTGRES_USER:-artex}" -d "${POSTGRES_DB:-artex}" --no-owner --no-privileges < /tmp/emergency-db.dump
+            rm -f /tmp/emergency-files.tar.gz /tmp/emergency-db.dump
+            echo "Emergency backup $EID restored"
+          else
+            restore_flags=()
+            if [ "${{ inputs.confirm_fresh_install }}" = "true" ]; then
+              restore_flags+=(--confirm-fresh-install)
+            fi
 
-          python3 scripts/snapshot_manager.py restore \
-            --remote "$ARTEX_DRIVE_REMOTE" \
-            --rclone-config "$ARTEX_RCLONE_CONFIG" \
-            --age-identity-file "$ARTEX_SNAPSHOT_AGE_IDENTITY_FILE" \
-            --compose-file "$ARTEX_COMPOSE_FILE" \
-            --work-dir "$PWD" \
-            "${restore_flags[@]}"
+            python3 scripts/snapshot_manager.py restore \
+              --remote "$ARTEX_DRIVE_REMOTE" \
+              --rclone-config "$ARTEX_RCLONE_CONFIG" \
+              --age-identity-file "$ARTEX_SNAPSHOT_AGE_IDENTITY_FILE" \
+              --compose-file "$ARTEX_COMPOSE_FILE" \
+              --work-dir "$PWD" \
+              "${restore_flags[@]}"
+          fi
 
           # Only permit final Drive save during teardown once restore is verified.
           touch /tmp/artex-restore-ok
