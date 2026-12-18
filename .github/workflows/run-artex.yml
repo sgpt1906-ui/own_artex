@@ -497,7 +497,7 @@ jobs:
           start_ts=$(date +%s)
           end_ts=$(( start_ts + session_secs ))
           run_start_ts=$(cat /tmp/artex-run-start-ts 2>/dev/null || echo "$start_ts")
-          hard_end_ts=$(( run_start_ts + 325 * 60 ))
+          hard_end_ts=$(( run_start_ts + 300 * 60 ))
           if [ "$end_ts" -gt "$hard_end_ts" ]; then
             echo "Capping session end to $(date -u -d "@$hard_end_ts" +%Y-%m-%dT%H:%M:%SZ) to reserve time for the final encrypted snapshot before GitHub's 6h job limit."
             end_ts=$hard_end_ts
@@ -522,7 +522,7 @@ jobs:
             if [ $(( now - last_ckpt )) -ge "$ckpt_secs" ]; then
               echo "[$(date -u +%H:%M:%SZ)] Saving periodic encrypted checkpoint..."
               rm -rf /tmp/artex-snap-* 2>/dev/null || true
-              if ! timeout --kill-after=30 1200 python3 scripts/snapshot_manager.py save \
+              if ! timeout --kill-after=30 2700 python3 scripts/snapshot_manager.py save \
                 --kind periodic \
                 --remote "$ARTEX_DRIVE_REMOTE" \
                 --rclone-config "$ARTEX_RCLONE_CONFIG" \
@@ -560,7 +560,7 @@ jobs:
             fi
 
             rm -rf /tmp/artex-snap-* 2>/dev/null || true
-            timeout --kill-after=30 1500 python3 scripts/snapshot_manager.py save \
+            timeout --kill-after=30 2400 python3 scripts/snapshot_manager.py save \
               --kind final \
               --remote "$ARTEX_DRIVE_REMOTE" \
               --rclone-config "$ARTEX_RCLONE_CONFIG" \
