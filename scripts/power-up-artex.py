@@ -328,6 +328,43 @@ def dedupe_mcp(token):
     return disabled
 
 
+AUTO_REPORT_TOOLS = {
+    "report_finding", "update_finding_report", "get_finding_traffic", "bind_finding_traffic",
+    "get_task_node_detail", "list_task_findings", "get_task_graph",
+    "get_task_worker_trace", "list_task_worker_traces", "search_task_worker_traces",
+    "traffic_search", "traffic_get", "traffic_blob", "traffic_messages",
+    "list_assets", "insert_assets", "add_company_scope", "set_goals", "set_constraints",
+}
+
+
+def ensure_auto_system_tools(token):
+    """Give the auto agent the report/evidence tools so it can finish the loop itself."""
+    _, resp = request("GET", "/api/tools", token=token)
+    rows = resp.get("tools") if isinstance(resp, dict) else resp
+    updated = []
+    for t in rows or []:
+        if not isinstance(t, dict):
+            continue
+        key = t.get("key")
+        if key not in AUTO_REPORT_TOOLS:
+            continue
+        agents = list(t.get("agents") or [])
+        if "auto" in agents:
+            continue
+        payload = {
+            "description": t.get("description") or "",
+            "schema": t.get("schema") if t.get("schema") is not None else {},
+            "agents": agents + ["auto"],
+            "enabled": bool(t.get("enabled", True)),
+        }
+        code, body = request("PUT", f"/api/tools/{key}", payload, token=token, accept_error=True)
+        if code == 200:
+            updated.append(key)
+        else:
+            print(f"WARN: auto system tool {key} bind failed HTTP {code}: {body}", file=sys.stderr)
+    return updated
+
+
 def bind_skills(token, desired_skills):
     _, resp = request("GET", "/api/agents", token=token)
     agents = resp.get("agents") if isinstance(resp, dict) else resp
@@ -337,8 +374,8 @@ def bind_skills(token, desired_skills):
     for k in check_keys:
         if k not in exec_keys:
             exec_keys.append(k)
-    # auto gets the reporting/triage skills explicitly (Hermes audit)
-    special = {"hackerone-submission-pack", "triage-rubric", "h1-program-rubric", "h1-duplicate-hunter", "h1-report-quality"}
+    # auto gets all desired skills (hackerone-submission-pack, triage-rubric,
+    # h1-* and the rest) because the user drives the complete bounty loop there.
     bound = []
     for key in exec_keys:
         _, vis = request("GET", f"/api/agents/{key}/visibility", token=token)
@@ -348,10 +385,13 @@ def bind_skills(token, desired_skills):
         if set(new_skills) != set(cur_skills):
             request("PUT", f"/api/agents/{key}/visibility", {"mcp": cur_mcp, "skill": new_skills}, token=token)
             bound.append(key)
+    # auto is the operator-facing autonomous agent; it must have the same
+    # custom tools (h1, access_matrix, report helpers, etc.) as executors so a
+    # conversation in auto can run the complete bounty loop itself.
     if "auto" in keys:
         _, vis = request("GET", "/api/agents/auto/visibility", token=token)
         cur = list(vis.get("skill") or [])
-        new = list(dict.fromkeys(cur + [s for s in special if s in desired_skills]))
+        new = list(dict.fromkeys(cur + list(desired_skills)))
         if set(new) != set(cur):
             request("PUT", "/api/agents/auto/visibility", {"mcp": list(vis.get("mcp") or []), "skill": new}, token=token)
             bound.append("auto")
@@ -380,7 +420,12 @@ def main():
     if not exec_agent_keys:
         exec_agent_keys = [k for k in ("worker", "planner", "pentest") if k in all_keys]
 
-    created_tools, updated_tools = ensure_tools(token, exec_agent_keys)
+    tool_agent_keys = list(dict.fromkeys(exec_agent_keys + (["auto"] if "auto" in all_keys else [])))
+    created_tools, updated_tools = ensure_tools(token, tool_agent_keys)
+    if "auto" in all_keys:
+        auto_tools = ensure_auto_system_tools(token)
+    else:
+        auto_tools = []
     disabled_dupes = dedupe_mcp(token)
     sidecar_only = {"scopesentry", "ghidra", "rea"}
     desired_skills = sorted(s for s in skills if s not in sidecar_only)
@@ -391,6 +436,7 @@ def main():
         f"skills_added={len(created_skills)} skills_total={len(skills)} "
         f"templates_added={len(templates)} "
         f"tools_added={len(created_tools)} tools_updated={len(updated_tools)} "
+        f"auto_system_tools_updated={len(auto_tools)} "
         f"mcp_dupes_disabled={len(disabled_dupes)} "
         f"skill_agents_updated={bound_agents}"
     )

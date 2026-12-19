@@ -130,3 +130,10 @@ funnel: candidate -> independently verified -> unique -> report-ready -> submitt
   bootstrap finishes; LLM pool configured and working (Numes DeepSeek v4.1 Flash
   profile 6). The 3 H1 skills were missing in that session only because it ran
   the pre-Phase-1 checkout; next session's power-up installs them.
+
+
+## Auto-agent autonomy wiring
+- Power-up now binds ALL custom tools (including `h1`, `access_matrix`, `jwt_lab`, etc.) to the `auto` agent, not only worker/planner/pentest/reporter/retester.
+- Power-up binds all desired skills (including `h1-program-rubric`, `h1-duplicate-hunter`, `h1-report-quality`, `triage-rubric`, `verification-retest`, `hackerone-submission-pack`) to `auto`.
+- Power-up also ensures `auto` has the system report/evidence tools: `report_finding`, `update_finding_report`, `get_finding_traffic`, `bind_finding_traffic`, task/finding query tools and traffic tools.
+- Result: a conversation in the ARTEX `auto` agent can run the complete HackerOne loop itself: diagnose auth, list programs/scopes/policy, check scope, diff scopes, search hacktivity/my reports, verify/triage, generate/validate report, queue and submit (direct mdry-run or guarded auto_submit), and sync outcomes. No container Hermes needed for the loop.
