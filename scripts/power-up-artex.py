@@ -164,7 +164,7 @@ TOOL_SPECS = {
         "schema": {
             "type": "object",
             "properties": {
-                "action": {"type": "string", "description": "me | programs | program | policy | scopes | scope_check | scope_diff | my_reports | sync_reports | hacktivity | validate | queue_submit | auto_submit | submissions | submit"},
+                "action": {"type": "string", "description": "diagnose | me | programs | program | policy | scopes | scope_check | scope_diff | my_reports | sync_reports | hacktivity | validate | queue_submit | auto_submit | submissions | submit"},
                 "handle": {"type": "string", "description": "Program handle (e.g. 'security')"},
                 "target": {"type": "string", "description": "Asset/host to check for scope_check"},
                 "query": {"type": "string", "description": "Lucene query for hacktivity, e.g. team:acme AND title:xss"},

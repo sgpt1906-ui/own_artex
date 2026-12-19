@@ -10,9 +10,9 @@ MAX_PAGES = 10
 
 
 def call(method, path, params=None, payload=None):
-    url = API + path
+    url = path if path.startswith("http") else API + path
     if params:
-        url += "?" + urllib.parse.urlencode(params, doseq=True)
+        url += ("&" if "?" in url else "?") + urllib.parse.urlencode(params, doseq=True)
     data = json.dumps(payload).encode() if payload is not None else None
     headers = {"Accept": "application/json", "Content-Type": "application/json"}
     auth = base64.b64encode((USER + ":" + TOKEN).encode()).decode()
@@ -298,6 +298,36 @@ if not (USER and TOKEN):
 if action == "me":
     code, body = call("GET", "/me")
     out.update(status=code, profile=(body.get("data", {}).get("attributes") if isinstance(body, dict) else body))
+elif action in ("diagnose", "auth_check"):
+    root = API[: -len("/v1/hackers")]
+    checks = {
+        "hacker_me": root + "/v1/hackers/me",
+        "hacker_programs": root + "/v1/hackers/programs?page[size]=1",
+        "customer_me": root + "/v1/me",
+        "customer_programs": root + "/v1/programs?page[size]=1",
+    }
+    if handle:
+        import urllib.parse as _up
+        checks["hacker_program_scopes"] = root + "/v1/hackers/programs/" + _up.quote(handle) + "/structured_scopes?page[size]=1"
+        checks["customer_program_scopes"] = root + "/v1/programs/" + _up.quote(handle) + "/structured_scopes?page[size]=1"
+    results = {}
+    for label, url in checks.items():
+        code, body = call("GET", url)
+        err = ""
+        if code != 200 and isinstance(body, dict):
+            errs = body.get("errors")
+            if errs:
+                err = str(errs)[:200]
+            else:
+                err = str(body)[:200]
+        results[label] = {"status": code, "ok": code == 200, "error": err}
+    out["checks"] = results
+    if results["hacker_me"]["ok"]:
+        out["conclusion"] = "Hacker API token works: use me/programs/scopes/my_reports/submit (hacker endpoints)."
+    elif results["customer_me"]["ok"]:
+        out["conclusion"] = "Customer/program API token only: hacker submission actions (me/my_reports/submit) are not available with this token; create/use a Hacker API token for hacker submissions."
+    else:
+        out["conclusion"] = "Neither Hacker nor Customer API auth succeeded; check username/token and token type at HackerOne API settings."
 elif action in ("programs", "list_programs"):
     code, body, rows = paged_get("/programs", {"page[size]": 100})
     out["status"] = code
@@ -626,5 +656,5 @@ elif action == "submit":
             "url": body.get("data", {}).get("attributes", {}).get("url"),
         }
 else:
-    out["error"] = "unknown action; use me|programs|program|policy|scopes|scope_check|scope_diff|my_reports|sync_reports|hacktivity|validate|queue_submit|auto_submit|submissions|submit"
+    out["error"] = "unknown action; use diagnose|me|programs|program|policy|scopes|scope_check|scope_diff|my_reports|sync_reports|hacktivity|validate|queue_submit|auto_submit|submissions|submit"
 print(json.dumps(out, indent=2, default=str))
