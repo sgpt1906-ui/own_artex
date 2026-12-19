@@ -160,11 +160,11 @@ TOOL_SPECS = {
     },
     "h1": {
         "file": "h1.py",
-        "description": "HackerOne Hacker API helper: check program policy/structured scopes, scope_check a target asset, list your reports, search disclosed hacktivity for duplicates, and prepare (dry-run by default) or submit reports.",
+        "description": "HackerOne Hacker API helper: paginated program policy/structured scopes, strict scope_check, list your reports, search disclosed hacktivity for duplicates, validate a report payload, and prepare (dry-run by default) or submit reports.",
         "schema": {
             "type": "object",
             "properties": {
-                "action": {"type": "string", "description": "me | programs | program | policy | scopes | scope_check | my_reports | hacktivity | submit"},
+                "action": {"type": "string", "description": "me | programs | program | policy | scopes | scope_check | my_reports | hacktivity | validate | submit"},
                 "handle": {"type": "string", "description": "Program handle (e.g. 'security')"},
                 "target": {"type": "string", "description": "Asset/host to check for scope_check"},
                 "query": {"type": "string", "description": "Lucene query for hacktivity, e.g. team:acme AND title:xss"},
@@ -176,6 +176,7 @@ TOOL_SPECS = {
                 "weakness_id": {"type": "integer", "description": "H1 CWE weakness id for submit"},
                 "structured_scope_id": {"type": "integer", "description": "H1 structured scope id for submit"},
                 "confirm": {"type": "boolean", "description": "Must be true to actually submit (default false = dry run)"},
+                "force": {"type": "boolean", "description": "Only for submit: override local validation errors intentionally (default false)"},
             },
             "required": ["action"],
         },
@@ -333,7 +334,7 @@ def bind_skills(token, desired_skills):
         if k not in exec_keys:
             exec_keys.append(k)
     # auto gets the reporting/triage skills explicitly (Hermes audit)
-    special = {"hackerone-submission-pack", "triage-rubric"}
+    special = {"hackerone-submission-pack", "triage-rubric", "h1-program-rubric", "h1-duplicate-hunter", "h1-report-quality"}
     bound = []
     for key in exec_keys:
         _, vis = request("GET", f"/api/agents/{key}/visibility", token=token)
