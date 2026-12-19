@@ -1,0 +1,71 @@
+name: Control Auto-Continue
+
+on:
+  workflow_dispatch:
+    inputs:
+      mode:
+        description: "Enable full autonomy (auto-start next session), disable it, or just show status"
+        required: true
+        default: "status"
+        type: choice
+        options:
+          - status
+          - enable
+          - disable
+
+permissions:
+  contents: read
+
+env:
+  ARTEX_DIR: ${{ vars.ARTEX_DIR || '.' }}
+
+jobs:
+  control:
+    if: >-
+      github.repository == 'sgpt1906-ui/own_artex' &&
+      github.actor == github.repository_owner &&
+      github.ref == 'refs/heads/main'
+    name: Control auto-continue
+    runs-on: ubuntu-24.04
+    env:
+      ARTEX_DRIVE_REMOTE: ${{ vars.ARTEX_DRIVE_REMOTE || 'gdrive:own_artex_state' }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+
+      - name: Read or change autonomy switch in Drive
+        env:
+          AUTONOMY_MODE: ${{ inputs.mode }}
+          ARTEX_DRIVE_RCLONE_CONFIG: ${{ secrets.ARTEX_DRIVE_RCLONE_CONFIG }}
+        run: |
+          cd "$ARTEX_DIR"
+          set -euo pipefail
+          if [ -z "${ARTEX_DRIVE_RCLONE_CONFIG:-}" ]; then
+            echo "Drive secret missing; cannot control autonomy."; exit 1
+          fi
+          if ! command -v rclone >/dev/null 2>&1; then
+            sudo apt-get update -qq
+            sudo apt-get install -y --no-install-recommends rclone
+          fi
+          umask 077
+          printf '%s\n' "$ARTEX_DRIVE_RCLONE_CONFIG" > /tmp/artex-rclone.conf
+          remote_dir="$(python3 -c 'import os,sys; sys.path.insert(0,"scripts"); import snapshot_manager as sm; print(sm.resolve_remote_dir(sm.Path("/tmp/artex-rclone.conf"), os.environ["ARTEX_DRIVE_REMOTE"]))' 2>/dev/null)"
+          case "$AUTONOMY_MODE" in
+            enable)
+              printf 'enabled %s by control workflow\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)" > /tmp/auto-continue.enabled
+              rclone --config /tmp/artex-rclone.conf copyto /tmp/auto-continue.enabled "$remote_dir/control/auto-continue.enabled"
+              rclone --config /tmp/artex-rclone.conf deletefile "$remote_dir/control/auto-continue.off" 2>/dev/null || true
+              echo "FULL AUTONOMY ENABLED: after this session succeeds, the next 6h session starts automatically."
+              ;;
+            disable)
+              rclone --config /tmp/artex-rclone.conf deletefile "$remote_dir/control/auto-continue.enabled" 2>/dev/null || true
+              printf 'paused %s by control workflow\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)" > /tmp/auto-continue.off
+              rclone --config /tmp/artex-rclone.conf copyto /tmp/auto-continue.off "$remote_dir/control/auto-continue.off"
+              echo "FULL AUTONOMY DISABLED: current session keeps running, but no next session will start automatically."
+              ;;
+            status)
+              echo "Autonomy control files in Drive control/:"
+              rclone --config /tmp/artex-rclone.conf lsf "$remote_dir/control" 2>/dev/null | grep 'auto-continue' || echo "(none - autonomy currently disabled)"
+              ;;
+          esac

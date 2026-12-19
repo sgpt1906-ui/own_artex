@@ -8,6 +8,11 @@ on:
         required: false
         default: "default"
         type: string
+      auto_continue:
+        description: "Full autonomy: automatically start the next 6h session after this one ends successfully"
+        required: false
+        default: false
+        type: boolean
       session_minutes:
         description: "Max runtime in minutes before auto-save & shutdown (max 345 to finish safely before GitHub's 360m cutoff)"
         required: false
@@ -292,6 +297,7 @@ jobs:
       - name: Restore encrypted state from Google Drive (before starting ARTEX)
         env:
           ARTEX_SNAPSHOT_AGE_RECIPIENT: ${{ secrets.ARTEX_SNAPSHOT_AGE_RECIPIENT }}
+          ARTEX_AUTO_CONTINUE: ${{ inputs.auto_continue }}
         run: |
           cd "$ARTEX_DIR"
           set -euo pipefail
@@ -303,9 +309,18 @@ jobs:
             --remote "$ARTEX_DRIVE_REMOTE" \
             --rclone-config "$ARTEX_RCLONE_CONFIG"
 
-          # A manual start re-enables autonomous session continuation.
+          # A manual start clears any old pause marker, then sets the autonomy
+          # marker exactly as chosen by the dispatch checkbox (default: off).
           remote_dir="$(python3 -c 'import os,sys; sys.path.insert(0,"scripts"); import snapshot_manager as sm; print(sm.resolve_remote_dir(sm.Path(os.environ["ARTEX_RCLONE_CONFIG"]), os.environ["ARTEX_DRIVE_REMOTE"]))' 2>/dev/null)"
           rclone --config "$ARTEX_RCLONE_CONFIG" deletefile "$remote_dir/control/auto-continue.off" 2>/dev/null || true
+          if [ "${ARTEX_AUTO_CONTINUE:-false}" = "true" ]; then
+            printf 'enabled %s by manual dispatch\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)" > /tmp/auto-continue.enabled
+            rclone --config "$ARTEX_RCLONE_CONFIG" copyto /tmp/auto-continue.enabled "$remote_dir/control/auto-continue.enabled" 2>/dev/null || true
+            echo "Full autonomy: ENABLED for this session."
+          else
+            rclone --config "$ARTEX_RCLONE_CONFIG" deletefile "$remote_dir/control/auto-continue.enabled" 2>/dev/null || true
+            echo "Full autonomy: DISABLED for this session (manual control)."
+          fi
 
           docker compose -f "$ARTEX_COMPOSE_FILE" up -d postgres
           for i in $(seq 1 30); do

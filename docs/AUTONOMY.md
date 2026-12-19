@@ -17,9 +17,12 @@ free model endpoints.
 4. Watch loop takes an immediate first checkpoint, then periodic checkpoints,
    saves a final snapshot at the end, and tears down.
 5. `auto-continue.yml` reacts to a successful session completion and dispatches
-   the next 6h session automatically unless `control/auto-continue.off` exists.
-   A manual Stop & Save writes that pause marker; the next manual start removes
-   it.
+   the next 6h session automatically ONLY when BOTH markers say yes:
+   `control/auto-continue.enabled` exists and `control/auto-continue.off` does
+   not. Control it per session with the `auto_continue` checkbox on the Run
+   workflow form (default false), or anytime with the `Control Auto-Continue`
+   workflow (`status` / `enable` / `disable`). Manual Stop & Save writes the
+   pause marker.
 
 ## Snapshot format (implemented)
 - New `direct-v1` snapshots: `tar(data, keys, skills, db.dump, manifest) |

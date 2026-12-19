@@ -46,6 +46,10 @@ jobs:
           umask 077
           printf '%s\n' "$ARTEX_DRIVE_RCLONE_CONFIG" > /tmp/artex-rclone.conf
           remote_dir="$(python3 -c 'import os,sys; sys.path.insert(0,"scripts"); import snapshot_manager as sm; print(sm.resolve_remote_dir(sm.Path("/tmp/artex-rclone.conf"), os.environ["ARTEX_DRIVE_REMOTE"]))' 2>/dev/null)"
+          if ! rclone --config /tmp/artex-rclone.conf lsf "$remote_dir/control/auto-continue.enabled" 2>/dev/null | grep -q .; then
+            echo "Auto-continue is not enabled (dispatch checkbox off / control workflow disable); not restarting."
+            exit 0
+          fi
           if rclone --config /tmp/artex-rclone.conf lsf "$remote_dir/control/auto-continue.off" 2>/dev/null | grep -q .; then
             echo "Auto-continue paused by manual Stop & Save marker; not restarting."
             exit 0
@@ -57,6 +61,7 @@ jobs:
           fi
           echo "No pause marker and no active session; dispatching next session."
           gh workflow run run-artex.yml -R "$GITHUB_REPOSITORY" --ref main \
+            -f auto_continue=true \
             -f session_minutes=345 \
             -f checkpoint_interval_minutes=20 \
             -f tailscale_mode=serve-http \
