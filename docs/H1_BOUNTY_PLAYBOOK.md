@@ -21,6 +21,12 @@ funnel: candidate -> independently verified -> unique -> report-ready -> submitt
   unless `force=true`. Dry-run remains the default.
 - `my_reports` includes report URL; `hacktivity` includes `bounty_amount` when
   the API returns it.
+- Added `scope_diff`: persists per-program structured-scope snapshots under
+  `/app/data/h1_work/scope_snapshots/<handle>.json` and reports added/removed/
+  changed scope entries — the watcher primitive for new in-scope assets.
+- Added `sync_reports`: persists `my_reports` state under
+  `/app/data/h1_work/reports_state.json` and reports new/changed/removed reports
+  with state/severity diffs — the outcome-feedback primitive.
 - New skills installed each session: `h1-program-rubric`,
   `h1-duplicate-hunter`, `h1-report-quality`; new template:
   `H1 Program Intake + Hypothesis Ranking`; backlog template updated for H1

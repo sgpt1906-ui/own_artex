@@ -1,9 +1,11 @@
 import base64, ipaddress, json, os, re, sys, urllib.parse, urllib.request, urllib.error
+from datetime import datetime, timezone
 
 # Credentials come from container env (GitHub repo secrets passed through .env).
 USER = os.environ.get("HACKERONE_API_USERNAME", "")
 TOKEN = os.environ.get("HACKERONE_API_TOKEN", "")
 API = "ht" + "tps://api.hacker" + "one.com/v1/hackers"
+STATE_DIR = os.environ.get("H1_STATE_DIR", "/app/data/h1_work")
 MAX_PAGES = 10
 
 
@@ -111,6 +113,50 @@ def _match_scope(target_raw, identifier, asset_type):
     if _host_matches(t["host"], ident):
         return f"domain match {ident}"
     return None
+
+
+def _state_path(name):
+    safe = "_".join(re.sub(r"[^A-Za-z0-9_.-]", "_", part) for part in name.split("/"))
+    return os.path.join(STATE_DIR, safe) if "/" not in name else os.path.join(STATE_DIR, *[re.sub(r"[^A-Za-z0-9_.-]", "_", p) for p in name.split("/")])
+
+
+def _load_state(name):
+    try:
+        with open(_state_path(name), "r", encoding="utf-8") as f:
+            return json.load(f)
+    except Exception:
+        return None
+
+
+def _save_state(name, obj):
+    path = _state_path(name)
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    tmp = path + ".tmp"
+    with open(tmp, "w", encoding="utf-8") as f:
+        json.dump(obj, f, indent=2, sort_keys=True, default=str)
+    os.replace(tmp, path)
+    return path
+
+
+def _diff_maps(prev, curr, fields, key_name):
+    added = [curr[k] for k in sorted(set(curr) - set(prev))]
+    removed = [prev[k] for k in sorted(set(prev) - set(curr))]
+    changed = []
+    for k in sorted(set(prev) & set(curr)):
+        changes = {}
+        for field in fields:
+            if prev[k].get(field) != curr[k].get(field):
+                changes[field] = {"old": prev[k].get(field), "new": curr[k].get(field)}
+        if changes:
+            item = dict(curr[k])
+            item["_diff_key"] = k
+            item["_changes"] = changes
+            changed.append(item)
+    return {"added": added, "removed": removed, "changed": changed}
+
+
+def _now_utc():
+    return datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
 
 
 def _scope_rows(handle):
@@ -311,6 +357,76 @@ elif action == "hacktivity":
         out["body"] = body
 elif action in ("validate", "validate_submission", "validate_report"):
     out["validation"] = _validate_report(p)
+elif action in ("scope_diff", "scope_changes"):
+    if not handle:
+        out["error"] = "handle required"
+    else:
+        code, body, rows = _scope_rows(handle)
+        out["status"] = code
+        if code != 200:
+            out["body"] = body
+        else:
+            curr = {}
+            for idx, d in enumerate(rows):
+                if not isinstance(d, dict):
+                    continue
+                item = _scope_dict(d)
+                key = str(item.get("id") or item.get("asset_identifier") or idx)
+                curr[key] = item
+            snap_name = "scope_snapshots/" + handle + ".json"
+            prev_doc = _load_state(snap_name)
+            first = not isinstance(prev_doc, dict) or not isinstance(prev_doc.get("scopes"), dict)
+            prev = {} if first else prev_doc["scopes"]
+            diff = _diff_maps(prev, curr, ["asset_identifier", "asset_type", "eligible_for_bounty",
+                                           "eligible_for_submission", "max_severity", "instruction"], "id")
+            out["handle"] = handle
+            out["first_snapshot"] = first
+            out["scope_count"] = len(curr)
+            out["added"] = diff["added"]
+            out["removed"] = diff["removed"]
+            out["changed"] = diff["changed"]
+            out["changes_count"] = len(diff["added"]) + len(diff["removed"]) + len(diff["changed"])
+            try:
+                out["state_file"] = _save_state(snap_name, {"handle": handle, "fetched_at": _now_utc(), "scopes": curr})
+            except Exception as e:
+                out["state_save_warning"] = str(e)
+            if first:
+                out["note"] = "first scope snapshot saved; subsequent calls report added/removed/changed scope entries"
+elif action in ("sync_reports", "sync_report_states"):
+    code, body, rows = paged_get("/me/reports", {"page[size]": 100})
+    out["status"] = code
+    if code != 200:
+        out["body"] = body
+    else:
+        curr = {}
+        for d in rows:
+            if not isinstance(d, dict):
+                continue
+            a = d.get("attributes") or {}
+            rid = str(d.get("id"))
+            curr[rid] = {
+                "id": d.get("id"), "title": a.get("title"), "state": a.get("state"),
+                "severity": a.get("severity_rating"), "created_at": a.get("created_at"),
+                "url": a.get("url"),
+            }
+        prev_doc = _load_state("reports_state.json")
+        first = not isinstance(prev_doc, dict) or not isinstance(prev_doc.get("reports"), dict)
+        prev = {} if first else prev_doc["reports"]
+        diff = _diff_maps(prev, curr, ["title", "state", "severity", "url"], "id")
+        out["first_snapshot"] = first
+        out["report_count"] = len(curr)
+        out["new_reports"] = diff["added"]
+        out["changed_reports"] = diff["changed"]
+        out["missing_from_list"] = diff["removed"]
+        counts = {}
+        for r in curr.values():
+            st = str(r.get("state") or "unknown")
+            counts[st] = counts.get(st, 0) + 1
+        out["state_counts"] = counts
+        try:
+            out["state_file"] = _save_state("reports_state.json", {"fetched_at": _now_utc(), "reports": curr})
+        except Exception as e:
+            out["state_save_warning"] = str(e)
 elif action == "submit":
     attrs = {
         "team_handle": handle or p.get("team_handle"),
@@ -345,5 +461,5 @@ elif action == "submit":
             "url": body.get("data", {}).get("attributes", {}).get("url"),
         }
 else:
-    out["error"] = "unknown action; use me|programs|program|policy|scopes|scope_check|my_reports|hacktivity|validate|submit"
+    out["error"] = "unknown action; use me|programs|program|policy|scopes|scope_check|scope_diff|my_reports|sync_reports|hacktivity|validate|submit"
 print(json.dumps(out, indent=2, default=str))

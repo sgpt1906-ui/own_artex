@@ -160,11 +160,11 @@ TOOL_SPECS = {
     },
     "h1": {
         "file": "h1.py",
-        "description": "HackerOne Hacker API helper: paginated program policy/structured scopes, strict scope_check, list your reports, search disclosed hacktivity for duplicates, validate a report payload, and prepare (dry-run by default) or submit reports.",
+        "description": "HackerOne Hacker API helper: paginated program policy/structured scopes, strict scope_check, scope_diff watcher (persisted in /app/data/h1_work), list/sync your reports and state changes, search disclosed hacktivity for duplicates, validate a report payload, and prepare (dry-run by default) or submit reports.",
         "schema": {
             "type": "object",
             "properties": {
-                "action": {"type": "string", "description": "me | programs | program | policy | scopes | scope_check | my_reports | hacktivity | validate | submit"},
+                "action": {"type": "string", "description": "me | programs | program | policy | scopes | scope_check | scope_diff | my_reports | sync_reports | hacktivity | validate | submit"},
                 "handle": {"type": "string", "description": "Program handle (e.g. 'security')"},
                 "target": {"type": "string", "description": "Asset/host to check for scope_check"},
                 "query": {"type": "string", "description": "Lucene query for hacktivity, e.g. team:acme AND title:xss"},
