@@ -81,7 +81,7 @@ concurrency:
 
 jobs:
   run-artex:
-    if: github.repository == 'sgpt1906-ui/own_artex' && github.actor == github.repository_owner && github.ref == 'refs/heads/main'
+    if: github.repository == 'sgpt1906-ui/own_artex' && (github.actor == github.repository_owner || github.actor == 'github-actions[bot]') && github.ref == 'refs/heads/main'
     name: ARTEX Live Session
     runs-on: ubuntu-24.04
     timeout-minutes: 360
