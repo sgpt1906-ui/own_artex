@@ -1,4 +1,4 @@
-import base64, ipaddress, json, os, re, sys, urllib.parse, urllib.request, urllib.error
+import base64, hashlib, ipaddress, json, os, re, sys, urllib.parse, urllib.request, urllib.error
 from datetime import datetime, timezone
 
 # Credentials come from container env (GitHub repo secrets passed through .env).
@@ -157,6 +157,57 @@ def _diff_maps(prev, curr, fields, key_name):
 
 def _now_utc():
     return datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+SEVERITY_RANK = {"none": 0, "low": 1, "medium": 2, "high": 3, "critical": 4}
+
+
+def _report_key(item):
+    if item.get("fingerprint"):
+        return re.sub(r"[^A-Za-z0-9_.:-]", "_", str(item["fingerprint"]))[:96]
+    basis = "|".join([
+        str(item.get("handle") or "").lower().strip(),
+        str(item.get("structured_scope_id") or ""),
+        str(item.get("finding_id") or ""),
+        re.sub(r"\s+", " ", str(item.get("title") or "").strip().lower()),
+    ])
+    return hashlib.sha256(basis.encode("utf-8")).hexdigest()[:24]
+
+
+def _queue_entry(payload):
+    body = payload.get("vulnerability_information") or payload.get("body") or ""
+    entry = {
+        "handle": (payload.get("handle") or payload.get("program") or payload.get("team_handle") or "").strip(),
+        "title": payload.get("title") or "",
+        "vulnerability_information": body,
+        "impact": payload.get("impact") or "",
+        "severity_rating": (payload.get("severity_rating") or "").strip().lower(),
+        "weakness_id": payload.get("weakness_id"),
+        "structured_scope_id": payload.get("structured_scope_id"),
+        "finding_id": payload.get("finding_id"),
+        "vuln_class": payload.get("vuln_class") or "",
+        "fingerprint": payload.get("fingerprint"),
+    }
+    entry["key"] = _report_key(entry)
+    return entry
+
+
+def _today_utc():
+    return datetime.now(timezone.utc).strftime("%Y-%m-%d")
+
+
+def _policy_for(policy, handle):
+    programs = policy.get("programs") if isinstance(policy.get("programs"), dict) else {}
+    pconf = programs.get(handle) if isinstance(programs.get(handle), dict) else {}
+    defaults = policy.get("defaults") if isinstance(policy.get("defaults"), dict) else {}
+    enabled = bool(policy.get("enabled")) and pconf.get("enabled", True) is not False
+    if policy.get("require_program_config", True) and handle not in programs:
+        enabled = False
+    min_sev = str(pconf.get("min_severity") or defaults.get("min_severity") or "medium").lower()
+    daily_cap = int(pconf.get("daily_cap") if pconf.get("daily_cap") is not None else defaults.get("daily_cap", policy.get("global_daily_cap", 2)))
+    excludes = pconf.get("exclude_classes") if isinstance(pconf.get("exclude_classes"), list) else defaults.get("exclude_classes") or []
+    return {"enabled": enabled, "min_severity": min_sev, "daily_cap": daily_cap,
+            "exclude_classes": [str(x).lower() for x in excludes]}
 
 
 def _scope_rows(handle):
@@ -427,6 +478,120 @@ elif action in ("sync_reports", "sync_report_states"):
             out["state_file"] = _save_state("reports_state.json", {"fetched_at": _now_utc(), "reports": curr})
         except Exception as e:
             out["state_save_warning"] = str(e)
+elif action in ("queue_submit", "queue"):
+    entry = _queue_entry(p)
+    val = _validate_report(entry)
+    out["validation"] = val
+    if not entry.get("handle"):
+        out["error"] = "handle required"
+    elif not val["valid"]:
+        out["error"] = "validation_failed; fix validation.errors before queueing"
+    else:
+        queue_doc = _load_state("submit_queue.json")
+        queue = queue_doc.get("items") if isinstance(queue_doc, dict) and isinstance(queue_doc.get("items"), list) else []
+        if any(str(q.get("key")) == entry["key"] and q.get("status") in ("pending", "submitted") for q in queue):
+            out["queued"] = False
+            out["note"] = "already queued/submitted with the same key"
+            out["key"] = entry["key"]
+        else:
+            entry["queued_at"] = _now_utc()
+            entry["status"] = "pending"
+            queue.append(entry)
+            out["key"] = entry["key"]
+            out["queued"] = True
+            out["queue_count"] = len(queue)
+            out["state_file"] = _save_state("submit_queue.json", {"updated_at": _now_utc(), "items": queue})
+elif action in ("auto_submit", "process_submit_queue", "submit_queue"):
+    policy = _load_state("auto_submit_policy.json") or {}
+    queue_doc = _load_state("submit_queue.json")
+    queue = queue_doc.get("items") if isinstance(queue_doc, dict) and isinstance(queue_doc.get("items"), list) else []
+    subs_doc = _load_state("submissions.json")
+    submissions = subs_doc.get("items") if isinstance(subs_doc, dict) and isinstance(subs_doc.get("items"), list) else []
+    submitted_keys = {str(s.get("key")) for s in submissions if s.get("status") in ("submitted", "accepted", "triaged", "duplicate", "rejected")}
+    today = _today_utc()
+    do_confirm = str(p.get("confirm") or "").upper() in ("YES", "TRUE", "SUBMIT", "1")
+    force_dry = bool(p.get("dry_run", True))
+    global_cap = int(policy.get("global_daily_cap", 5))
+    global_used = sum(1 for s in submissions if s.get("status") == "submitted" and str(s.get("submitted_at", "")).startswith(today))
+    out["auto_submit_enabled"] = bool(policy.get("enabled"))
+    out["confirm"] = do_confirm
+    out["dry_run"] = True if (force_dry or not do_confirm or not policy.get("enabled")) else False
+    would, submitted, skipped = [], [], []
+    for entry in queue:
+        if entry.get("status") != "pending":
+            continue
+        handle = str(entry.get("handle") or "")
+        conf = _policy_for(policy, handle)
+        if not conf["enabled"]:
+            skipped.append({"key": entry.get("key"), "handle": handle, "reason": "auto-submit disabled for program/policy"})
+            continue
+        if entry.get("key") in submitted_keys:
+            skipped.append({"key": entry.get("key"), "handle": handle, "reason": "already submitted"})
+            continue
+        sev = str(entry.get("severity_rating") or "").lower()
+        if SEVERITY_RANK.get(sev, -1) < SEVERITY_RANK.get(conf["min_severity"], 99):
+            skipped.append({"key": entry.get("key"), "handle": handle, "reason": f"severity {sev!r} below minimum {conf['min_severity']!r}"})
+            continue
+        vclass = str(entry.get("vuln_class") or "").lower()
+        if vclass and any(ex and ex in vclass for ex in conf["exclude_classes"]):
+            skipped.append({"key": entry.get("key"), "handle": handle, "reason": f"class {vclass!r} excluded by policy"})
+            continue
+        used_today = sum(1 for s in submissions if s.get("handle") == handle and s.get("status") == "submitted" and str(s.get("submitted_at", "")).startswith(today))
+        if global_used >= global_cap or used_today >= conf["daily_cap"]:
+            skipped.append({"key": entry.get("key"), "handle": handle, "reason": "daily submission cap reached"})
+            continue
+        val = _validate_report(entry)
+        if not val["valid"]:
+            skipped.append({"key": entry.get("key"), "handle": handle, "reason": "validation_failed", "errors": val["errors"]})
+            continue
+        attrs = {
+            "team_handle": handle, "title": entry.get("title"),
+            "vulnerability_information": entry.get("vulnerability_information"),
+            "impact": entry.get("impact"),
+        }
+        for field in ("severity_rating", "weakness_id", "structured_scope_id"):
+            if entry.get(field) not in (None, ""):
+                attrs[field] = entry[field]
+        payload = {"data": {"type": "report", "attributes": {k: v for k, v in attrs.items() if v not in (None, "")}}}
+        if out["dry_run"]:
+            would.append({"key": entry.get("key"), "handle": handle, "title": entry.get("title"), "severity": sev})
+            continue
+        code, body = call("POST", "/reports", payload=payload)
+        ok = code in (200, 201)
+        rec = {"key": entry.get("key"), "handle": handle, "title": entry.get("title"),
+               "severity": sev, "finding_id": entry.get("finding_id"), "submitted_at": _now_utc(),
+               "status": "submitted" if ok else "error", "http_status": code}
+        if ok:
+            rec["report_id"] = (body.get("data") or {}).get("id")
+            rec["url"] = ((body.get("data") or {}).get("attributes") or {}).get("url")
+            entry["status"] = "submitted"
+            entry["submitted_at"] = rec["submitted_at"]
+            submitted_keys.add(entry.get("key"))
+            global_used += 1
+        else:
+            rec["error"] = str(body)[:500]
+            entry["status"] = "error"
+            entry["last_error"] = rec["error"]
+        submissions.append(rec)
+        submitted.append(rec)
+    out["would_submit"] = would
+    out["submitted"] = submitted
+    out["skipped"] = skipped
+    out["queue_count"] = len(queue)
+    out["global_daily_used"] = global_used
+    out["global_daily_cap"] = global_cap
+    out["submissions_file"] = _save_state("submissions.json", {"updated_at": _now_utc(), "items": submissions})
+    out["queue_file"] = _save_state("submit_queue.json", {"updated_at": _now_utc(), "items": queue})
+elif action in ("auto_submit_status", "submissions"):
+    subs_doc = _load_state("submissions.json") or {}
+    queue_doc = _load_state("submit_queue.json") or {}
+    policy = _load_state("auto_submit_policy.json") or {}
+    items = subs_doc.get("items") if isinstance(subs_doc, dict) and isinstance(subs_doc.get("items"), list) else []
+    qitems = queue_doc.get("items") if isinstance(queue_doc, dict) and isinstance(queue_doc.get("items"), list) else []
+    out["policy"] = {k: policy.get(k) for k in ("enabled", "global_daily_cap", "defaults")}
+    out["policy"]["programs"] = sorted((policy.get("programs") or {}).keys()) if isinstance(policy.get("programs"), dict) else []
+    out["submissions"] = items
+    out["queue_pending"] = [{"key": q.get("key"), "handle": q.get("handle"), "title": q.get("title"), "severity": q.get("severity_rating")} for q in qitems if q.get("status") == "pending"]
 elif action == "submit":
     attrs = {
         "team_handle": handle or p.get("team_handle"),
@@ -461,5 +626,5 @@ elif action == "submit":
             "url": body.get("data", {}).get("attributes", {}).get("url"),
         }
 else:
-    out["error"] = "unknown action; use me|programs|program|policy|scopes|scope_check|scope_diff|my_reports|sync_reports|hacktivity|validate|submit"
+    out["error"] = "unknown action; use me|programs|program|policy|scopes|scope_check|scope_diff|my_reports|sync_reports|hacktivity|validate|queue_submit|auto_submit|submissions|submit"
 print(json.dumps(out, indent=2, default=str))

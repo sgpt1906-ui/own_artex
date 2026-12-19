@@ -27,6 +27,21 @@ funnel: candidate -> independently verified -> unique -> report-ready -> submitt
 - Added `sync_reports`: persists `my_reports` state under
   `/app/data/h1_work/reports_state.json` and reports new/changed/removed reports
   with state/severity diffs — the outcome-feedback primitive.
+- Added guarded submission queue actions:
+  - `queue_submit` validates and stores a report-ready candidate in
+    `/app/data/h1_work/submit_queue.json` (dedupes by fingerprint/finding id +
+    handle + scope + title).
+  - `auto_submit` processes pending candidates only when
+    `/app/data/h1_work/auto_submit_policy.json` is enabled for the program,
+    severity ≥ program threshold, class not excluded, daily cap not exceeded,
+    and caller passes `confirm=true` + `dry_run=false`. Default is dry-run.
+  - `submissions` shows the audit log and pending queue.
+  - Policy shape: `{"enabled": true, "require_program_config": true,
+    "global_daily_cap": 3, "defaults": {"min_severity": "medium",
+    "daily_cap": 2, "exclude_classes": ["self-xss"]}, "programs":
+    {"<handle>": {"enabled": true, "min_severity": "high",
+    "daily_cap": 1, "exclude_classes": ["xss"]}}}`. Keep disabled until reports
+    have been validated in dry-run and the user explicitly approves.
 - New skills installed each session: `h1-program-rubric`,
   `h1-duplicate-hunter`, `h1-report-quality`; new template:
   `H1 Program Intake + Hypothesis Ranking`; backlog template updated for H1

@@ -160,11 +160,11 @@ TOOL_SPECS = {
     },
     "h1": {
         "file": "h1.py",
-        "description": "HackerOne Hacker API helper: paginated program policy/structured scopes, strict scope_check, scope_diff watcher (persisted in /app/data/h1_work), list/sync your reports and state changes, search disclosed hacktivity for duplicates, validate a report payload, and prepare (dry-run by default) or submit reports.",
+        "description": "HackerOne Hacker API helper: paginated policy/scopes, strict scope_check/scope_diff, report sync/dedupe, report validation, and a guarded submission queue (queue_submit/auto_submit) with per-program policy, severity threshold, daily cap and dry-run default.",
         "schema": {
             "type": "object",
             "properties": {
-                "action": {"type": "string", "description": "me | programs | program | policy | scopes | scope_check | scope_diff | my_reports | sync_reports | hacktivity | validate | submit"},
+                "action": {"type": "string", "description": "me | programs | program | policy | scopes | scope_check | scope_diff | my_reports | sync_reports | hacktivity | validate | queue_submit | auto_submit | submissions | submit"},
                 "handle": {"type": "string", "description": "Program handle (e.g. 'security')"},
                 "target": {"type": "string", "description": "Asset/host to check for scope_check"},
                 "query": {"type": "string", "description": "Lucene query for hacktivity, e.g. team:acme AND title:xss"},
@@ -177,6 +177,10 @@ TOOL_SPECS = {
                 "structured_scope_id": {"type": "integer", "description": "H1 structured scope id for submit"},
                 "confirm": {"type": "boolean", "description": "Must be true to actually submit (default false = dry run)"},
                 "force": {"type": "boolean", "description": "Only for submit: override local validation errors intentionally (default false)"},
+                "finding_id": {"type": "string", "description": "ARTEX finding ID associated with a queued report (for dedupe/audit)"},
+                "vuln_class": {"type": "string", "description": "Bug class for policy exclusions, e.g. idor, xss, auth, ssrf"},
+                "fingerprint": {"type": "string", "description": "Optional explicit dedupe fingerprint for queue_submit"},
+                "dry_run": {"type": "boolean", "description": "For auto_submit: default true; submissions require policy enabled AND confirm=true AND dry_run=false"},
             },
             "required": ["action"],
         },
