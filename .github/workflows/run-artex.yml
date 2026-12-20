@@ -295,6 +295,7 @@ jobs:
           df -h / /tmp || true
 
       - name: Restore encrypted state from Google Drive (before starting ARTEX)
+        timeout-minutes: 75
         env:
           ARTEX_SNAPSHOT_AGE_RECIPIENT: ${{ secrets.ARTEX_SNAPSHOT_AGE_RECIPIENT }}
           ARTEX_AUTO_CONTINUE: ${{ inputs.auto_continue }}

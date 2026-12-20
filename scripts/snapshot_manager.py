@@ -623,14 +623,29 @@ def restore_multipart_direct_gz(rclone_cfg: Path, snaps_remote: str, latest: dic
                 result["manifest"] = _extract_direct_gz_stream(p_age.stdout, extract_dir)
             except Exception as e:  # propagate after writer finishes
                 result["error"] = e
+                # Unblock the writer: close our read end and stop age so a
+                # blocked stdin.write() gets BrokenPipe instead of hanging
+                # forever (e.g. tar extraction failed on a bad member/disk).
+                try:
+                    if p_age.stdout is not None:
+                        p_age.stdout.close()
+                except Exception:
+                    pass
+                try:
+                    p_age.kill()
+                except Exception:
+                    pass
         th = threading.Thread(target=_reader, daemon=True)
         th.start()
         try:
             for i, part in enumerate(parts):
+                if result["error"] is not None:
+                    raise result["error"]
                 pname = part.get("name", "")
                 if not pname or "/" in pname or ".." in pname:
                     raise RuntimeError(f"Unsafe snapshot part name: {pname!r}")
                 local = part_dir / f"part-{i:04d}"
+                print(f"RESTORE part {i + 1}/{len(parts)} downloading ({part.get('size')} bytes)", flush=True)
                 run([*rclone_base(rclone_cfg), "copyto", f"{snaps_remote}/{pname}", str(local)])
                 if local.stat().st_size != int(part.get("size", -1)):
                     raise RuntimeError(f"Snapshot part size mismatch: {pname}")
@@ -638,18 +653,33 @@ def restore_multipart_direct_gz(rclone_cfg: Path, snaps_remote: str, latest: dic
                     raise RuntimeError(f"Snapshot part SHA-256 mismatch: {pname}")
                 with local.open("rb") as fh:
                     while True:
+                        if result["error"] is not None:
+                            raise result["error"]
                         buf = fh.read(4 * 1024 * 1024)
                         if not buf:
                             break
-                        p_age.stdin.write(buf)
+                        try:
+                            p_age.stdin.write(buf)
+                        except (BrokenPipeError, OSError):
+                            if result["error"] is not None:
+                                raise result["error"]
+                            raise
                 local.unlink()
+                print(f"RESTORE part {i + 1}/{len(parts)} streamed", flush=True)
             p_age.stdin.close()
         except Exception:
             try:
                 p_age.kill()
             except Exception:
                 pass
+            try:
+                if p_age.stdin is not None:
+                    p_age.stdin.close()
+            except Exception:
+                pass
             th.join(timeout=10)
+            if result["error"] is not None:
+                raise result["error"]
             raise
         th.join()
         rc_age = p_age.wait()
@@ -691,6 +721,7 @@ def restore_snapshot(args: argparse.Namespace) -> int:
             raise RuntimeError(f"Unsafe snapshot filename in latest.json: {filename!r}")
 
         if latest.get("parts"):
+            print(f"RESTORING {latest['snapshot_id']} multipart parts={len(latest['parts'])} size={latest.get('size')}", flush=True)
             restore_multipart_direct_gz(rclone_cfg, remote_path(remote_dir, "snapshots"),
                                         latest, identity_file, compose_file, args, tmp_dir)
             return 0
