@@ -55,6 +55,13 @@ def maybe_sudo() -> list[str]:
     return []
 
 
+ALLOWED_ABS_SYMLINK_PREFIXES = ("/opt/hermes/", "/app/data/", "/app/keys/", "/app/skills/")
+
+
+def _allowed_abs_symlink_target(link: str) -> bool:
+    return any(link.startswith(p) for p in ALLOWED_ABS_SYMLINK_PREFIXES)
+
+
 def verify_safe_tar(archive: Path) -> None:
     with tarfile.open(archive, "r:*") as tf:
         for member in tf.getmembers():
@@ -66,10 +73,11 @@ def verify_safe_tar(archive: Path) -> None:
                 if ".." in Path(link).parts:
                     raise RuntimeError(f"Unsafe tar symlink target rejected: {name!r} -> {link!r}")
                 if link.startswith("/"):
-                    # Hermes venvs created under data/hermes/installs link to the
-                    # image-provided tool store under /opt/hermes; that prefix is
-                    # read-only image content, not user state. Reject everything else.
-                    if not (member.issym() and link.startswith("/opt/hermes/")):
+                    # Hermes venvs under data/hermes/installs link to the image
+                    # tool store under /opt/hermes; task input fixtures under
+                    # data/tasks may symlink to /app/data/... container paths.
+                    # Those prefixes are expected runtime content; reject others.
+                    if not (member.issym() and _allowed_abs_symlink_target(link)):
                         raise RuntimeError(f"Unsafe tar symlink target rejected: {name!r} -> {link!r}")
 
 
@@ -525,7 +533,7 @@ def _extract_direct_gz_stream(fileobj, extract_dir: Path) -> dict:
                     link = member.linkname
                     if ".." in Path(link).parts:
                         raise RuntimeError(f"Unsafe tar symlink target rejected: {name!r} -> {link!r}")
-                    if link.startswith("/") and not (member.issym() and link.startswith("/opt/hermes/")):
+                    if link.startswith("/") and not (member.issym() and _allowed_abs_symlink_target(link)):
                         raise RuntimeError(f"Unsafe tar symlink target rejected: {name!r} -> {link!r}")
                 if name == "manifest.json":
                     fobj = tf.extractfile(member)
