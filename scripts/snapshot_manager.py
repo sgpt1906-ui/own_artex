@@ -96,6 +96,15 @@ def rclone_base(rclone_cfg: Path) -> list[str]:
     ]
 
 
+def rclone_delete_cmd(rclone_cfg: Path, remote: str, *, trashed: bool = False) -> list[str]:
+    """Permanently delete one Drive object (never move it to Trash)."""
+    cmd = [*rclone_base(rclone_cfg), "--drive-use-trash=false"]
+    if trashed:
+        cmd.append("--drive-trashed-only")
+    cmd += ["deletefile", remote]
+    return cmd
+
+
 def remote_path(remote_dir: str, rel: str = "") -> str:
     base = remote_dir.rstrip("/")
     return f"{base}/{rel.lstrip('/')}" if rel else base
@@ -349,7 +358,7 @@ def upload_snapshot_multipart(rclone_cfg: Path, encrypted_path: Path, snaps_remo
     except Exception:
         for name in uploaded:
             try:
-                run([*rclone_base(rclone_cfg), "deletefile", f"{snaps_remote}/{name}"])
+                run(rclone_delete_cmd(rclone_cfg, f"{snaps_remote}/{name}"))
             except Exception:
                 pass
         raise
@@ -515,7 +524,7 @@ def prune_snapshots(rclone_cfg: Path, snaps_remote: str, *, keep: int, active_fi
         if base == active_filename:
             continue
         for item in groups[base]:
-            subprocess.run([*rclone_base(rclone_cfg), "deletefile", f"{snaps_remote}/{item['Name']}"], check=False)
+            subprocess.run(rclone_delete_cmd(rclone_cfg, f"{snaps_remote}/{item['Name']}"), check=False)
 
 
 def _extract_direct_gz_stream(fileobj, extract_dir: Path) -> dict:
@@ -891,7 +900,7 @@ def build_parser() -> argparse.ArgumentParser:
     sp_save = sub.add_parser("save", parents=[common])
     sp_save.add_argument("--kind", choices=["periodic", "final"], required=True)
     sp_save.add_argument("--age-recipient", required=True)
-    sp_save.add_argument("--keep", "--retention", dest="keep", type=int, default=12)
+    sp_save.add_argument("--keep", "--retention", dest="keep", type=int, default=5)
     sp_save.add_argument("--run-id", default=os.environ.get("GITHUB_RUN_ID", ""))
     sp_save.add_argument("--stream-upload", action="store_true",
                          help="stream tar|age|rclone rcat directly to Drive (no local bundle/encrypted copies)")
