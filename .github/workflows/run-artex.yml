@@ -351,14 +351,29 @@ jobs:
             # the always() teardown step runs. On timeout the step fails, teardown
             # skips the save (no /tmp/artex-restore-ok), and the run ends clean.
             restore_deadline=$(( $(cat /tmp/artex-run-start-ts 2>/dev/null || date +%s) + 3000 ))
-            ARTEX_SNAPSHOT_DEADLINE_TS="$restore_deadline" timeout --kill-after=60 "$(( restore_deadline - $(date +%s) ))" \
-              python3 scripts/snapshot_manager.py restore \
-              --remote "$ARTEX_DRIVE_REMOTE" \
-              --rclone-config "$ARTEX_RCLONE_CONFIG" \
-              --age-identity-file "$ARTEX_SNAPSHOT_AGE_IDENTITY_FILE" \
-              --compose-file "$ARTEX_COMPOSE_FILE" \
-              --work-dir "$PWD" \
-              "${restore_flags[@]}"
+            restore_rc=1
+            for restore_attempt in 1 2 3; do
+              restore_budget=$(( restore_deadline - $(date +%s) ))
+              if [ "$restore_budget" -le 60 ]; then break; fi
+              ARTEX_SNAPSHOT_DEADLINE_TS="$restore_deadline" timeout --kill-after=60 "$restore_budget" \
+                python3 scripts/snapshot_manager.py restore \
+                  --remote "$ARTEX_DRIVE_REMOTE" \
+                  --rclone-config "$ARTEX_RCLONE_CONFIG" \
+                  --age-identity-file "$ARTEX_SNAPSHOT_AGE_IDENTITY_FILE" \
+                  --compose-file "$ARTEX_COMPOSE_FILE" \
+                  --work-dir "$PWD" \
+                  "${restore_flags[@]}"
+              restore_rc=$?
+              if [ "$restore_rc" -eq 0 ]; then break; fi
+              echo "Restore attempt $restore_attempt failed (rc=$restore_rc); retrying cleanly..."
+              docker compose -f "$ARTEX_COMPOSE_FILE" down --volumes --remove-orphans >/dev/null 2>&1 || true
+              rm -rf /tmp/artex-restore-* 2>/dev/null || true
+              sleep 15
+            done
+            if [ "$restore_rc" -ne 0 ]; then
+              echo "::error title=restore::restore failed after 3 attempts (rc=$restore_rc)"
+              exit "$restore_rc"
+            fi
           fi
 
           # Only permit final Drive save during teardown once restore is verified.

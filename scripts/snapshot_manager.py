@@ -363,7 +363,8 @@ def upload_part_with_retries(rclone_cfg: Path, local_part: Path, remote_part: st
 def upload_snapshot_multipart(rclone_cfg: Path, encrypted_path: Path, snaps_remote: str,
                               encrypted_name: str, tmp_dir: Path, *,
                               part_bytes: int = 1024 * 1024 * 1024,
-                              resume: bool = True) -> tuple[str, int, list[dict]]:
+                              resume: bool = True,
+                              prior_parts: list[dict] | None = None) -> tuple[str, int, list[dict]]:
     """Upload encrypted snapshot in <1 GiB parts, resuming an interrupted attempt.
 
     Google Drive returns HTTP 429 ('Sorry... automated queries') when a single
@@ -371,10 +372,12 @@ def upload_snapshot_multipart(rclone_cfg: Path, encrypted_path: Path, snaps_remo
     runners; <=2 GiB uploads consistently pass. Each part is uploaded with
     normal rclone copyto and verified later via size/sha256 in latest.json.
 
-    Parts already on Drive with the right size are NOT re-uploaded, so a save
-    that was killed by a timeout continues where it stopped instead of starting
-    over. Nothing is deleted on failure: the next attempt resumes. Only an
-    explicit cleanup (on success/abandon) removes partial uploads.
+    Resumption is safe: a part already on Drive is reused ONLY when its size
+    AND its sha256 match the part computed from the current encrypted file
+    (recorded in ``prior_parts`` for this snapshot id). A reused snapshot id
+    whose plaintext changed therefore re-uploads everything instead of mixing
+    parts from two different archives. Nothing is deleted on failure: the next
+    attempt resumes. On success/abandon the caller deletes leftover uploads.
     """
     h_total = hashlib.sha256()
     total = 0
@@ -388,6 +391,11 @@ def upload_snapshot_multipart(rclone_cfg: Path, encrypted_path: Path, snaps_remo
                     remote_sizes[it["Name"]] = int(it.get("Size", -1))
         except Exception:
             remote_sizes = {}
+    prior_by_name: dict[str, tuple[int, str]] = {}
+    if resume and prior_parts:
+        for p in prior_parts:
+            if isinstance(p, dict):
+                prior_by_name[str(p.get("name"))] = (int(p.get("size", -1)), str(p.get("sha256", "")))
     idx = 0
     with encrypted_path.open("rb") as fh:
         while True:
@@ -408,13 +416,20 @@ def upload_snapshot_multipart(rclone_cfg: Path, encrypted_path: Path, snaps_remo
                 part_path.unlink(missing_ok=True)
                 break
             part_name = f"{encrypted_name}.part-{idx:04d}"
-            if resume and remote_sizes.get(part_name) == written:
-                print(f"UPLOAD part {idx + 1} already on Drive; skipping", flush=True)
+            part_sha = h_part.hexdigest()
+            prior = prior_by_name.get(part_name)
+            remote_ok = (
+                resume
+                and remote_sizes.get(part_name) == written
+                and (prior is None or prior == (written, part_sha))
+            )
+            if remote_ok:
+                print(f"UPLOAD part {idx + 1} already on Drive (verified hash); skipping", flush=True)
             else:
                 print(f"UPLOAD part {idx + 1} ({written} bytes)", flush=True)
                 upload_part_with_retries(rclone_cfg, part_path, f"{snaps_remote}/{part_name}")
                 print(f"UPLOAD part {idx + 1} done", flush=True)
-            parts.append({"name": part_name, "size": written, "sha256": h_part.hexdigest()})
+            parts.append({"name": part_name, "size": written, "sha256": part_sha})
             part_path.unlink(missing_ok=True)
             idx += 1
     if not parts:
@@ -436,10 +451,14 @@ def save_snapshot(args: argparse.Namespace) -> int:
             os.chmod(tmp, 0o700)
             tmp_dir = Path(tmp)
             snaps_remote = remote_path(remote_dir, "snapshots")
-            snap_id = find_resumable_snapshot(rclone_cfg, snaps_remote, args.run_id)
-            if snap_id:
+            prior_parts = load_pending_parts(tmp_dir, snaps_remote, rclone_cfg, args.run_id)
+            snap_id = None
+            if prior_parts and prior_parts.get("snapshot_id"):
+                snap_id = str(prior_parts["snapshot_id"])
                 print(f"RESUMING interrupted snapshot {snap_id}", flush=True)
+                prior_parts = prior_parts.get("parts") or []
             else:
+                prior_parts = []
                 snap_id = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
                 if args.run_id:
                     snap_id = f"{snap_id}-{args.run_id}"
@@ -500,8 +519,19 @@ def save_snapshot(args: argparse.Namespace) -> int:
                         tmp_stage.unlink()
                     except FileNotFoundError:
                         pass
+                # Record which (snapshot id, part hashes) this upload belongs to
+                # BEFORE overwriting any part on Drive. A later attempt for the
+                # same run id therefore knows whether the Drive parts are the
+                # same archive (safe to skip) or a different one (re-upload).
+                expected = expected_parts(encrypted_path, encrypted_name, 1024 * 1024 * 1024)
+                save_pending_parts(rclone_cfg, snaps_remote, args.run_id, {
+                    "run_id": args.run_id, "snapshot_id": snap_id, "parts": expected,
+                })
                 enc_sha, enc_size, parts = upload_snapshot_multipart(
-                    rclone_cfg, encrypted_path, snaps_remote, encrypted_name, tmp_dir)
+                    rclone_cfg, encrypted_path, snaps_remote, encrypted_name, tmp_dir,
+                    resume=bool(prior_parts), prior_parts=prior_parts)
+                save_pending_parts(rclone_cfg, snaps_remote, args.run_id, {
+                    "run_id": args.run_id, "snapshot_id": snap_id, "parts": parts})
                 sha_path.write_text(f"{enc_sha}  {encrypted_name}\n")
                 run([*rclone_base(rclone_cfg), "copyto", str(sha_path), f"{snaps_remote}/{sha_path.name}"])
             else:
@@ -536,6 +566,17 @@ def save_snapshot(args: argparse.Namespace) -> int:
                     stat = rclone_stat(rclone_cfg, f"{snaps_remote}/{part['name']}")
                     if not stat or int(stat.get("Size", -1)) != part["size"]:
                         raise RuntimeError(f"Uploaded snapshot part verification failed: {part['name']}")
+                    # hash the remote object by downloading it onto the same tmp
+                    # disk (free after upload), compare with the part hash we
+                    # computed locally: a same-size Drive object with different
+                    # bytes would otherwise be published silently.
+                    check_path = tmp_dir / "verify-part.bin"
+                    try:
+                        run([*rclone_base(rclone_cfg), "copyto", f"{snaps_remote}/{part['name']}", str(check_path)])
+                        if check_path.stat().st_size != part["size"] or sha256_file(check_path) != part["sha256"]:
+                            raise RuntimeError(f"Uploaded snapshot part hash verification failed: {part['name']}")
+                    finally:
+                        check_path.unlink(missing_ok=True)
             else:
                 stat = rclone_stat(rclone_cfg, f"{snaps_remote}/{encrypted_name}")
                 if not stat or int(stat.get("Size", -1)) != enc_size:
@@ -544,6 +585,7 @@ def save_snapshot(args: argparse.Namespace) -> int:
             latest_doc = {
                 "format_version": 1,
                 "snapshot_id": snap_id,
+                "parts_verified": True if parts else False,
                 "filename": encrypted_name,
                 "sha256": enc_sha,
                 "size": enc_size,
@@ -557,36 +599,82 @@ def save_snapshot(args: argparse.Namespace) -> int:
             run([*rclone_base(rclone_cfg), "copyto", str(latest_path), remote_path(remote_dir, "latest.json")])
 
             prune_snapshots(rclone_cfg, snaps_remote, keep=args.keep, active_filename=encrypted_name)
+            if parts:
+                clear_pending_parts(rclone_cfg, snaps_remote, args.run_id)
             print(f"SAVED {snap_id} ({args.kind}, {enc_size} bytes)")
     return 0
 
 
-def find_resumable_snapshot(rclone_cfg: Path, snaps_remote: str, run_id: str) -> str | None:
-    """Return the snapshot id of an unpublished partial upload from this run."""
+def expected_parts(encrypted_path: Path, encrypted_name: str,
+                   part_bytes: int = 1024 * 1024 * 1024) -> list[dict]:
+    """Per-part (name, size, sha256) of the encrypted file without uploading."""
+    out: list[dict] = []
+    idx = 0
+    with encrypted_path.open("rb") as fh:
+        while True:
+            h = hashlib.sha256()
+            written = 0
+            while written < part_bytes:
+                buf = fh.read(min(4 * 1024 * 1024, part_bytes - written))
+                if not buf:
+                    break
+                h.update(buf)
+                written += len(buf)
+            if written == 0:
+                break
+            out.append({"name": f"{encrypted_name}.part-{idx:04d}", "size": written, "sha256": h.hexdigest()})
+            idx += 1
+    return out
+
+
+def _pending_parts_remote(snaps_remote: str, run_id: str) -> str:
+    return snaps_remote.rsplit("/", 1)[0] + f"/control/pending-parts-{run_id}.json"
+
+
+def load_pending_parts(tmp_dir: Path, snaps_remote: str, rclone_cfg: Path, run_id: str) -> dict | None:
+    """Load the per-part hash manifest of an interrupted upload for this run."""
     if not run_id:
         return None
+    remote = _pending_parts_remote(snaps_remote, run_id)
+    local = tmp_dir / "pending-parts.json"
     try:
-        res = run([*rclone_base(rclone_cfg), "lsjson", snaps_remote], capture=True)
-        items = json.loads(res.stdout or "[]")
+        res = subprocess.run([*rclone_base(rclone_cfg), "copyto", remote, str(local)],
+                             capture_output=True, text=True, timeout=120)
+        if res.returncode != 0 or not local.is_file():
+            return None
+        doc = json.loads(local.read_text() or "{}")
+        if doc.get("run_id") == run_id and doc.get("snapshot_id"):
+            return doc
     except Exception:
         return None
-    latest_remote = snaps_remote.rsplit("/", 1)[0] + "/latest.json"
-    try:
-        latest_res = run([*rclone_base(rclone_cfg), "cat", latest_remote], capture=True)
-        published = str(json.loads(latest_res.stdout or "{}").get("snapshot_id", ""))
-    except Exception:
-        published = ""
-    partials = set()
-    for it in items:
-        if it.get("IsDir"):
-            continue
-        name = str(it.get("Name", ""))
-        m = re.match(r"artex-state-(.+?)\.tar\.gz\.age(?:\.part-\d+)?$", name)
-        if m and m.group(1).endswith(f"-{run_id}") and m.group(1) != published:
-            partials.add(m.group(1))
-    if len(partials) == 1:
-        return partials.pop()
     return None
+
+
+def save_pending_parts(rclone_cfg: Path, snaps_remote: str, run_id: str, doc: dict) -> None:
+    if not run_id:
+        return
+    with tempfile.TemporaryDirectory() as tmp:
+        local = Path(tmp) / "pending-parts.json"
+        local.write_text(json.dumps(doc, indent=2) + "\n")
+        subprocess.run([*rclone_minimal(rclone_cfg), "mkdir", snap_id_control_dir(snaps_remote)],
+                       check=False, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        subprocess.run([*rclone_minimal(rclone_cfg), "copyto", str(local), _pending_parts_remote(snaps_remote, run_id)],
+                       check=False, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+
+
+def clear_pending_parts(rclone_cfg: Path, snaps_remote: str, run_id: str) -> None:
+    if not run_id:
+        return
+    try:
+        subprocess.run([*rclone_minimal(rclone_cfg), "--drive-use-trash=false", "deletefile",
+                        _pending_parts_remote(snaps_remote, run_id)],
+                       check=False, timeout=90, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    except Exception:
+        pass
+
+
+def snap_id_control_dir(snaps_remote: str) -> str:
+    return snaps_remote.rsplit("/", 1)[0] + "/control"
 
 
 def delete_remote_prefix(rclone_cfg: Path, snaps_remote: str, encrypted_name: str) -> None:
