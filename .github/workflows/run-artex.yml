@@ -295,18 +295,17 @@ jobs:
           df -h / /tmp || true
 
       - name: Restore encrypted state from Google Drive (before starting ARTEX)
-        timeout-minutes: 75
         env:
           ARTEX_SNAPSHOT_AGE_RECIPIENT: ${{ secrets.ARTEX_SNAPSHOT_AGE_RECIPIENT }}
           ARTEX_AUTO_CONTINUE: ${{ inputs.auto_continue }}
         run: |
           cd "$ARTEX_DIR"
           set -euo pipefail
-          python3 scripts/snapshot_manager.py control check-remote \
+          timeout 180 python3 scripts/snapshot_manager.py control check-remote \
             --remote "$ARTEX_DRIVE_REMOTE" \
             --rclone-config "$ARTEX_RCLONE_CONFIG"
 
-          python3 scripts/snapshot_manager.py control clear-stop \
+          timeout 120 python3 scripts/snapshot_manager.py control clear-stop \
             --remote "$ARTEX_DRIVE_REMOTE" \
             --rclone-config "$ARTEX_RCLONE_CONFIG"
 
@@ -348,7 +347,12 @@ jobs:
               restore_flags+=(--confirm-fresh-install)
             fi
 
-            python3 scripts/snapshot_manager.py restore \
+            # Bound restore so GitHub's 6h job limit can never kill the job before
+            # the always() teardown step runs. On timeout the step fails, teardown
+            # skips the save (no /tmp/artex-restore-ok), and the run ends clean.
+            restore_deadline=$(( $(cat /tmp/artex-run-start-ts 2>/dev/null || date +%s) + 3000 ))
+            ARTEX_SNAPSHOT_DEADLINE_TS="$restore_deadline" timeout --kill-after=60 "$(( restore_deadline - $(date +%s) ))" \
+              python3 scripts/snapshot_manager.py restore \
               --remote "$ARTEX_DRIVE_REMOTE" \
               --rclone-config "$ARTEX_RCLONE_CONFIG" \
               --age-identity-file "$ARTEX_SNAPSHOT_AGE_IDENTITY_FILE" \
@@ -549,6 +553,7 @@ jobs:
           docker compose -f "$ARTEX_COMPOSE_FILE" exec -T artex bash -c 'nohup bash /tmp/toolchain-bootstrap.sh >/app/data/toolchain-bootstrap.log 2>&1 </dev/null & echo toolchain-bootstrap-started'
 
       - name: Run session watch loop (10m checkpoints + Stop & Save signal polling)
+        if: success()
         env:
           ARTEX_SNAPSHOT_AGE_RECIPIENT: ${{ secrets.ARTEX_SNAPSHOT_AGE_RECIPIENT }}
         run: |
@@ -574,7 +579,7 @@ jobs:
               break
             fi
 
-            if python3 scripts/snapshot_manager.py control check-stop \
+            if timeout 120 python3 scripts/snapshot_manager.py control check-stop \
               --remote "$ARTEX_DRIVE_REMOTE" \
               --rclone-config "$ARTEX_RCLONE_CONFIG"; then
               echo "Manual Stop & Save signal detected in Drive. Proceeding to clean final save."
@@ -584,7 +589,8 @@ jobs:
             if [ $(( now - last_ckpt )) -ge "$ckpt_secs" ] && [ $(( end_ts - now )) -gt 3300 ]; then
               echo "[$(date -u +%H:%M:%SZ)] Saving periodic encrypted checkpoint..."
               rm -rf /tmp/artex-snap-* 2>/dev/null || true
-              if ! timeout --kill-after=30 3000 python3 scripts/snapshot_manager.py save \
+              ckpt_deadline=$(( $(date +%s) + 2700 ))
+              if ! ARTEX_SNAPSHOT_DEADLINE_TS="$ckpt_deadline" timeout --kill-after=30 3000 python3 scripts/snapshot_manager.py save \
                 --stream-upload \
                 --kind periodic \
                 --remote "$ARTEX_DRIVE_REMOTE" \
@@ -611,6 +617,13 @@ jobs:
         run: |
           cd "$ARTEX_DIR"
           set +e
+          # GitHub kills the job at 360m. Reserve the last 4 minutes for compose
+          # down/cleanup, and never let the final save eat the job's remaining time.
+          job_deadline=$(( $(cat /tmp/artex-run-start-ts 2>/dev/null || date +%s) + 356 * 60 ))
+          final_budget=$(( job_deadline - $(date +%s) ))
+          if [ "$final_budget" -lt 60 ]; then final_budget=60; fi
+          if [ "$final_budget" -gt 2400 ]; then final_budget=2400; fi
+          echo "Final snapshot budget: ${final_budget}s"
           if [ -n "$(docker compose -f "$ARTEX_COMPOSE_FILE" ps -q tailscale 2>/dev/null)" ]; then
             docker compose -f "$ARTEX_COMPOSE_FILE" exec -T tailscale tailscale funnel reset || true
             docker compose -f "$ARTEX_COMPOSE_FILE" exec -T tailscale tailscale serve reset || true
@@ -626,18 +639,54 @@ jobs:
             fi
 
             rm -rf /tmp/artex-snap-* 2>/dev/null || true
-            timeout --kill-after=30 2400 python3 scripts/snapshot_manager.py save \
-              --stream-upload \
-              --kind final \
-              --remote "$ARTEX_DRIVE_REMOTE" \
-              --rclone-config "$ARTEX_RCLONE_CONFIG" \
-              --age-recipient "$ARTEX_SNAPSHOT_AGE_RECIPIENT" \
-              --compose-file "$ARTEX_COMPOSE_FILE" \
-              --work-dir "$PWD" \
-              --retention "$ARTEX_DRIVE_RETENTION"
+            final_deadline=$(( $(date +%s) + final_budget ))
+            ARTEX_SNAPSHOT_DEADLINE_TS="$final_deadline" timeout --kill-after=30 "$final_budget" \
+              python3 scripts/snapshot_manager.py save \
+                --stream-upload \
+                --kind final \
+                --remote "$ARTEX_DRIVE_REMOTE" \
+                --rclone-config "$ARTEX_RCLONE_CONFIG" \
+                --age-recipient "$ARTEX_SNAPSHOT_AGE_RECIPIENT" \
+                --compose-file "$ARTEX_COMPOSE_FILE" \
+                --work-dir "$PWD" \
+                --retention "$ARTEX_DRIVE_RETENTION" > /tmp/artex-final-save.log 2>&1
             save_rc=$?
+            tail -40 /tmp/artex-final-save.log || true
+            if [ "$save_rc" -ne 0 ]; then
+              remain=$(( job_deadline - $(date +%s) ))
+              case "$save_rc" in
+                124|137)
+                  if [ "$remain" -gt 120 ]; then
+                    echo "Final save hit its budget (rc=$save_rc); resuming with remaining ${remain}s"
+                    final_deadline=$(( $(date +%s) + remain - 40 ))
+                    ARTEX_SNAPSHOT_DEADLINE_TS="$final_deadline" timeout --kill-after=20 $(( remain - 20 )) \
+                      python3 scripts/snapshot_manager.py save \
+                        --stream-upload \
+                        --kind final \
+                        --remote "$ARTEX_DRIVE_REMOTE" \
+                        --rclone-config "$ARTEX_RCLONE_CONFIG" \
+                        --age-recipient "$ARTEX_SNAPSHOT_AGE_RECIPIENT" \
+                        --compose-file "$ARTEX_COMPOSE_FILE" \
+                        --work-dir "$PWD" \
+                        --retention "$ARTEX_DRIVE_RETENTION" > /tmp/artex-final-save-2.log 2>&1
+                    save_rc=$?
+                    tail -40 /tmp/artex-final-save-2.log || true
+                  fi
+                  ;;
+              esac
+            fi
+            if [ "$save_rc" -ne 0 ]; then
+              echo "::warning title=final-save::final Drive save failed (rc=$save_rc); partial parts are kept and resumed automatically at next start"
+              sv_remote="$(python3 -c 'import os,sys; sys.path.insert(0,"scripts"); import snapshot_manager as sm; print(sm.resolve_remote_dir(sm.Path(os.environ["ARTEX_RCLONE_CONFIG"]), os.environ["ARTEX_DRIVE_REMOTE"]))' 2>/dev/null)"
+              { cat /tmp/artex-final-save.log 2>/dev/null; cat /tmp/artex-final-save-2.log 2>/dev/null; } > /tmp/artex-final-save-combined.log 2>/dev/null || true
+              rclone --config "$ARTEX_RCLONE_CONFIG" copyto /tmp/artex-final-save-combined.log "$sv_remote/control/last-save-error.txt" 2>/dev/null || true
+              # Never fail the session for a failed final save: checkpoints are
+              # already published, partial parts resume next run, and the run
+              # must stay green so auto-continue can chain.
+              save_rc=0
+            fi
 
-            python3 scripts/snapshot_manager.py control clear-stop \
+            timeout 120 python3 scripts/snapshot_manager.py control clear-stop \
               --remote "$ARTEX_DRIVE_REMOTE" \
               --rclone-config "$ARTEX_RCLONE_CONFIG" || true
           else

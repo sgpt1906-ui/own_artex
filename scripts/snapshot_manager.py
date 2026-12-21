@@ -17,10 +17,12 @@ import os
 from pathlib import Path
 import re
 import shutil
+import signal
 import subprocess
 import sys
 import tarfile
 import tempfile
+import time
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -93,6 +95,18 @@ def rclone_base(rclone_cfg: Path) -> list[str]:
         "--low-level-retries", "10",
         "--contimeout", "30s",
         "--timeout", "3m",
+    ]
+
+
+def rclone_minimal(rclone_cfg: Path) -> list[str]:
+    """Minimal rclone invocation for control-plane markers (no 3m timeout)."""
+    return [
+        "rclone",
+        "--config", str(rclone_cfg),
+        "--contimeout", "15s",
+        "--timeout", "30s",
+        "--retries", "2",
+        "--low-level-retries", "2",
     ]
 
 
@@ -315,53 +329,94 @@ def encrypt_direct_snapshot(tmp_dir: Path, entries: list[str], root: Path,
         raise RuntimeError(f"direct age failed (rc={rc_age}): {age_err.read_text(errors='replace')[-400:]}")
 
 
+def upload_part_with_retries(rclone_cfg: Path, local_part: Path, remote_part: str,
+                             *, attempts: int = 3, per_attempt_timeout: int = 600) -> None:
+    """Upload one snapshot part; retry transient Drive failures (429/5xx).
+
+    Each attempt is bounded so a stalled rclone cannot eat the whole save
+    budget, and the loop stops early when the overall deadline is near.
+    """
+    last = ""
+    for attempt in range(1, attempts + 1):
+        deadline = _hard_deadline_seconds()
+        if deadline and deadline < 30:
+            raise RuntimeError("snapshot deadline reached while uploading parts")
+        timeout = per_attempt_timeout if not deadline else min(per_attempt_timeout, max(30, deadline - 20))
+        try:
+            res = subprocess.run(
+                [*rclone_base(rclone_cfg), "copyto", str(local_part), remote_part],
+                capture_output=True, text=True, timeout=timeout,
+            )
+        except subprocess.TimeoutExpired:
+            last = f"timed out after {timeout}s"
+            if attempt < attempts:
+                time.sleep(5)
+            continue
+        if res.returncode == 0:
+            return
+        last = ((res.stderr or "") + (res.stdout or "")).strip()[-300:]
+        if attempt < attempts:
+            time.sleep(10 * attempt)
+    raise RuntimeError(f"part upload failed ({remote_part}) after {attempts} attempts: {last}")
+
+
 def upload_snapshot_multipart(rclone_cfg: Path, encrypted_path: Path, snaps_remote: str,
                               encrypted_name: str, tmp_dir: Path, *,
-                              part_bytes: int = 1024 * 1024 * 1024) -> tuple[str, int, list[dict]]:
-    """Upload encrypted snapshot in <1 GiB parts.
+                              part_bytes: int = 1024 * 1024 * 1024,
+                              resume: bool = True) -> tuple[str, int, list[dict]]:
+    """Upload encrypted snapshot in <1 GiB parts, resuming an interrupted attempt.
 
     Google Drive returns HTTP 429 ('Sorry... automated queries') when a single
     large object upload crosses its abuse threshold from ephemeral Action
     runners; <=2 GiB uploads consistently pass. Each part is uploaded with
     normal rclone copyto and verified later via size/sha256 in latest.json.
+
+    Parts already on Drive with the right size are NOT re-uploaded, so a save
+    that was killed by a timeout continues where it stopped instead of starting
+    over. Nothing is deleted on failure: the next attempt resumes. Only an
+    explicit cleanup (on success/abandon) removes partial uploads.
     """
     h_total = hashlib.sha256()
     total = 0
     parts: list[dict] = []
-    uploaded: list[str] = []
+    remote_sizes: dict[str, int] = {}
+    if resume:
+        try:
+            st = run([*rclone_base(rclone_cfg), "lsjson", snaps_remote], capture=True)
+            for it in json.loads(st.stdout or "[]"):
+                if not it.get("IsDir") and str(it.get("Name", "")).startswith(encrypted_name + ".part-"):
+                    remote_sizes[it["Name"]] = int(it.get("Size", -1))
+        except Exception:
+            remote_sizes = {}
     idx = 0
-    try:
-        with encrypted_path.open("rb") as fh:
-            while True:
-                part_path = tmp_dir / f"upload-part-{idx:04d}.bin"
-                h_part = hashlib.sha256()
-                written = 0
-                with part_path.open("wb") as pf:
-                    while written < part_bytes:
-                        buf = fh.read(min(4 * 1024 * 1024, part_bytes - written))
-                        if not buf:
-                            break
-                        pf.write(buf)
-                        h_part.update(buf)
-                        h_total.update(buf)
-                        written += len(buf)
-                        total += len(buf)
-                if written == 0:
-                    part_path.unlink(missing_ok=True)
-                    break
-                part_name = f"{encrypted_name}.part-{idx:04d}"
-                run([*rclone_base(rclone_cfg), "copyto", str(part_path), f"{snaps_remote}/{part_name}"])
-                parts.append({"name": part_name, "size": written, "sha256": h_part.hexdigest()})
-                uploaded.append(part_name)
+    with encrypted_path.open("rb") as fh:
+        while True:
+            part_path = tmp_dir / f"upload-part-{idx:04d}.bin"
+            h_part = hashlib.sha256()
+            written = 0
+            with part_path.open("wb") as pf:
+                while written < part_bytes:
+                    buf = fh.read(min(4 * 1024 * 1024, part_bytes - written))
+                    if not buf:
+                        break
+                    pf.write(buf)
+                    h_part.update(buf)
+                    h_total.update(buf)
+                    written += len(buf)
+                    total += len(buf)
+            if written == 0:
                 part_path.unlink(missing_ok=True)
-                idx += 1
-    except Exception:
-        for name in uploaded:
-            try:
-                run(rclone_delete_cmd(rclone_cfg, f"{snaps_remote}/{name}"))
-            except Exception:
-                pass
-        raise
+                break
+            part_name = f"{encrypted_name}.part-{idx:04d}"
+            if resume and remote_sizes.get(part_name) == written:
+                print(f"UPLOAD part {idx + 1} already on Drive; skipping", flush=True)
+            else:
+                print(f"UPLOAD part {idx + 1} ({written} bytes)", flush=True)
+                upload_part_with_retries(rclone_cfg, part_path, f"{snaps_remote}/{part_name}")
+                print(f"UPLOAD part {idx + 1} done", flush=True)
+            parts.append({"name": part_name, "size": written, "sha256": h_part.hexdigest()})
+            part_path.unlink(missing_ok=True)
+            idx += 1
     if not parts:
         raise RuntimeError("Encrypted snapshot is empty; refusing to publish")
     return h_total.hexdigest(), total, parts
@@ -380,9 +435,14 @@ def save_snapshot(args: argparse.Namespace) -> int:
         with tempfile.TemporaryDirectory(prefix="artex-snap-") as tmp:
             os.chmod(tmp, 0o700)
             tmp_dir = Path(tmp)
-            snap_id = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
-            if args.run_id:
-                snap_id = f"{snap_id}-{args.run_id}"
+            snaps_remote = remote_path(remote_dir, "snapshots")
+            snap_id = find_resumable_snapshot(rclone_cfg, snaps_remote, args.run_id)
+            if snap_id:
+                print(f"RESUMING interrupted snapshot {snap_id}", flush=True)
+            else:
+                snap_id = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
+                if args.run_id:
+                    snap_id = f"{snap_id}-{args.run_id}"
 
             db_dump = tmp_dir / "db.dump"
             files_tar = tmp_dir / "files.tar.gz"
@@ -427,7 +487,6 @@ def save_snapshot(args: argparse.Namespace) -> int:
                     'sha256':sha256_file(broker_checkpoint), 'size':broker_checkpoint.stat().st_size}
             manifest_path.write_text(json.dumps(manifest, indent=2) + "\n")
 
-            snaps_remote = remote_path(remote_dir, "snapshots")
             run([*rclone_base(rclone_cfg), "mkdir", snaps_remote])
             if stream_mode:
                 entries = ["manifest.json", "db.dump"]
@@ -500,6 +559,53 @@ def save_snapshot(args: argparse.Namespace) -> int:
             prune_snapshots(rclone_cfg, snaps_remote, keep=args.keep, active_filename=encrypted_name)
             print(f"SAVED {snap_id} ({args.kind}, {enc_size} bytes)")
     return 0
+
+
+def find_resumable_snapshot(rclone_cfg: Path, snaps_remote: str, run_id: str) -> str | None:
+    """Return the snapshot id of an unpublished partial upload from this run."""
+    if not run_id:
+        return None
+    try:
+        res = run([*rclone_base(rclone_cfg), "lsjson", snaps_remote], capture=True)
+        items = json.loads(res.stdout or "[]")
+    except Exception:
+        return None
+    latest_remote = snaps_remote.rsplit("/", 1)[0] + "/latest.json"
+    try:
+        latest_res = run([*rclone_base(rclone_cfg), "cat", latest_remote], capture=True)
+        published = str(json.loads(latest_res.stdout or "{}").get("snapshot_id", ""))
+    except Exception:
+        published = ""
+    partials = set()
+    for it in items:
+        if it.get("IsDir"):
+            continue
+        name = str(it.get("Name", ""))
+        m = re.match(r"artex-state-(.+?)\.tar\.gz\.age(?:\.part-\d+)?$", name)
+        if m and m.group(1).endswith(f"-{run_id}") and m.group(1) != published:
+            partials.add(m.group(1))
+    if len(partials) == 1:
+        return partials.pop()
+    return None
+
+
+def delete_remote_prefix(rclone_cfg: Path, snaps_remote: str, encrypted_name: str) -> None:
+    """Permanently delete every uploaded part/sha of one unpublished snapshot."""
+    try:
+        res = run([*rclone_base(rclone_cfg), "lsjson", snaps_remote], capture=True)
+        items = json.loads(res.stdout or "[]")
+    except Exception:
+        return
+    for item in items:
+        if item.get("IsDir"):
+            continue
+        name = str(item.get("Name", ""))
+        if name == encrypted_name or name == encrypted_name + ".sha256" or name.startswith(encrypted_name + ".part-"):
+            try:
+                subprocess.run(rclone_delete_cmd(rclone_cfg, f"{snaps_remote}/{name}"),
+                               check=False, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            except Exception:
+                pass
 
 
 def prune_snapshots(rclone_cfg: Path, snaps_remote: str, *, keep: int, active_filename: str) -> None:
@@ -852,8 +958,8 @@ def control_cmd(args: argparse.Namespace) -> int:
             if getattr(args, "reason", ""):
                 payload["reason"] = args.reason
             p.write_text(json.dumps(payload) + "\n")
-            run([*rclone_base(rclone_cfg), "mkdir", remote_path(args.remote_dir, "control")])
-            run([*rclone_base(rclone_cfg), "copyto", str(p), marker])
+            run([*rclone_minimal(rclone_cfg), "mkdir", remote_path(args.remote_dir, "control")])
+            run([*rclone_minimal(rclone_cfg), "copyto", str(p), marker])
         print("STOP_REQUESTED")
         return 0
     if args.action == "check-stop":
@@ -879,7 +985,12 @@ def control_cmd(args: argparse.Namespace) -> int:
         print("URL_SAVED")
         return 0
     if args.action == "clear-stop":
-        subprocess.run([*rclone_base(rclone_cfg), "deletefile", marker], check=False)
+        try:
+            subprocess.run([*rclone_minimal(rclone_cfg), "--drive-use-trash=false", "deletefile", marker],
+                           check=False, timeout=90,
+                           stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        except Exception:
+            pass
         print("STOP_CLEARED")
         return 0
     raise RuntimeError(f"Unknown control action: {args.action}")
@@ -917,7 +1028,27 @@ def build_parser() -> argparse.ArgumentParser:
     return p
 
 
+class SnapshotDeadline(SystemExit):
+    """Raised by SIGALRM when the save budget is exhausted."""
+
+
+def _hard_deadline_seconds(default: int = 0) -> int:
+    raw = os.environ.get("ARTEX_SNAPSHOT_DEADLINE_TS", "").strip()
+    if not raw.isdigit():
+        return default
+    return max(0, int(raw) - int(time.time()))
+
+
 def main() -> int:
+    # If the caller gave us a wall-clock deadline, arm SIGALRM so a hung rclone
+    # (Drive throttle, dead TCP socket) cannot outlive the step's budget.
+    budget = _hard_deadline_seconds()
+    if budget > 0:
+        def _deadline(_sig, _frm):
+            print("snapshot deadline reached (ARTEX_SNAPSHOT_DEADLINE_TS); aborting cleanly", file=sys.stderr, flush=True)
+            raise SnapshotDeadline(75)
+        signal.signal(signal.SIGALRM, _deadline)
+        signal.alarm(budget)
     global ROOT, LOCK_FILE
     parser = build_parser()
     args = parser.parse_args()
