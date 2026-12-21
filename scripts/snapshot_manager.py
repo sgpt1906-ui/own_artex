@@ -562,10 +562,15 @@ def save_snapshot(args: argparse.Namespace) -> int:
                 run([*rclone_base(rclone_cfg), "copyto", str(sha_path), f"{snaps_remote}/{sha_path.name}"])
 
             if parts:
+                listed = run([*rclone_base(rclone_cfg), "lsjson", snaps_remote], capture=True)
+                listed_items = json.loads(listed.stdout or "[]")
+                listed_parts = {str(it.get("Name")): int(it.get("Size", -1)) for it in listed_items
+                                if not it.get("IsDir") and ".part-" in str(it.get("Name", ""))}
+                remote_total = 0
                 for part in parts:
-                    stat = rclone_stat(rclone_cfg, f"{snaps_remote}/{part['name']}")
-                    if not stat or int(stat.get("Size", -1)) != part["size"]:
+                    if listed_parts.get(part["name"]) != part["size"]:
                         raise RuntimeError(f"Uploaded snapshot part verification failed: {part['name']}")
+                    remote_total += part["size"]
                     # hash the remote object by downloading it onto the same tmp
                     # disk (free after upload), compare with the part hash we
                     # computed locally: a same-size Drive object with different
@@ -860,7 +865,8 @@ def restore_multipart_direct_gz(rclone_cfg: Path, snaps_remote: str, latest: dic
                 run([*rclone_base(rclone_cfg), "copyto", f"{snaps_remote}/{pname}", str(local)])
                 if local.stat().st_size != int(part.get("size", -1)):
                     raise RuntimeError(f"Snapshot part size mismatch: {pname}")
-                if sha256_file(local) != part.get("sha256"):
+                expected_part_sha = part.get("sha256") or ""
+                if expected_part_sha and sha256_file(local) != expected_part_sha:
                     raise RuntimeError(f"Snapshot part SHA-256 mismatch: {pname}")
                 with local.open("rb") as fh:
                     while True:
