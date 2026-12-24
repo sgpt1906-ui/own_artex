@@ -21,20 +21,16 @@ on:
         description: "Periodic encrypted Google Drive checkpoint interval in minutes"
         required: false
         default: "20"
-      public_tunnel:
-        description: "Expose public Cloudflare quick-tunnel HTTPS URLs (password-protected) for ARTEX and Hermes"
+      h1_programs:
+        description: "HackerOne program handles for startup scope refresh (comma-separated; empty = handles saved in Drive state)"
         required: false
-        default: "true"
+        default: ""
+        type: string
+      bounty_create_backlog_task:
+        description: "After the HackerOne refresh, create today's deduped Verify-Triage-Report backlog task"
+        required: false
+        default: false
         type: boolean
-      tailscale_mode:
-        description: "Tailscale exposure: serve-http (tailnet HTTP, avoids failing HTTPS cert service), serve (tailnet HTTPS), funnel (public HTTPS)"
-        required: false
-        default: "serve-http"
-        type: choice
-        options:
-          - serve-http
-          - serve
-          - funnel
       confirm_fresh_install:
         description: "Allow starting an empty database ONLY if Google Drive has no existing snapshot yet"
         required: false
@@ -89,14 +85,14 @@ jobs:
       ARTEX_DIR: ${{ vars.ARTEX_DIR || '.' }}
       ARTEX_COMPOSE_FILE: docker-compose.deploy.yml
       ARTEX_DRIVE_REMOTE: ${{ vars.ARTEX_DRIVE_REMOTE || 'gdrive:own_artex_state' }}
-      ARTEX_DRIVE_RETENTION: ${{ vars.ARTEX_DRIVE_RETENTION || '5' }}
+      ARTEX_DRIVE_RETENTION: ${{ vars.ARTEX_DRIVE_RETENTION || '3' }}
       TS_HOSTNAME: ${{ vars.TS_HOSTNAME || 'artex' }}
       HERMES_DASHBOARD_BASIC_AUTH_USERNAME: admin
       HERMES_DASHBOARD_BASIC_AUTH_PASSWORD: ${{ secrets.HERMES_WEBAPP_PASSWORD || secrets.ARTEX_ADMIN_PASSWORD }}
       HERMES_DASHBOARD_BASIC_AUTH_SECRET: ${{ secrets.HERMES_WEBAPP_AUTH_SECRET }}
       ARTEX_LAB_PAT: ${{ secrets.ARTEX_LAB_PAT }}
     steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
 
@@ -111,6 +107,8 @@ jobs:
           TS_OAUTH_CLIENT_SECRET: ${{ secrets.TS_OAUTH_CLIENT_SECRET }}
           SESSION_MINUTES: ${{ inputs.session_minutes }}
           CKPT_MINUTES: ${{ inputs.checkpoint_interval_minutes }}
+          HACKERONE_API_USERNAME: ${{ secrets.HACKERONE_API_USERNAME }}
+          HACKERONE_API_TOKEN: ${{ secrets.HACKERONE_API_TOKEN }}
         run: |
           cd "$ARTEX_DIR"
           date +%s > /tmp/artex-run-start-ts
@@ -158,6 +156,8 @@ jobs:
           c_min = os.environ["CKPT_MINUTES"]
           if not c_min.isdigit() or not (1 <= int(c_min) <= 120):
               fail("inputs", f"checkpoint_interval_minutes must be an integer 1..120 (got {c_min!r}).")
+          if not os.environ.get("HACKERONE_API_USERNAME", "").strip() or not os.environ.get("HACKERONE_API_TOKEN", "").strip():
+              print("::warning title=hackerone::HACKERONE_API_USERNAME/HACKERONE_API_TOKEN not set: HackerOne connectivity check will be skipped this session (no scope refresh or duplicate protection).")
           print("Secrets & inputs validated OK")
           PY
 
@@ -295,9 +295,18 @@ jobs:
           df -h / /tmp || true
 
       - name: Restore encrypted state from Google Drive (before starting ARTEX)
+        timeout-minutes: 60
         env:
           ARTEX_SNAPSHOT_AGE_RECIPIENT: ${{ secrets.ARTEX_SNAPSHOT_AGE_RECIPIENT }}
           ARTEX_AUTO_CONTINUE: ${{ inputs.auto_continue }}
+          SESSION_MINUTES_CFG: ${{ inputs.session_minutes }}
+          CKPT_MINUTES_CFG: ${{ inputs.checkpoint_interval_minutes }}
+          ENABLE_LABS_CFG: ${{ inputs.enable_labs }}
+          SMOKE_LABS_CFG: ${{ inputs.smoke_labs }}
+          APPLY_NUMES_CFG: ${{ inputs.apply_numes_config }}
+          IMAGE_TAG_CFG: ${{ inputs.image_tag }}
+          H1_PROGRAMS_CFG: ${{ inputs.h1_programs }}
+          BOUNTY_BACKLOG_CFG: ${{ inputs.bounty_create_backlog_task }}
         run: |
           cd "$ARTEX_DIR"
           set -euo pipefail
@@ -322,6 +331,39 @@ jobs:
             echo "Full autonomy: DISABLED for this session (manual control)."
           fi
 
+          # Persist this session's effective options for auto-continue (single
+          # source of truth in Drive) and remember which snapshot we restored,
+          # so teardown can tell whether newer state got published.
+          python3 - <<'PY'
+          import json, os
+          cfg = {
+              "session_minutes": os.environ.get("SESSION_MINUTES_CFG", "345"),
+              "checkpoint_interval_minutes": os.environ.get("CKPT_MINUTES_CFG", "20"),
+              "auto_continue": os.environ.get("ARTEX_AUTO_CONTINUE", "false"),
+              "enable_labs": os.environ.get("ENABLE_LABS_CFG", "true"),
+              "smoke_labs": os.environ.get("SMOKE_LABS_CFG", "false"),
+              "apply_numes_config": os.environ.get("APPLY_NUMES_CFG", "false"),
+              "image_tag": os.environ.get("IMAGE_TAG_CFG", "latest"),
+              "h1_programs": os.environ.get("H1_PROGRAMS_CFG", ""),
+              "bounty_create_backlog_task": os.environ.get("BOUNTY_BACKLOG_CFG", "false"),
+          }
+          with open("/tmp/session-config.json", "w") as fh:
+              json.dump(cfg, fh, indent=2)
+          print("session-config:", cfg)
+          PY
+          rclone --config "$ARTEX_RCLONE_CONFIG" copyto /tmp/session-config.json "$remote_dir/control/session-config.json" 2>/dev/null \
+            || echo "::warning title=session-config::could not save session config to Drive; auto-continue will use defaults"
+          timeout 90 rclone --config "$ARTEX_RCLONE_CONFIG" cat "$remote_dir/latest.json" > /tmp/artex-latest-at-restore.json 2>/dev/null || true
+          python3 - <<'PY'
+          import json
+          try:
+              doc = json.load(open("/tmp/artex-latest-at-restore.json"))
+              open("/tmp/artex-restored-snapshot-id", "w").write(str(doc.get("snapshot_id", "")))
+              open("/tmp/artex-restored-created-at", "w").write(str(doc.get("created_at", "")))
+          except Exception:
+              pass
+          PY
+
           docker compose -f "$ARTEX_COMPOSE_FILE" up -d postgres
           for i in $(seq 1 30); do
             if docker compose -f "$ARTEX_COMPOSE_FILE" exec -T postgres pg_isready -U artex -d artex >/dev/null 2>&1; then
@@ -332,10 +374,14 @@ jobs:
 
           if [ -n "${{ inputs.restore_emergency_id }}" ]; then
             EID="${{ inputs.restore_emergency_id }}"
+            if ! [[ "$EID" =~ ^[0-9]{8}T[0-9]{6}Z(-[0-9]+)?$ ]]; then
+              echo "::error title=restore::restore_emergency_id '$EID' has an unexpected format (expected YYYYMMDDTHHMMSSZ[-runid])"
+              exit 1
+            fi
             echo "Restoring emergency rescue backup $EID (unencrypted temporary rescue copy)"
             remote_dir="$(python3 -c 'import os,sys; sys.path.insert(0,"scripts"); import snapshot_manager as sm; print(sm.resolve_remote_dir(sm.Path(os.environ["ARTEX_RCLONE_CONFIG"]), os.environ["ARTEX_DRIVE_REMOTE"]))' 2>/dev/null)"
-            rclone --config "$ARTEX_RCLONE_CONFIG" copyto "$remote_dir/emergency/$EID/files.tar.gz" /tmp/emergency-files.tar.gz
-            rclone --config "$ARTEX_RCLONE_CONFIG" copyto "$remote_dir/emergency/$EID/db.dump" /tmp/emergency-db.dump
+            timeout 900 rclone --config "$ARTEX_RCLONE_CONFIG" copyto "$remote_dir/emergency/$EID/files.tar.gz" /tmp/emergency-files.tar.gz
+            timeout 900 rclone --config "$ARTEX_RCLONE_CONFIG" copyto "$remote_dir/emergency/$EID/db.dump" /tmp/emergency-db.dump
             tar -xzf /tmp/emergency-files.tar.gz -C "$PWD"
             set -a; [ -f .env ] && . ./.env || true; set +a
             docker compose -f "$ARTEX_COMPOSE_FILE" exec -T postgres pg_restore -U "${POSTGRES_USER:-artex}" -d "${POSTGRES_DB:-artex}" --no-owner --no-privileges < /tmp/emergency-db.dump
@@ -454,7 +500,7 @@ jobs:
           TS_OAUTH_CLIENT_ID: ${{ secrets.TS_OAUTH_CLIENT_ID }}
           TS_OAUTH_CLIENT_SECRET: ${{ secrets.TS_OAUTH_CLIENT_SECRET }}
           TS_OAUTH_TAG: ${{ vars.TS_OAUTH_TAG || 'tag:artex' }}
-          TS_EXPOSE_MODE: ${{ inputs.tailscale_mode }}
+          TS_EXPOSE_MODE: serve-http
           ARTEX_HERMES_ENABLED: "1"
         run: |
           cd "$ARTEX_DIR"
@@ -472,85 +518,14 @@ jobs:
 
           {
             echo "### ARTEX Live Session Started"
-            echo "- Mode: \`${{ inputs.tailscale_mode }}\`"
+            echo "- Mode: \`serve-http (tailnet only)\`"
             echo "- Max session duration: \`${{ inputs.session_minutes }}m\`"
             echo "- Checkpoint interval: \`${{ inputs.checkpoint_interval_minutes }}m\`"
             echo "- Private URL pointer saved in configured private storage."
             if [ "${{ inputs.show_url_in_summary }}" = "true" ]; then
-              echo "- Public URL: ${ts_url}"
+              echo "- Tailscale URL (tailnet only): ${ts_url}"
             fi
           } >> "$GITHUB_STEP_SUMMARY"
-
-      - name: Public tunnels (tunnelmole primary + localhost.run backup)
-        if: inputs.public_tunnel == true
-        run: |
-          cd "$ARTEX_DIR"
-          set -euo pipefail
-          command -v npx >/dev/null || { sudo apt-get update -qq && sudo apt-get install -y --no-install-recommends nodejs npm; }
-          command -v ssh >/dev/null || sudo apt-get install -y --no-install-recommends openssh-client
-          curl -fsS -o /dev/null http://127.0.0.1:8787/api/ready
-          hcode="$(curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:9120/login)" || true
-          [ "$hcode" = "200" ]
-          rm -f /tmp/tm-artex.log /tmp/tm-hermes.log /tmp/lhr-artex.log /tmp/lhr-hermes.log
-          rm -f /tmp/tm-artex.pid /tmp/tm-hermes.pid /tmp/lhr-artex.pid /tmp/lhr-hermes.pid
-          nohup npx -y tunnelmole 8787 >/tmp/tm-artex.log 2>&1 &
-          echo $! > /tmp/tm-artex.pid
-          nohup npx -y tunnelmole 9120 >/tmp/tm-hermes.log 2>&1 &
-          echo $! > /tmp/tm-hermes.pid
-          SSH_OPTS="-o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -o ConnectTimeout=20 -o ServerAliveInterval=30 -o ServerAliveCountMax=3 -o ExitOnForwardFailure=yes"
-          nohup ssh $SSH_OPTS -R 80:127.0.0.1:8787 nokey@localhost.run >/tmp/lhr-artex.log 2>&1 &
-          echo $! > /tmp/lhr-artex.pid
-          nohup ssh $SSH_OPTS -R 80:127.0.0.1:9120 nokey@localhost.run >/tmp/lhr-hermes.log 2>&1 &
-          echo $! > /tmp/lhr-hermes.pid
-          tm_artex=""; tm_hermes=""; lhr_artex=""; lhr_hermes=""
-          for i in $(seq 1 60); do
-            [ -z "$tm_artex" ] && tm_artex="$(grep -oE 'https://[a-z0-9-]+\.tunnelmole\.net' /tmp/tm-artex.log | head -1 || true)"
-            [ -z "$tm_hermes" ] && tm_hermes="$(grep -oE 'https://[a-z0-9-]+\.tunnelmole\.net' /tmp/tm-hermes.log | head -1 || true)"
-            [ -z "$lhr_artex" ] && lhr_artex="$(grep -oE 'https://[a-z0-9.-]+\.app\.lhr\.life' /tmp/lhr-artex.log | head -1 || true)"
-            [ -z "$lhr_hermes" ] && lhr_hermes="$(grep -oE 'https://[a-z0-9.-]+\.app\.lhr\.life' /tmp/lhr-hermes.log | head -1 || true)"
-            [ -n "$tm_artex" ] && [ -n "$tm_hermes" ] && [ -n "$lhr_artex" ] && [ -n "$lhr_hermes" ] && break
-            sleep 2
-          done
-          check_url() {
-            local url="$1" path="$2"
-            [ -n "$url" ] || return 1
-            for i in $(seq 1 25); do
-              local code
-              code="$(curl -s -o /dev/null -w '%{http_code}' --max-time 10 "${url}${path}" || true)"
-              case "$code" in 200|302|401) echo "$url"; return 0 ;; esac
-              sleep 3
-            done
-            return 1
-          }
-          artex_pub=""; hermes_pub=""; artex_alt=""; hermes_alt=""
-          if artex_pub="$(check_url "$tm_artex" "/")"; then
-            hermes_code_ok=1; hermes_pub="$(check_url "$tm_hermes" "/login")" || hermes_code_ok=0
-          else
-            artex_pub="$(check_url "$lhr_artex" "/")" || { echo "no working public URL for ARTEX"; exit 1; }
-            artex_alt=""
-          fi
-          [ -n "${hermes_pub:-}" ] || hermes_pub="$(check_url "$lhr_hermes" "/login")" || { echo "no working public URL for Hermes"; exit 1; }
-          if [ -z "${artex_alt:-}" ] && [ -n "$lhr_artex" ] && [ "$lhr_artex" != "$artex_pub" ]; then artex_alt="$(check_url "$lhr_artex" "/" || true)"; fi
-          if [ -n "$tm_hermes" ] && [ "$tm_hermes" != "$hermes_pub" ]; then hermes_alt="$(check_url "$tm_hermes" "/login" || true)"; fi
-          if [ -n "$lhr_hermes" ] && [ "$lhr_hermes" != "$hermes_pub" ] && [ -z "$hermes_alt" ]; then hermes_alt="$(check_url "$lhr_hermes" "/login" || true)"; fi
-          [ -n "$artex_pub" ] && [ -n "$hermes_pub" ]
-          echo "::add-mask::$artex_pub"; echo "::add-mask::$hermes_pub"
-          echo "::add-mask::$artex_alt"; echo "::add-mask::$hermes_alt"
-          echo "artex_public_ok=1 hermes_public_ok=1"
-          {
-            echo "ARTEX_PUBLIC_URL=$artex_pub"
-            echo "HERMES_PUBLIC_URL=$hermes_pub"
-            [ -n "$artex_alt" ] && echo "ARTEX_PUBLIC_URL_ALT=$artex_alt"
-            [ -n "$hermes_alt" ] && echo "HERMES_PUBLIC_URL_ALT=$hermes_alt"
-            ts_u="$(cat /tmp/artex-current-url.txt 2>/dev/null || true)"
-            echo "TAILSCALE_URL=$ts_u"
-            case "$ts_u" in
-              http://*) echo "HERMES_TAILSCALE_URL=http://${ts_u#http://}:8081" ;;
-            esac
-            echo "updated_at=$(date -u +%Y-%m-%dT%H:%M:%SZ)"
-          } > /tmp/public-urls.txt
-          remote_dir="$(python3 -c 'import os,sys; sys.path.insert(0,"scripts"); import snapshot_manager as sm; print(sm.resolve_remote_dir(sm.Path(os.environ["ARTEX_RCLONE_CONFIG"]), os.environ["ARTEX_DRIVE_REMOTE"]))' 2>/dev/null)"
-          rclone --config "$ARTEX_RCLONE_CONFIG" copyto /tmp/public-urls.txt "$remote_dir/public-urls.txt"
 
       - name: Power-up ARTEX (tools, skills, templates, MCP hygiene)
         env:
@@ -561,13 +536,45 @@ jobs:
             echo "::warning title=powerup::ARTEX power-up step had errors; session continues"
           fi
 
+      - name: HackerOne session bootstrap (dedup-safe first run)
+        # Best-effort by design (continue-on-error + script always exits 0): a
+        # HackerOne outage or bad token must never kill the 6h session before
+        # the watch loop. The verdict lands in the step summary and in
+        # /app/data/h1_work/bounty_session_health.json (Drive-persisted).
+        # This step NEVER submits anything (queue preview is dry-run only).
+        continue-on-error: true
+        env:
+          ARTEX_ADMIN_PASSWORD: ${{ secrets.ARTEX_ADMIN_PASSWORD }}
+          BOUNTY_H1_PROGRAMS: ${{ inputs.h1_programs }}
+          BOUNTY_CREATE_BACKLOG_TASK: ${{ inputs.bounty_create_backlog_task }}
+        run: |
+          cd "$ARTEX_DIR"
+          set -uo pipefail
+          docker compose -f "$ARTEX_COMPOSE_FILE" exec -T artex bash -c 'cat > /tmp/h1.py' < scripts/powerup-tools/h1.py
+          docker compose -f "$ARTEX_COMPOSE_FILE" exec -T artex bash -c 'cat > /tmp/bounty-session.py' < scripts/bounty-session.py
+          docker compose -f "$ARTEX_COMPOSE_FILE" exec -T -e ARTEX_ADMIN_PASSWORD -e BOUNTY_H1_PROGRAMS -e BOUNTY_CREATE_BACKLOG_TASK artex python3 /tmp/bounty-session.py > /tmp/bounty-session.log 2>&1
+          rc=$?
+          cat /tmp/bounty-session.log
+          if [ "$rc" -ne 0 ]; then
+            echo "::warning title=bounty::HackerOne bootstrap exited rc=$rc; session continues"
+          fi
+          health="$(docker compose -f "$ARTEX_COMPOSE_FILE" exec -T artex cat /app/data/h1_work/bounty_session_health.json 2>/dev/null || true)"
+          if [ -n "$health" ]; then
+            {
+              echo "### HackerOne bootstrap — health"
+              echo '```json'
+              echo "$health"
+              echo '```'
+            } >> "$GITHUB_STEP_SUMMARY"
+          fi
+
       - name: Install persistent toolchain (Go + missing scanners, background)
         run: |
           cd "$ARTEX_DIR"
           docker compose -f "$ARTEX_COMPOSE_FILE" exec -T artex bash -c 'cat > /tmp/toolchain-bootstrap.sh' < scripts/toolchain-bootstrap.sh
           docker compose -f "$ARTEX_COMPOSE_FILE" exec -T artex bash -c 'nohup bash /tmp/toolchain-bootstrap.sh >/app/data/toolchain-bootstrap.log 2>&1 </dev/null & echo toolchain-bootstrap-started'
 
-      - name: Run session watch loop (10m checkpoints + Stop & Save signal polling)
+      - name: Run session watch loop (periodic checkpoints + Stop & Save signal polling)
         if: success()
         env:
           ARTEX_SNAPSHOT_AGE_RECIPIENT: ${{ secrets.ARTEX_SNAPSHOT_AGE_RECIPIENT }}
@@ -585,6 +592,8 @@ jobs:
             end_ts=$hard_end_ts
           fi
           last_ckpt=0
+          last_ckpt_try=0
+          ckpt_fails=0
 
           echo "Session active until $(date -u -d "@$end_ts" +%Y-%m-%dT%H:%M:%SZ) (or manual stop signal)."
           while true; do
@@ -594,18 +603,22 @@ jobs:
               break
             fi
 
-            if timeout 120 python3 scripts/snapshot_manager.py control check-stop \
+            if timeout 60 python3 scripts/snapshot_manager.py control check-stop \
               --remote "$ARTEX_DRIVE_REMOTE" \
               --rclone-config "$ARTEX_RCLONE_CONFIG"; then
               echo "Manual Stop & Save signal detected in Drive. Proceeding to clean final save."
               break
             fi
 
-            if [ $(( now - last_ckpt )) -ge "$ckpt_secs" ] && [ $(( end_ts - now )) -gt 3300 ]; then
+            try_gap=$ckpt_secs
+            if [ "$ckpt_fails" -ge 2 ]; then try_gap=$(( ckpt_secs * 3 )); fi
+            if [ $(( now - last_ckpt )) -ge "$try_gap" ] && [ $(( now - last_ckpt_try )) -ge "$try_gap" ] && [ $(( end_ts - now )) -gt 3300 ]; then
               echo "[$(date -u +%H:%M:%SZ)] Saving periodic encrypted checkpoint..."
               rm -rf /tmp/artex-snap-* 2>/dev/null || true
               ckpt_deadline=$(( $(date +%s) + 2700 ))
-              if ! ARTEX_SNAPSHOT_DEADLINE_TS="$ckpt_deadline" timeout --kill-after=30 3000 python3 scripts/snapshot_manager.py save \
+              hard_ckpt_deadline=$(( end_ts - 600 ))
+              if [ "$ckpt_deadline" -gt "$hard_ckpt_deadline" ]; then ckpt_deadline="$hard_ckpt_deadline"; fi
+              if ARTEX_SNAPSHOT_DEADLINE_TS="$ckpt_deadline" timeout --kill-after=30 $(( ckpt_deadline - $(date +%s) + 120 )) python3 scripts/snapshot_manager.py save \
                 --stream-upload \
                 --kind periodic \
                 --remote "$ARTEX_DRIVE_REMOTE" \
@@ -614,15 +627,25 @@ jobs:
                 --compose-file "$ARTEX_COMPOSE_FILE" \
                 --work-dir "$PWD" \
                 --retention "$ARTEX_DRIVE_RETENTION" > /tmp/artex-save.log 2>&1; then
-                echo "::warning title=checkpoint::periodic Drive checkpoint failed or timed out (throttled/transient); session continues and Stop/End checks resume immediately"
+                last_ckpt=$(date +%s)
+                ckpt_fails=0
+              else
+                ckpt_fails=$(( ckpt_fails + 1 ))
+                echo "::warning title=checkpoint::periodic Drive checkpoint failed or timed out (attempt $ckpt_fails; throttled/transient); session continues and Stop/End checks resume immediately"
                 tail -25 /tmp/artex-save.log || true
                 sv_remote="$(python3 -c 'import os,sys; sys.path.insert(0,"scripts"); import snapshot_manager as sm; print(sm.resolve_remote_dir(sm.Path(os.environ["ARTEX_RCLONE_CONFIG"]), os.environ["ARTEX_DRIVE_REMOTE"]))' 2>/dev/null)"
-                rclone --config "$ARTEX_RCLONE_CONFIG" copyto /tmp/artex-save.log "$sv_remote/control/last-save-error.txt" 2>/dev/null || true
+                {
+                  echo "===== $(date -u +%Y-%m-%dT%H:%M:%SZ) run=${GITHUB_RUN_ID:-unknown} periodic checkpoint attempt=$ckpt_fails ====="
+                  cat /tmp/artex-save.log
+                } > /tmp/artex-save-append.txt
+                timeout 90 rclone --config "$ARTEX_RCLONE_CONFIG" copyto "$sv_remote/control/last-save-error.txt" /tmp/artex-save-prev.txt 2>/dev/null || true
+                cat /tmp/artex-save-prev.txt /tmp/artex-save-append.txt > /tmp/artex-save-combined.txt 2>/dev/null || true
+                timeout 120 rclone --config "$ARTEX_RCLONE_CONFIG" copyto /tmp/artex-save-combined.txt "$sv_remote/control/last-save-error.txt" 2>/dev/null || true
               fi
-              last_ckpt=$(date +%s)
+              last_ckpt_try=$(date +%s)
             fi
 
-            sleep 15
+            sleep 60
           done
 
       - name: Quiesced final snapshot & teardown
@@ -637,10 +660,9 @@ jobs:
           job_deadline=$(( $(cat /tmp/artex-run-start-ts 2>/dev/null || date +%s) + 356 * 60 ))
           final_budget=$(( job_deadline - $(date +%s) ))
           if [ "$final_budget" -lt 60 ]; then final_budget=60; fi
-          if [ "$final_budget" -gt 2400 ]; then final_budget=2400; fi
+          if [ "$final_budget" -gt 3300 ]; then final_budget=3300; fi
           echo "Final snapshot budget: ${final_budget}s"
           if [ -n "$(docker compose -f "$ARTEX_COMPOSE_FILE" ps -q tailscale 2>/dev/null)" ]; then
-            docker compose -f "$ARTEX_COMPOSE_FILE" exec -T tailscale tailscale funnel reset || true
             docker compose -f "$ARTEX_COMPOSE_FILE" exec -T tailscale tailscale serve reset || true
             docker compose -f "$ARTEX_COMPOSE_FILE" exec -T tailscale tailscale logout || true
           fi
@@ -654,51 +676,73 @@ jobs:
             fi
 
             rm -rf /tmp/artex-snap-* 2>/dev/null || true
-            final_deadline=$(( $(date +%s) + final_budget ))
-            ARTEX_SNAPSHOT_DEADLINE_TS="$final_deadline" timeout --kill-after=30 "$final_budget" \
-              python3 scripts/snapshot_manager.py save \
-                --stream-upload \
-                --kind final \
-                --remote "$ARTEX_DRIVE_REMOTE" \
-                --rclone-config "$ARTEX_RCLONE_CONFIG" \
-                --age-recipient "$ARTEX_SNAPSHOT_AGE_RECIPIENT" \
-                --compose-file "$ARTEX_COMPOSE_FILE" \
-                --work-dir "$PWD" \
-                --retention "$ARTEX_DRIVE_RETENTION" > /tmp/artex-final-save.log 2>&1
-            save_rc=$?
-            tail -40 /tmp/artex-final-save.log || true
-            if [ "$save_rc" -ne 0 ]; then
+            # Final save with honest retries: the encrypted bytes are cached
+            # on the runner after attempt 1, so retries resume the upload
+            # instead of re-encrypting from scratch.
+            save_rc=1
+            attempt=0
+            while [ "$attempt" -lt 3 ]; do
+              attempt=$(( attempt + 1 ))
               remain=$(( job_deadline - $(date +%s) ))
+              if [ "$attempt" -gt 1 ] && [ "$remain" -lt 180 ]; then
+                echo "No budget left for another final-save attempt ($remain}s remain)."
+                break
+              fi
+              if [ "$attempt" -eq 1 ]; then
+                budget="$final_budget"
+              else
+                budget="$remain"
+                if [ "$budget" -gt 3300 ]; then budget=3300; fi
+                if [ "$budget" -lt 60 ]; then budget=60; fi
+              fi
+              echo "Final save attempt $attempt (budget ${budget}s, remain ${remain}s)"
+              ARTEX_SNAPSHOT_DEADLINE_TS="$(( $(date +%s) + budget ))" timeout --kill-after=30 "$budget" \
+                python3 scripts/snapshot_manager.py save \
+                  --stream-upload \
+                  --kind final \
+                  --remote "$ARTEX_DRIVE_REMOTE" \
+                  --rclone-config "$ARTEX_RCLONE_CONFIG" \
+                  --age-recipient "$ARTEX_SNAPSHOT_AGE_RECIPIENT" \
+                  --compose-file "$ARTEX_COMPOSE_FILE" \
+                  --work-dir "$PWD" \
+                  --retention "$ARTEX_DRIVE_RETENTION" > /tmp/artex-final-save.log 2>&1
+              save_rc=$?
+              tail -40 /tmp/artex-final-save.log || true
+              cp /tmp/artex-final-save.log "/tmp/artex-final-save-attempt-${attempt}.log" 2>/dev/null || true
               case "$save_rc" in
-                124|137)
-                  if [ "$remain" -gt 120 ]; then
-                    echo "Final save hit its budget (rc=$save_rc); resuming with remaining ${remain}s"
-                    final_deadline=$(( $(date +%s) + remain - 40 ))
-                    ARTEX_SNAPSHOT_DEADLINE_TS="$final_deadline" timeout --kill-after=20 $(( remain - 20 )) \
-                      python3 scripts/snapshot_manager.py save \
-                        --stream-upload \
-                        --kind final \
-                        --remote "$ARTEX_DRIVE_REMOTE" \
-                        --rclone-config "$ARTEX_RCLONE_CONFIG" \
-                        --age-recipient "$ARTEX_SNAPSHOT_AGE_RECIPIENT" \
-                        --compose-file "$ARTEX_COMPOSE_FILE" \
-                        --work-dir "$PWD" \
-                        --retention "$ARTEX_DRIVE_RETENTION" > /tmp/artex-final-save-2.log 2>&1
-                    save_rc=$?
-                    tail -40 /tmp/artex-final-save-2.log || true
-                  fi
-                  ;;
+                0) break ;;
+                124|137|75|1) echo "Final save attempt $attempt ended rc=$save_rc; will resume if budget remains." ;;
+                *) echo "::warning title=final-save::final save rc=$save_rc is not retryable; stopping attempts."; break ;;
               esac
-            fi
+            done
             if [ "$save_rc" -ne 0 ]; then
-              echo "::warning title=final-save::final Drive save failed (rc=$save_rc); partial parts are kept and resumed automatically at next start"
+              echo "::error title=final-save::final Drive save failed (rc=$save_rc) after $attempt attempt(s)"
               sv_remote="$(python3 -c 'import os,sys; sys.path.insert(0,"scripts"); import snapshot_manager as sm; print(sm.resolve_remote_dir(sm.Path(os.environ["ARTEX_RCLONE_CONFIG"]), os.environ["ARTEX_DRIVE_REMOTE"]))' 2>/dev/null)"
-              { cat /tmp/artex-final-save.log 2>/dev/null; cat /tmp/artex-final-save-2.log 2>/dev/null; } > /tmp/artex-final-save-combined.log 2>/dev/null || true
-              rclone --config "$ARTEX_RCLONE_CONFIG" copyto /tmp/artex-final-save-combined.log "$sv_remote/control/last-save-error.txt" 2>/dev/null || true
-              # Never fail the session for a failed final save: checkpoints are
-              # already published, partial parts resume next run, and the run
-              # must stay green so auto-continue can chain.
-              save_rc=0
+              {
+                echo "===== $(date -u +%Y-%m-%dT%H:%M:%SZ) run=${GITHUB_RUN_ID:-unknown} final save FAILED rc=$save_rc ====="
+                for f in /tmp/artex-final-save-attempt-*.log /tmp/artex-final-save.log; do cat "$f" 2>/dev/null; done
+              } > /tmp/artex-final-append.txt
+              timeout 90 rclone --config "$ARTEX_RCLONE_CONFIG" copyto "$sv_remote/control/last-save-error.txt" /tmp/artex-final-prev.txt 2>/dev/null || true
+              cat /tmp/artex-final-prev.txt /tmp/artex-final-append.txt > /tmp/artex-final-combined.txt 2>/dev/null || true
+              timeout 120 rclone --config "$ARTEX_RCLONE_CONFIG" copyto /tmp/artex-final-combined.txt "$sv_remote/control/last-save-error.txt" 2>/dev/null || true
+              # Honesty gate: fail the run ONLY when nothing newer than the
+              # restored snapshot was published this session. If a periodic
+              # checkpoint already landed, session work is safe on Drive and
+              # the run may stay green; otherwise the red run stops
+              # auto-continue from chaining onto stale state. Drive always
+              # still holds the last good published snapshot either way.
+              pub_id=""
+              timeout 90 rclone --config "$ARTEX_RCLONE_CONFIG" cat "$sv_remote/latest.json" > /tmp/artex-published-now.json 2>/dev/null || true
+              if [ -s /tmp/artex-published-now.json ]; then
+                pub_id="$(python3 -c 'import json; print(json.load(open("/tmp/artex-published-now.json")).get("snapshot_id", ""))' 2>/dev/null || true)"
+              fi
+              restored_id="$(cat /tmp/artex-restored-snapshot-id 2>/dev/null || true)"
+              if [ -n "$pub_id" ] && [ "$pub_id" != "$restored_id" ]; then
+                echo "::warning title=final-save::final save failed, but snapshot $pub_id was published during this session; state is safe on Drive."
+                save_rc=0
+              else
+                echo "::error title=final-save::no newer snapshot was published this session; failing the run so auto-continue does not chain onto stale state. Drive still holds the last good snapshot (${restored_id:-unknown})."
+              fi
             fi
 
             timeout 120 python3 scripts/snapshot_manager.py control clear-stop \
@@ -709,10 +753,6 @@ jobs:
             echo "Skipping final Drive save because restore did not complete cleanly."
           fi
 
-          for pf in /tmp/cf-artex.pid /tmp/cf-hermes.pid /tmp/lhr-artex.pid /tmp/lhr-hermes.pid /tmp/tm-artex.pid /tmp/tm-hermes.pid; do
-            if [ -f "$pf" ]; then kill "$(cat "$pf")" 2>/dev/null || true; fi
-          done
-          pkill -f tunnelmole 2>/dev/null || true
           docker compose -f "$ARTEX_COMPOSE_FILE" --profile tailscale down --volumes --remove-orphans || true
           sudo rm -rf /tmp/artex-rclone.conf /tmp/artex-age.key /tmp/artex-current-url.txt /tmp/artex-restore-ok .env data keys runtime-secrets
           exit "$save_rc"

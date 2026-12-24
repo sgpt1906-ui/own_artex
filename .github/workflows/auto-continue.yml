@@ -25,12 +25,12 @@ jobs:
       GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
       ARTEX_DRIVE_REMOTE: ${{ vars.ARTEX_DRIVE_REMOTE || 'gdrive:own_artex_state' }}
     steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
           ref: main
 
-      - name: Check pause marker and active runs
+      - name: Check pause marker, saved session config, and active runs
         env:
           ARTEX_DRIVE_RCLONE_CONFIG: ${{ secrets.ARTEX_DRIVE_RCLONE_CONFIG }}
         run: |
@@ -46,7 +46,18 @@ jobs:
           umask 077
           printf '%s\n' "$ARTEX_DRIVE_RCLONE_CONFIG" > /tmp/artex-rclone.conf
           remote_dir="$(python3 -c 'import os,sys; sys.path.insert(0,"scripts"); import snapshot_manager as sm; print(sm.resolve_remote_dir(sm.Path("/tmp/artex-rclone.conf"), os.environ["ARTEX_DRIVE_REMOTE"]))' 2>/dev/null)"
-          if ! rclone --config /tmp/artex-rclone.conf lsf "$remote_dir/control/auto-continue.enabled" 2>/dev/null | grep -q .; then
+
+          # Autonomy marker, with retries: a transient Drive read error must
+          # not silently break the chain (the session already saved state).
+          enabled=0
+          for try in 1 2 3; do
+            if rclone --config /tmp/artex-rclone.conf lsf "$remote_dir/control/auto-continue.enabled" 2>/dev/null | grep -q .; then
+              enabled=1; break
+            fi
+            echo "auto-continue.enabled not visible (attempt $try/3); retrying in 20s..."
+            sleep 20
+          done
+          if [ "$enabled" -ne 1 ]; then
             echo "Auto-continue is not enabled (dispatch checkbox off / control workflow disable); not restarting."
             exit 0
           fi
@@ -59,16 +70,67 @@ jobs:
             echo "Another ARTEX session is already active/queued ($active); not dispatching."
             exit 0
           fi
-          echo "No pause marker and no active session; dispatching next session."
-          gh workflow run run-artex.yml -R "$GITHUB_REPOSITORY" --ref main \
-            -f auto_continue=true \
-            -f session_minutes=345 \
-            -f checkpoint_interval_minutes=20 \
-            -f tailscale_mode=serve-http \
-            -f public_tunnel=true \
-            -f confirm_fresh_install=false \
-            -f apply_numes_config=false \
-            -f enable_labs=true \
-            -f smoke_labs=false \
-            -f image_tag=latest
+
+          # Next session options come from the config the previous session
+          # saved to Drive at restore time (single source of truth), with
+          # safe defaults when it is missing or malformed.
+          cfg_ok=0
+          for try in 1 2 3; do
+            if timeout 90 rclone --config /tmp/artex-rclone.conf copyto "$remote_dir/control/session-config.json" /tmp/session-config.json 2>/dev/null; then
+              cfg_ok=1; break
+            fi
+            echo "session-config.json not readable (attempt $try/3); retrying in 15s..."
+            sleep 15
+          done
+          if [ "$cfg_ok" = "1" ]; then
+            echo "Using session options from Drive session-config.json."
+          else
+            echo "::warning title=auto-continue::session-config.json unavailable; dispatching with defaults."
+            echo '{}' > /tmp/session-config.json
+          fi
+          python3 - <<'PY' > /tmp/dispatch-args.txt
+          import json, re
+          defaults = {
+              "session_minutes": "345", "checkpoint_interval_minutes": "20",
+              "enable_labs": "true", "apply_numes_config": "false",
+              "image_tag": "latest", "h1_programs": "",
+              "bounty_create_backlog_task": "false",
+          }
+          try:
+              cfg = json.load(open("/tmp/session-config.json"))
+              if not isinstance(cfg, dict):
+                  cfg = {}
+          except Exception:
+              cfg = {}
+
+          def iv(v, lo, hi, d):
+              try:
+                  n = int(str(v))
+                  return str(n) if lo <= n <= hi else d
+              except Exception:
+                  return d
+
+          def bv(v, d):
+              return v if v in ("true", "false") else d
+
+          tag = str(cfg.get("image_tag", ""))
+          out = {
+              "session_minutes": iv(cfg.get("session_minutes"), 1, 345, defaults["session_minutes"]),
+              "checkpoint_interval_minutes": iv(cfg.get("checkpoint_interval_minutes"), 1, 120, defaults["checkpoint_interval_minutes"]),
+              "enable_labs": bv(str(cfg.get("enable_labs", "")).lower(), defaults["enable_labs"]),
+              "apply_numes_config": bv(str(cfg.get("apply_numes_config", "")).lower(), defaults["apply_numes_config"]),
+              "bounty_create_backlog_task": bv(str(cfg.get("bounty_create_backlog_task", "")).lower(), defaults["bounty_create_backlog_task"]),
+              "image_tag": tag if re.fullmatch(r"[a-zA-Z0-9_][a-zA-Z0-9_.-]{0,127}", tag) else defaults["image_tag"],
+              "h1_programs": "".join(c for c in str(cfg.get("h1_programs", "")) if re.match(r"[a-zA-Z0-9_,.\-]", c))[:500],
+          }
+          for k, v in out.items():
+              print(f"{k}={v}")
+          PY
+          echo "Dispatch inputs:"; cat /tmp/dispatch-args.txt
+          args=(-f auto_continue=true -f confirm_fresh_install=false -f smoke_labs=false)
+          while IFS='=' read -r k v; do
+            [ -n "$k" ] || continue
+            args+=(-f "$k=$v")
+          done < /tmp/dispatch-args.txt
+          gh workflow run run-artex.yml -R "$GITHUB_REPOSITORY" --ref main "${args[@]}"
           echo "Auto-continued."

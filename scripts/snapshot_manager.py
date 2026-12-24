@@ -227,6 +227,7 @@ def archive_state_dirs(out_tar: Path, *, allow_live_changes: bool) -> None:
         "data/hermes/installs",
         "data/hermes/tools",
         "data/hermes/logs",
+        "data/egress-audit",
     ):
         cmd.append(f"--exclude={excluded}")
     cmd.extend(dirs)
@@ -306,6 +307,7 @@ def encrypt_direct_snapshot(tmp_dir: Path, entries: list[str], root: Path,
         "data/hermes/installs",
         "data/hermes/tools",
         "data/hermes/logs",
+        "data/egress-audit",
     ):
         cmd.append(f"--exclude={excluded}")
     cmd += ["data", "keys", "skills"]
@@ -437,6 +439,21 @@ def upload_snapshot_multipart(rclone_cfg: Path, encrypted_path: Path, snaps_remo
     return h_total.hexdigest(), total, parts
 
 
+def _published_snapshot_name(rclone_cfg: Path, remote_dir: str) -> str:
+    """Filename named by the remote latest.json, or '' when unreadable."""
+    try:
+        with tempfile.TemporaryDirectory() as tmp:
+            local = Path(tmp) / "latest.json"
+            res = subprocess.run(
+                [*rclone_minimal(rclone_cfg), "copyto", remote_path(remote_dir, "latest.json"), str(local)],
+                capture_output=True, text=True, timeout=90)
+            if res.returncode == 0 and local.is_file():
+                return str(json.loads(local.read_text()).get("filename", "") or "")
+    except Exception:
+        pass
+    return ""
+
+
 def save_snapshot(args: argparse.Namespace) -> int:
     rclone_cfg = Path(args.rclone_config)
     remote_dir = args.remote_dir
@@ -451,17 +468,49 @@ def save_snapshot(args: argparse.Namespace) -> int:
             os.chmod(tmp, 0o700)
             tmp_dir = Path(tmp)
             snaps_remote = remote_path(remote_dir, "snapshots")
-            prior_parts = load_pending_parts(tmp_dir, snaps_remote, rclone_cfg, args.run_id)
-            snap_id = None
-            if prior_parts and prior_parts.get("snapshot_id"):
-                snap_id = str(prior_parts["snapshot_id"])
-                print(f"RESUMING interrupted snapshot {snap_id}", flush=True)
-                prior_parts = prior_parts.get("parts") or []
+            # --- Resume cache (final saves only) ---
+            # A failed final save leaves the fully encrypted snapshot in a
+            # per-run cache dir on the runner (RUNNER_TEMP survives across
+            # steps in the same job). The retry reuses those exact bytes, so
+            # part uploads resume instead of re-encrypting. A snapshot id is
+            # NEVER reused for different encrypted bytes: age ciphertext is
+            # randomized, so re-encrypting under an old id and overwriting
+            # its Drive parts splices two archives together (this destroyed
+            # the Dec23 snapshot). Periodic checkpoints always encrypt fresh
+            # under a new id.
+            run_cache_dir = None
+            cached = None
+            if args.kind == "final" and args.run_id:
+                cache_root = Path(os.environ.get("ARTEX_SNAPSHOT_CACHE_DIR") or (Path(os.environ.get("RUNNER_TEMP") or "/tmp") / "artex-resume-cache"))
+                run_cache_dir = cache_root / str(args.run_id)
+                cache_manifest = run_cache_dir / "snapshot.json"
+                if cache_manifest.is_file():
+                    try:
+                        cand = json.loads(cache_manifest.read_text())
+                        cand_file = run_cache_dir / str(cand.get("encrypted_name", ""))
+                        if (cand.get("encrypted_name") and cand_file.is_file()
+                                and cand_file.stat().st_size == int(cand.get("enc_size", -1))
+                                and sha256_file(cand_file) == cand.get("enc_sha")):
+                            cached = cand
+                            print(f"RESUMING cached final snapshot {cand.get('snapshot_id')} (encrypted file verified)", flush=True)
+                    except Exception as exc:
+                        print(f"WARN: ignoring unusable resume cache: {exc}", flush=True)
+            if cached:
+                snap_id = str(cached["snapshot_id"])
             else:
-                prior_parts = []
                 snap_id = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
                 if args.run_id:
                     snap_id = f"{snap_id}-{args.run_id}"
+                else:
+                    snap_id = f"{snap_id}-x{os.getpid()}"
+            # Parts recorded by an interrupted upload are only trusted when
+            # they belong to THIS snapshot id (same encrypted bytes).
+            prior_parts = []
+            pending_doc = load_pending_parts(tmp_dir, snaps_remote, rclone_cfg, args.run_id)
+            if pending_doc and str(pending_doc.get("snapshot_id")) == snap_id:
+                prior_parts = pending_doc.get("parts") or []
+                print(f"RESUMING interrupted upload of {snap_id} ({len(prior_parts)} recorded parts)", flush=True)
+            published_name = _published_snapshot_name(rclone_cfg, remote_dir)
 
             db_dump = tmp_dir / "db.dump"
             files_tar = tmp_dir / "files.tar.gz"
@@ -473,60 +522,15 @@ def save_snapshot(args: argparse.Namespace) -> int:
             sha_path = tmp_dir / f"{encrypted_name}.sha256"
             latest_path = tmp_dir / "latest.json"
 
-            pg_version = dump_postgres(compose_file, args.pg_user, args.pg_db, db_dump)
-            if not stream_mode:
-                archive_state_dirs(files_tar, allow_live_changes=(args.kind == "periodic"))
-            # Broker-only state is deliberately outside data/ (the application
-            # mount). Snapshot a consistent SQLite copy, never runtime secrets.
-            broker_checkpoint = tmp_dir / "lab-broker.db"
-            if (ROOT / "scripts/lab/ledger.py").is_file():
-                run([*maybe_sudo(), sys.executable, str(ROOT / "scripts/lab/ledger.py"),
-                     "backup", "--directory", str(ROOT / ".lab-runtime-state"),
-                     "--file", str(broker_checkpoint)])
-
-            manifest = {
-                "format_version": 1,
-                "layout": "direct-v1" if stream_mode else "bundle-v1",
-                "snapshot_id": snap_id,
-                "kind": args.kind,
-                "created_at": datetime.now(timezone.utc).isoformat(),
-                "pg_version": pg_version,
-                "image_ref": os.environ.get("ARTEX_IMAGE_REF", ""),
-                "repo_sha": os.environ.get("GITHUB_SHA", ""),
-                "files": {
-                    "db.dump": {"sha256": sha256_file(db_dump), "size": db_dump.stat().st_size},
-                },
-            }
-            if not stream_mode:
-                manifest["files"]["files.tar.gz"] = {
-                    "sha256": sha256_file(files_tar), "size": files_tar.stat().st_size,
-                }
-            if broker_checkpoint.exists():
-                manifest['files']['lab-broker.db'] = {
-                    'sha256':sha256_file(broker_checkpoint), 'size':broker_checkpoint.stat().st_size}
-            manifest_path.write_text(json.dumps(manifest, indent=2) + "\n")
-
-            run([*rclone_base(rclone_cfg), "mkdir", snaps_remote])
-            if stream_mode:
-                entries = ["manifest.json", "db.dump"]
-                if broker_checkpoint.exists():
-                    entries.append("lab-broker.db")
-                encrypt_direct_snapshot(
-                    tmp_dir, entries, ROOT, recipient, encrypted_path,
-                    allow_live_changes=(args.kind == "periodic"))
-                for tmp_stage in (db_dump, broker_checkpoint):
-                    try:
-                        tmp_stage.unlink()
-                    except FileNotFoundError:
-                        pass
-                # Record which (snapshot id, part hashes) this upload belongs to
-                # BEFORE overwriting any part on Drive. A later attempt for the
-                # same run id therefore knows whether the Drive parts are the
-                # same archive (safe to skip) or a different one (re-upload).
-                expected = expected_parts(encrypted_path, encrypted_name, 1024 * 1024 * 1024)
-                save_pending_parts(rclone_cfg, snaps_remote, args.run_id, {
-                    "run_id": args.run_id, "snapshot_id": snap_id, "parts": expected,
-                })
+            if cached and stream_mode:
+                # Reuse the exact encrypted bytes from the failed attempt:
+                # no new pg_dump, no re-encryption, part hashes still match.
+                manifest = {"created_at": cached.get("created_at") or datetime.now(timezone.utc).isoformat()}
+                encrypted_path = run_cache_dir / encrypted_name
+                if published_name and published_name == encrypted_name:
+                    raise RuntimeError(
+                        f"refusing to overwrite published snapshot {encrypted_name} "
+                        "(stale resume cache collided with the live pointer)")
                 enc_sha, enc_size, parts = upload_snapshot_multipart(
                     rclone_cfg, encrypted_path, snaps_remote, encrypted_name, tmp_dir,
                     resume=bool(prior_parts), prior_parts=prior_parts)
@@ -535,31 +539,111 @@ def save_snapshot(args: argparse.Namespace) -> int:
                 sha_path.write_text(f"{enc_sha}  {encrypted_name}\n")
                 run([*rclone_base(rclone_cfg), "copyto", str(sha_path), f"{snaps_remote}/{sha_path.name}"])
             else:
-                with tarfile.open(bundle_tar, "w") as tf:
-                    tf.add(manifest_path, arcname="manifest.json")
-                    tf.add(db_dump, arcname="db.dump")
-                    tf.add(files_tar, arcname="files.tar.gz")
+                pg_version = dump_postgres(compose_file, args.pg_user, args.pg_db, db_dump)
+                if not stream_mode:
+                    archive_state_dirs(files_tar, allow_live_changes=(args.kind == "periodic"))
+                # Broker-only state is deliberately outside data/ (the application
+                # mount). Snapshot a consistent SQLite copy, never runtime secrets.
+                broker_checkpoint = tmp_dir / "lab-broker.db"
+                if (ROOT / "scripts/lab/ledger.py").is_file():
+                    run([*maybe_sudo(), sys.executable, str(ROOT / "scripts/lab/ledger.py"),
+                         "backup", "--directory", str(ROOT / ".lab-runtime-state"),
+                         "--file", str(broker_checkpoint)])
+
+                manifest = {
+                    "format_version": 1,
+                    "layout": "direct-v1" if stream_mode else "bundle-v1",
+                    "snapshot_id": snap_id,
+                    "kind": args.kind,
+                    "created_at": datetime.now(timezone.utc).isoformat(),
+                    "pg_version": pg_version,
+                    "image_ref": os.environ.get("ARTEX_IMAGE_REF", ""),
+                    "repo_sha": os.environ.get("GITHUB_SHA", ""),
+                    "files": {
+                        "db.dump": {"sha256": sha256_file(db_dump), "size": db_dump.stat().st_size},
+                    },
+                }
+                if not stream_mode:
+                    manifest["files"]["files.tar.gz"] = {
+                        "sha256": sha256_file(files_tar), "size": files_tar.stat().st_size,
+                    }
+                if broker_checkpoint.exists():
+                    manifest['files']['lab-broker.db'] = {
+                        'sha256':sha256_file(broker_checkpoint), 'size':broker_checkpoint.stat().st_size}
+                manifest_path.write_text(json.dumps(manifest, indent=2) + "\n")
+
+                run([*rclone_base(rclone_cfg), "mkdir", snaps_remote])
+                if published_name and published_name == encrypted_name:
+                    raise RuntimeError(f"refusing to overwrite published snapshot {encrypted_name}")
+                if stream_mode:
+                    entries = ["manifest.json", "db.dump"]
                     if broker_checkpoint.exists():
-                        tf.add(broker_checkpoint, arcname="lab-broker.db")
-                # Drop large intermediates before encryption/upload so the runner's
-                # transient disk peak stays ~2x instead of ~3x the snapshot size.
-                for tmp_stage in (files_tar, db_dump, broker_checkpoint):
+                        entries.append("lab-broker.db")
+                    encrypt_direct_snapshot(
+                        tmp_dir, entries, ROOT, recipient, encrypted_path,
+                        allow_live_changes=(args.kind == "periodic"))
+                    for tmp_stage in (db_dump, broker_checkpoint):
+                        try:
+                            tmp_stage.unlink()
+                        except FileNotFoundError:
+                            pass
+                    # Record which (snapshot id, part hashes) this upload belongs to
+                    # BEFORE uploading any part. A later attempt for the same run
+                    # only resumes when its encrypted bytes (and therefore the
+                    # hashes) are identical to this set.
+                    expected = expected_parts(encrypted_path, encrypted_name, 1024 * 1024 * 1024)
+                    if args.kind == "final" and run_cache_dir is not None:
+                        # Keep the exact encrypted bytes for a possible retry
+                        # within this job (see resume cache notes above).
+                        run_cache_dir.mkdir(parents=True, exist_ok=True)
+                        cached_path = run_cache_dir / encrypted_name
+                        shutil.move(str(encrypted_path), str(cached_path))
+                        encrypted_path = cached_path
+                        (run_cache_dir / "snapshot.json").write_text(json.dumps({
+                            "snapshot_id": snap_id,
+                            "encrypted_name": encrypted_name,
+                            "enc_sha": sha256_file(encrypted_path),
+                            "enc_size": encrypted_path.stat().st_size,
+                            "created_at": manifest["created_at"],
+                            "parts": expected,
+                        }, indent=2) + "\n")
+                        print(f"Encrypted snapshot cached for possible resume: {encrypted_path}", flush=True)
+                    save_pending_parts(rclone_cfg, snaps_remote, args.run_id, {
+                        "run_id": args.run_id, "snapshot_id": snap_id, "parts": expected,
+                    })
+                    enc_sha, enc_size, parts = upload_snapshot_multipart(
+                        rclone_cfg, encrypted_path, snaps_remote, encrypted_name, tmp_dir,
+                        resume=bool(prior_parts), prior_parts=prior_parts)
+                    save_pending_parts(rclone_cfg, snaps_remote, args.run_id, {
+                        "run_id": args.run_id, "snapshot_id": snap_id, "parts": parts})
+                    sha_path.write_text(f"{enc_sha}  {encrypted_name}\n")
+                    run([*rclone_base(rclone_cfg), "copyto", str(sha_path), f"{snaps_remote}/{sha_path.name}"])
+                else:
+                    with tarfile.open(bundle_tar, "w") as tf:
+                        tf.add(manifest_path, arcname="manifest.json")
+                        tf.add(db_dump, arcname="db.dump")
+                        tf.add(files_tar, arcname="files.tar.gz")
+                        if broker_checkpoint.exists():
+                            tf.add(broker_checkpoint, arcname="lab-broker.db")
+                    # Drop large intermediates before encryption/upload so the runner's
+                    # transient disk peak stays ~2x instead of ~3x the snapshot size.
+                    for tmp_stage in (files_tar, db_dump, broker_checkpoint):
+                        try:
+                            tmp_stage.unlink()
+                        except FileNotFoundError:
+                            pass
+
+                    run(["age", "-r", recipient, "-o", str(encrypted_path), str(bundle_tar)])
                     try:
-                        tmp_stage.unlink()
+                        bundle_tar.unlink()
                     except FileNotFoundError:
                         pass
-
-                run(["age", "-r", recipient, "-o", str(encrypted_path), str(bundle_tar)])
-                try:
-                    bundle_tar.unlink()
-                except FileNotFoundError:
-                    pass
-                enc_sha = sha256_file(encrypted_path)
-                enc_size = encrypted_path.stat().st_size
-                parts = []
-                sha_path.write_text(f"{enc_sha}  {encrypted_name}\n")
-                run([*rclone_base(rclone_cfg), "copyto", str(encrypted_path), f"{snaps_remote}/{encrypted_name}"])
-                run([*rclone_base(rclone_cfg), "copyto", str(sha_path), f"{snaps_remote}/{sha_path.name}"])
+                    enc_sha = sha256_file(encrypted_path)
+                    enc_size = encrypted_path.stat().st_size
+                    parts = []
+                    sha_path.write_text(f"{enc_sha}  {encrypted_name}\n")
+                    run([*rclone_base(rclone_cfg), "copyto", str(encrypted_path), f"{snaps_remote}/{encrypted_name}"])
+                    run([*rclone_base(rclone_cfg), "copyto", str(sha_path), f"{snaps_remote}/{sha_path.name}"])
 
             if parts:
                 listed = run([*rclone_base(rclone_cfg), "lsjson", snaps_remote], capture=True)
@@ -571,17 +655,22 @@ def save_snapshot(args: argparse.Namespace) -> int:
                     if listed_parts.get(part["name"]) != part["size"]:
                         raise RuntimeError(f"Uploaded snapshot part verification failed: {part['name']}")
                     remote_total += part["size"]
-                    # hash the remote object by downloading it onto the same tmp
-                    # disk (free after upload), compare with the part hash we
-                    # computed locally: a same-size Drive object with different
-                    # bytes would otherwise be published silently.
-                    check_path = tmp_dir / "verify-part.bin"
-                    try:
-                        run([*rclone_base(rclone_cfg), "copyto", f"{snaps_remote}/{part['name']}", str(check_path)])
-                        if check_path.stat().st_size != part["size"] or sha256_file(check_path) != part["sha256"]:
-                            raise RuntimeError(f"Uploaded snapshot part hash verification failed: {part['name']}")
-                    finally:
-                        check_path.unlink(missing_ok=True)
+                    # Re-download verification of every part doubles save time
+                    # (a multi-GB download + hash per part). By default we
+                    # trust rclone's successful upload + the remote size
+                    # listing above + locally computed hashes recorded in
+                    # latest.json; restore additionally authenticates every
+                    # age STREAM chunk and the overall sha256. Set
+                    # ARTEX_SNAPSHOT_VERIFY_DOWNLOAD=1 to restore the strict
+                    # download-and-hash check of every part.
+                    if os.environ.get("ARTEX_SNAPSHOT_VERIFY_DOWNLOAD", "").strip().lower() in ("1", "true", "yes"):
+                        check_path = tmp_dir / "verify-part.bin"
+                        try:
+                            run([*rclone_base(rclone_cfg), "copyto", f"{snaps_remote}/{part['name']}", str(check_path)])
+                            if check_path.stat().st_size != part["size"] or sha256_file(check_path) != part["sha256"]:
+                                raise RuntimeError(f"Uploaded snapshot part hash verification failed: {part['name']}")
+                        finally:
+                            check_path.unlink(missing_ok=True)
             else:
                 stat = rclone_stat(rclone_cfg, f"{snaps_remote}/{encrypted_name}")
                 if not stat or int(stat.get("Size", -1)) != enc_size:
@@ -603,9 +692,19 @@ def save_snapshot(args: argparse.Namespace) -> int:
             latest_path.write_text(json.dumps(latest_doc, indent=2) + "\n")
             run([*rclone_base(rclone_cfg), "copyto", str(latest_path), remote_path(remote_dir, "latest.json")])
 
-            prune_snapshots(rclone_cfg, snaps_remote, keep=args.keep, active_filename=encrypted_name)
+            # Published. Cleanup must never fail the save, and the pending
+            # manifest is cleared BEFORE pruning: if pruning threw after
+            # publish, a stale pending manifest would otherwise make the
+            # next save reuse this snapshot id and overwrite the live parts.
             if parts:
                 clear_pending_parts(rclone_cfg, snaps_remote, args.run_id)
+            try:
+                prune_snapshots(rclone_cfg, snaps_remote, keep=args.keep,
+                                active_filename=encrypted_name, protected=(published_name,))
+            except Exception as exc:
+                print(f"WARN: retention prune failed (snapshot already published): {exc}", flush=True)
+            if args.kind == "final" and run_cache_dir is not None:
+                shutil.rmtree(run_cache_dir, ignore_errors=True)
             print(f"SAVED {snap_id} ({args.kind}, {enc_size} bytes)")
     return 0
 
@@ -701,7 +800,7 @@ def delete_remote_prefix(rclone_cfg: Path, snaps_remote: str, encrypted_name: st
                 pass
 
 
-def prune_snapshots(rclone_cfg: Path, snaps_remote: str, *, keep: int, active_filename: str) -> None:
+def prune_snapshots(rclone_cfg: Path, snaps_remote: str, *, keep: int, active_filename: str, protected: tuple[str, ...] = ()) -> None:
     if keep <= 0:
         return
     res = run([*rclone_base(rclone_cfg), "lsjson", snaps_remote], capture=True)
@@ -720,7 +819,7 @@ def prune_snapshots(rclone_cfg: Path, snaps_remote: str, *, keep: int, active_fi
                 break
     archives = sorted(groups, key=lambda n: n, reverse=True)
     for base in archives[keep:]:
-        if base == active_filename:
+        if base == active_filename or base in protected:
             continue
         for item in groups[base]:
             subprocess.run(rclone_delete_cmd(rclone_cfg, f"{snaps_remote}/{item['Name']}"), check=False)
@@ -853,6 +952,7 @@ def restore_multipart_direct_gz(rclone_cfg: Path, snaps_remote: str, latest: dic
                     pass
         th = threading.Thread(target=_reader, daemon=True)
         th.start()
+        h_total = hashlib.sha256()
         try:
             for i, part in enumerate(parts):
                 if result["error"] is not None:
@@ -875,6 +975,7 @@ def restore_multipart_direct_gz(rclone_cfg: Path, snaps_remote: str, latest: dic
                         buf = fh.read(4 * 1024 * 1024)
                         if not buf:
                             break
+                        h_total.update(buf)
                         try:
                             p_age.stdin.write(buf)
                         except (BrokenPipeError, OSError):
@@ -904,6 +1005,13 @@ def restore_multipart_direct_gz(rclone_cfg: Path, snaps_remote: str, latest: dic
         raise result["error"]
     if rc_age != 0:
         raise RuntimeError(f"age decrypt failed (rc={rc_age}): {age_err_path.read_text(errors='replace')[-400:]}")
+    expected_total_sha = str(latest.get("sha256", "") or "")
+    if len(expected_total_sha) == 64:
+        actual_total_sha = h_total.hexdigest()
+        if actual_total_sha != expected_total_sha:
+            raise RuntimeError(
+                f"Snapshot overall SHA-256 mismatch: expected {expected_total_sha}, got {actual_total_sha}; "
+                "refusing to finalize a spliced/corrupt part set")
     manifest = result["manifest"]
     if manifest is None:
         raise RuntimeError("manifest.json missing from decrypted snapshot")
@@ -936,6 +1044,24 @@ def restore_snapshot(args: argparse.Namespace) -> int:
         expected_sha = latest["sha256"]
         if "/" in filename or ".." in filename:
             raise RuntimeError(f"Unsafe snapshot filename in latest.json: {filename!r}")
+
+        if not latest.get("parts"):
+            # Pointer without a parts list (e.g. an older format_version 1
+            # document): discover `<filename>.part-*` objects on Drive and
+            # restore them in order. Per-part hashes are then unavailable,
+            # but part sizes, the overall sha256 check, and age STREAM
+            # authentication still protect integrity.
+            try:
+                st = run([*rclone_base(rclone_cfg), "lsjson", remote_path(remote_dir, "snapshots")], capture=True)
+                found = [{"name": str(it.get("Name")), "size": int(it.get("Size", -1))}
+                         for it in json.loads(st.stdout or "[]")
+                         if not it.get("IsDir") and str(it.get("Name", "")).startswith(filename + ".part-")]
+                found.sort(key=lambda d: d["name"])
+                if found:
+                    latest["parts"] = found
+                    print(f"Pointer had no parts list; discovered {len(found)} part objects for {filename}", flush=True)
+            except Exception as exc:
+                print(f"WARN: part discovery failed: {exc}", flush=True)
 
         if latest.get("parts"):
             print(f"RESTORING {latest['snapshot_id']} multipart parts={len(latest['parts'])} size={latest.get('size')}", flush=True)
@@ -1105,7 +1231,7 @@ def build_parser() -> argparse.ArgumentParser:
     sp_save = sub.add_parser("save", parents=[common])
     sp_save.add_argument("--kind", choices=["periodic", "final"], required=True)
     sp_save.add_argument("--age-recipient", required=True)
-    sp_save.add_argument("--keep", "--retention", dest="keep", type=int, default=5)
+    sp_save.add_argument("--keep", "--retention", dest="keep", type=int, default=3)
     sp_save.add_argument("--run-id", default=os.environ.get("GITHUB_RUN_ID", ""))
     sp_save.add_argument("--stream-upload", action="store_true",
                          help="stream tar|age|rclone rcat directly to Drive (no local bundle/encrypted copies)")

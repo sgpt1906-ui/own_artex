@@ -4,7 +4,11 @@ Two repos:
 - `sgpt1906-ui/own_artex` — the app (ARTEX + Hermes + deployment).
 - `sgpt1906-ui/Artex-Lab` — the analysis lab containers (static / android / windows).
 
-One session = one GitHub Actions run on `own_artex`. It starts a container with ARTEX
+One session = one GitHub Actions run on `own_artex`. For HackerOne-focused
+work the same workflow runs a dedup-safe HackerOne bootstrap at startup
+(connectivity check, program scope/policy refresh, your report-outcome sync,
+dry-run queue preview — see [BOUNTY_SESSION.md](BOUNTY_SESSION.md)).
+It starts a container with ARTEX
 and Hermes (both as root), restores your data from Google Drive, exposes the UIs via
 Tailscale, saves checkpoints every 20 minutes, and stops after ~6 hours.
 
@@ -12,7 +16,7 @@ Tailscale, saves checkpoints every 20 minutes, and stops after ~6 hours.
 
 1. GitHub → `sgpt1906-ui/own_artex` → Actions → **Run ARTEX Session (6h)** → **Run workflow**.
 2. Branch: `main`. Keep the defaults:
-   - `tailscale_mode` = `serve`
+   - exposure is always Tailscale HTTP (`serve-http`, tailnet only)
    - `image_tag` = `latest`
    - `confirm_fresh_install` = **false** (unless you really want a brand-new empty database)
    - `enable_labs` = true
@@ -21,14 +25,9 @@ Tailscale, saves checkpoints every 20 minutes, and stops after ~6 hours.
 
 ## Open the apps
 
-- ARTEX: https://artex.tail892c7b.ts.net — log in with your ARTEX admin password.
-- Hermes Webapp: https://artex.tail892c7b.ts.net:8443 — username `admin`, same ARTEX admin password.
-- Tailscale modes (input `tailscale_mode`): `serve-http` (default; plain HTTP over the encrypted tailnet on `http://artex-http.<tailnet>.ts.net`, avoids the Tailscale HTTPS certificate service that fails on GitHub runners — the Tailscale app must be connected on your device), `serve` (tailnet HTTPS, works only when the cert service is healthy), `funnel` (public HTTPS if your tailnet allows Funnel). The current ARTEX URL is also stored at `gdrive:own_artex_state/current-url.txt`.
-- In `serve-http` mode Hermes is also served over tailnet HTTP at `http://artex-http.<tailnet>.ts.net:8081` (same Tailscale connection; username admin / ARTEX admin password).
-- Public links: with `public_tunnel=true` (default) the workflow also opens public HTTPS tunnel URLs
-  (tunnelmole primary + localhost.run backup for ARTEX and Hermes, password-protected) and stores them in
-  `gdrive:own_artex_state/public-urls.txt`. They work from any network without Tailscale.
-  Set `public_tunnel=false` to disable.
+- ARTEX: http://artex-http.tail892c7b.ts.net — log in with your ARTEX admin password. Your device must have Tailscale connected (ARTEX is exposed **only** over the tailnet now: Tailscale `serve --http=80`. There are no public tunnels and no Funnel).
+- Hermes Webapp: http://artex-http.tail892c7b.ts.net:8081 — username `admin`, same ARTEX admin password.
+- The current ARTEX URL is also stored at `gdrive:own_artex_state/current-url.txt`.
 
 ## Stop a session (save first)
 
