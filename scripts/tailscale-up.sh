@@ -1,8 +1,10 @@
 #!/usr/bin/env bash
 # Bring up the Tailscale sidecar after ARTEX auth is initialized. ARTEX is
 # exposed over tailnet-only HTTP (Tailscale Serve --http=80); Hermes, when
-# enabled, is a separate tailnet-only HTTP Serve route on 8081. No Funnel and
-# no public tunnels: only devices on the tailnet can reach ARTEX.
+# enabled, is a separate tailnet-only HTTP Serve route on 8081; emergency
+# SSH, when ARTEX_SSH_ENABLED=1, is a tailnet-only TCP Serve on 2222 to
+# container :22. No Funnel and no public tunnels: only devices on the
+# tailnet can reach ARTEX.
 #
 # Supports:
 #   - TS_AUTHKEY (reusable auth key, simplest)
@@ -15,6 +17,9 @@ cd "$(dirname "$0")/.."
 COMPOSE_FILE="${ARTEX_COMPOSE_FILE:-docker-compose.deploy.yml}"
 MODE="serve-http" # enforced: tailnet-only HTTP Serve for the ARTEX UI
 HERMES_ENABLED="${ARTEX_HERMES_ENABLED:-0}" # 1 enables private tailnet Serve on :8081
+SSH_ENABLED="${ARTEX_SSH_ENABLED:-0}" # 1 enables emergency SSH TCP Serve on 2222
+SSH_UPSTREAM_URL="${ARTEX_SSH_UPSTREAM_URL:-tcp://172.28.0.20:22}"
+SSH_SERVE_PORT="${ARTEX_SSH_SERVE_PORT:-2222}"
 HOST_BASE="${TS_HOSTNAME:-artex}"
 HERMES_UPSTREAM_URL="http://172.28.0.20:9120"
 HERMES_APP_URL="http://172.28.0.20:9120"
@@ -22,6 +27,10 @@ HERMES_APP_URL="http://172.28.0.20:9120"
 case "$HERMES_ENABLED" in
   0|1) ;;
   *) echo "::error title=tailscale-up::ARTEX_HERMES_ENABLED must be 0 or 1" >&2; exit 1 ;;
+esac
+case "$SSH_ENABLED" in
+  0|1) ;;
+  *) echo "::error title=tailscale-up::ARTEX_SSH_ENABLED must be 0 or 1" >&2; exit 1 ;;
 esac
 if [ -n "${TS_EXPOSE_MODE:-}" ] && [ "$TS_EXPOSE_MODE" != "serve-http" ]; then
   echo "::error title=tailscale-up::TS_EXPOSE_MODE=$TS_EXPOSE_MODE is no longer supported; ARTEX is exposed over tailnet HTTP (serve-http) only" >&2
@@ -161,6 +170,14 @@ if [ "$HERMES_ENABLED" = "1" ]; then
     echo "NOTICE: Hermes is available over tailnet HTTP on port 8081" >&2
   else
     echo "::warning title=tailscale-up::Hermes tailnet HTTP on 8081 could not be configured" >&2
+  fi
+fi
+
+if [ "$SSH_ENABLED" = "1" ]; then
+  if docker compose -f "$COMPOSE_FILE" exec -T tailscale tailscale serve --bg --tcp="$SSH_SERVE_PORT" "$SSH_UPSTREAM_URL" >/dev/null 2>&1; then
+    echo "NOTICE: emergency SSH over tailnet TCP port $SSH_SERVE_PORT -> container :22 (key-only)" >&2
+  else
+    echo "::warning title=tailscale-up::emergency SSH tailnet TCP serve on $SSH_SERVE_PORT could not be configured" >&2
   fi
 fi
 

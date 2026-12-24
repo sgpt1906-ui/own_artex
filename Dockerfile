@@ -189,7 +189,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
       dnsutils iputils-ping netcat-openbsd inetutils-telnet whois nmap \
       arp-scan arping fping iproute2 netdiscover net-tools nfs-common \
       python3-impacket python3-paramiko python3-scapy rpcbind sqlite3 xxd \
-      hashcat hydra john ncrack openssh-client ssh-audit sshpass \
+      hashcat hydra john ncrack openssh-client openssh-server ssh-audit sshpass \
     && rm -rf /var/lib/apt/lists/*
 # Python packages needed by agent-generated scripts
 RUN pip install --no-cache-dir --break-system-packages \
@@ -254,6 +254,7 @@ RUN set -eux; \
     test "$templates" -gt 10000; \
     echo "bundled wordlists:"; ls -l /opt/wordlists/; \
     test -f /opt/wordlists/common.txt; \
+    test -x /usr/sbin/sshd; \
     test -f /opt/wordlists/api.txt; \
     test -f /opt/wordlists/subdomains.txt; \
     test -f /opt/wordlists/params.txt; \

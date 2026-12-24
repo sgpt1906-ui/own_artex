@@ -72,6 +72,10 @@ services:
       ARTEX_RUNNER_TOKEN: ${ARTEX_RUNNER_TOKEN:?Please set ARTEX_RUNNER_TOKEN in .env}
       ARTEX_HERMES_ENABLED: "1"
       HERMES_AUTOSTART: "1"
+      # Emergency SSH: opt-in key-only shell; published nowhere on the host,
+      # reachable only via the Tailscale sidecar TCP serve (2222 -> :22).
+      ARTEX_SSH_ENABLED: ${ARTEX_SSH_ENABLED:-0}
+      ARTEX_SSH_AUTHORIZED_KEY: ${ARTEX_SSH_AUTHORIZED_KEY:-}
       HERMES_HOME: /app/data/hermes
       HERMES_RUNTIME_DIR: /opt/hermes/home/tools
       HERMES_DASHBOARD_BASIC_AUTH_USERNAME: ${HERMES_DASHBOARD_BASIC_AUTH_USERNAME:-admin}

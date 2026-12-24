@@ -22,6 +22,7 @@ MAX_DELAY=60
 child=0
 stopping=0
 hermes_pid=0
+sshd_pid=0
 
 # Forward stop signals to artex itself.
 #
@@ -37,12 +38,41 @@ forward() {
 		touch /run/hermes.stopping 2>/dev/null || true
 		kill -TERM "$hermes_pid" 2>/dev/null || true
 	fi
+	if [ "$sshd_pid" -ne 0 ]; then
+		kill -TERM "$sshd_pid" 2>/dev/null || true
+	fi
 }
 trap forward INT TERM
 
 if [ "${HERMES_AUTOSTART:-0}" = "1" ] && [ -x /app/hermes-start.sh ]; then
 	/app/hermes-start.sh &
 	hermes_pid=$!
+fi
+
+# Emergency SSH (opt-in): key-only root shell on :22, reached only via the
+# Tailscale sidecar TCP serve (scripts/tailscale-up.sh), never published on
+# the runner. Enable with ARTEX_SSH_ENABLED=1 + ARTEX_SSH_AUTHORIZED_KEY
+# holding an OpenSSH public key (one line). Password auth is always off.
+if [ "${ARTEX_SSH_ENABLED:-0}" = "1" ] && [ -x /usr/sbin/sshd ]; then
+	case "${ARTEX_SSH_AUTHORIZED_KEY:-}" in
+		ssh-ed25519\ *|ssh-rsa\ *|ecdsa-sha2-nistp*\ *|sk-ssh-ed25519*\ *|sk-ecdsa-sha2-nistp256*\ *)
+			mkdir -p /root/.ssh /run/sshd
+			chmod 700 /root/.ssh
+			printf '%s\n' "$ARTEX_SSH_AUTHORIZED_KEY" > /root/.ssh/authorized_keys
+			chmod 600 /root/.ssh/authorized_keys
+			[ -f /etc/ssh/ssh_host_ed25519_key ] || ssh-keygen -A >/dev/null 2>&1 || true
+			/usr/sbin/sshd -D -e -o PasswordAuthentication=no -o KbdInteractiveAuthentication=no \
+				-o PubkeyAuthentication=yes -o PermitRootLogin=prohibit-password \
+				-o AuthenticationMethods=publickey -p 22 &
+			sshd_pid=$!
+			echo "[artex] emergency SSH enabled on :22 (key-only)"
+			;;
+		*)
+			echo "[artex] ARTEX_SSH_AUTHORIZED_KEY is missing or not a recognised public key; SSH disabled" >&2
+			;;
+	esac
+elif [ "${ARTEX_SSH_ENABLED:-0}" = "1" ]; then
+	echo "[artex] ARTEX_SSH_ENABLED=1 but sshd is not installed; SSH disabled" >&2
 fi
 
 delay=1
