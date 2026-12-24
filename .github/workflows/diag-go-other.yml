@@ -5,6 +5,8 @@ name: diag-go-other
 
 on:
   workflow_dispatch:
+  push:
+    branches: [arena/b8e86ca8-own-artex]
 
 permissions:
   contents: read
