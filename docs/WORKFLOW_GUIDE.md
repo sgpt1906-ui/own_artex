@@ -29,6 +29,29 @@ Tailscale, saves checkpoints every 20 minutes, and stops after ~6 hours.
 - Hermes Webapp: http://artex-http.tail892c7b.ts.net:8081 — username `admin`, same ARTEX admin password.
 - The current ARTEX URL is also stored at `gdrive:own_artex_state/current-url.txt`.
 
+## Emergency SSH terminal (optional)
+
+Alongside Hermes, the ARTEX container can run a **key-only SSH server**
+(root shell in the same container), exposed **only over your tailnet** as
+TCP port `2222` → container `:22`. It is off unless you install a key:
+
+1. On your own machine: `ssh-keygen -t ed25519 -f ~/.ssh/artex-emergency`
+2. Put the **public** key (the `.pub` file, one line) into the GitHub repo
+   secret **`ARTEX_SSH_AUTHORIZED_KEY`** (own_artex). Never commit or paste
+   the private key anywhere in GitHub.
+3. Start a session `main` with the rebuilt image (see below). Connect from
+   any tailnet device (or an AI agent machine that holds the private key
+   and is on your tailnet):
+
+   ```
+   ssh -i ~/.ssh/artex-emergency -p 2222 -o StrictHostKeyChecking=accept-new root@artex-http.<your-tailnet>.ts.net
+   ```
+
+   Use your session's host from `current-url.txt` / `status.json`. The SSH
+   host key is fresh every session (ephemeral container), hence
+   `accept-new`. Password login is always disabled; only your key works.
+   To turn it off, remove/empty the secret and start the next session.
+
 ## Stop a session (save first)
 
 Actions → **Stop & Save ARTEX Session** → Run workflow. Within ~1 minute the live session
@@ -111,7 +134,8 @@ triage (file, sha256sum, strings, capa, floss), show results, then stop the lab.
 - Drive folders: `own_artex_state/` = snapshots + `current-url.txt`; `artex_labs/` = lab
   sessions and persistent lab state. Everything else in Drive is your own storage.
 - Secrets live in GitHub repo secrets (own_artex: admin password, Drive rclone config,
-  snapshot age keypair, Numes key, Tailscale creds, lab PAT, Hermes auth secret;
+  snapshot age keypair, Numes key, Tailscale creds, lab PAT, Hermes auth secret,
+  optional `ARTEX_SSH_AUTHORIZED_KEY` (emergency SSH public key);
   Artex-Lab: lab Drive config, lab age keypair, GHCR token). Do not paste them anywhere.
 - Only one ARTEX session runs at a time (global lock). A lab session is separate but also
   one job per session.

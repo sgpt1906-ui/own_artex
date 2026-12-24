@@ -161,6 +161,8 @@ def render_summary(status: dict, *, show_url: bool = False) -> str:
         ("HackerOne reports synced", status.get("hackerone_reports_synced")),
         ("Toolchain", status.get("toolchain_status")),
         ("Power-up", status.get("powerup_status")),
+        ("Emergency SSH", status.get("ssh_status")),
+        ("SSH command", status.get("ssh_command")),
     ]
     if show_url and status.get("url"):
         rows.insert(2, ("URL (tailnet)", status.get("url")))

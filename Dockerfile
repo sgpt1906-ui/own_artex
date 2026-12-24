@@ -167,7 +167,7 @@ RUN set -eux; \
 # (code + seeded data + tool store) and copied into the ARTEX runtime image, so
 # Hermes and ARTEX share one container. At runtime HERMES_HOME points at
 # /app/data/hermes (persisted by the Drive snapshot) and Hermes runs as root.
-FROM python:3.12-slim-bookworm AS hermes_install
+FROM python:3.12-slim-bookworm@sha256:44cf1793efa7c7a476bb0f2cff81443f4a072c90c1cb127e2924933daa3e8c64 AS hermes_install
 ARG HERMES_COMMIT=3158e0779add50282a6fa69e16e4eb2a26a9a623
 RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates curl git tar xz-utils \
     && rm -rf /var/lib/apt/lists/*
@@ -189,7 +189,8 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
       dnsutils iputils-ping netcat-openbsd inetutils-telnet whois nmap \
       arp-scan arping fping iproute2 netdiscover net-tools nfs-common \
       python3-impacket python3-paramiko python3-scapy rpcbind sqlite3 xxd \
-      hashcat hydra john ncrack openssh-client ssh-audit sshpass \
+      hashcat hydra john ncrack openssh-client openssh-server ssh-audit sshpass \
+    && rm -f /etc/ssh/ssh_host_*_key /etc/ssh/ssh_host_*_key.pub \
     && rm -rf /var/lib/apt/lists/*
 # Python packages needed by agent-generated scripts
 RUN pip install --no-cache-dir --break-system-packages \
@@ -254,6 +255,7 @@ RUN set -eux; \
     test "$templates" -gt 10000; \
     echo "bundled wordlists:"; ls -l /opt/wordlists/; \
     test -f /opt/wordlists/common.txt; \
+    test -x /usr/sbin/sshd; \
     test -f /opt/wordlists/api.txt; \
     test -f /opt/wordlists/subdomains.txt; \
     test -f /opt/wordlists/params.txt; \

@@ -48,12 +48,14 @@ class StatusFileTest(unittest.TestCase):
             self.assertEqual(fields["hackerone_reports_synced"], 7)
 
     def test_render_redacts_url_by_default(self):
-        st = {"phase": "running", "url": "http://secret.example", "checkpoint_failures": 2}
+        st = {"phase": "running", "url": "http://secret.example", "checkpoint_failures": 2,
+              "ssh_status": "enabled", "ssh_command": "ssh -p 2222 root@host.example"}
         out = ss.render_summary(st)
         self.assertNotIn("secret.example", out)
         self.assertIn("checkpoint failures", out.lower())
         out2 = ss.render_summary(st, show_url=True)
         self.assertIn("secret.example", out2)
+        self.assertIn("root@host.example", out2)
 
 
 if __name__ == "__main__":
