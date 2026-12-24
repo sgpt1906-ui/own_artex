@@ -16,7 +16,7 @@ case "$arch" in
   aarch64|arm64) GOARCH=arm64 ;;
   *) GOARCH=amd64 ;;
 esac
-GO_VERSION="${GO_VERSION:-1.24.4}"
+GO_VERSION="${GO_VERSION:-1.26.11}"
 
 if [ ! -x "$TOOLS/go/bin/go" ]; then
   log "installing Go $GO_VERSION ($GOARCH) into $TOOLS/go"
