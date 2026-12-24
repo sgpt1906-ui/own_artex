@@ -16,7 +16,7 @@ case "$arch" in
   aarch64|arm64) GOARCH=arm64 ;;
   *) GOARCH=amd64 ;;
 esac
-GO_VERSION="${GO_VERSION:-1.24.4}"
+GO_VERSION="${GO_VERSION:-1.26.11}"
 
 if [ ! -x "$TOOLS/go/bin/go" ]; then
   log "installing Go $GO_VERSION ($GOARCH) into $TOOLS/go"
@@ -75,6 +75,37 @@ amass|github.com/owasp-amass/amass/v4/cmd/amass@latest
   done <<< "$GO_TOOLS"
 else
   log "WARN: Go unavailable; skipping Go tools"
+fi
+
+# Extra Go utilities (tiny, fast builds; persisted in $BIN like the rest).
+# nuclei/httpx/subfinder/katana/ffuf/dalfox/sqlmap are baked into the image
+# (Dockerfile tools stage); these complement them for bounty workflows.
+EXTRA_GO_TOOLS="
+anew|github.com/tomnomnom/anew@latest
+qsreplace|github.com/tomnomnom/qsreplace@latest
+unfurl|github.com/tomnomnom/unfurl@latest
+waybackurls|github.com/tomnomnom/waybackurls@latest
+"
+if command -v go >/dev/null 2>&1; then
+  while IFS='|' read -r name pkg; do
+    [ -n "$name" ] || continue
+    if [ -x "$BIN/$name" ]; then
+      continue
+    fi
+    log "building $name ($pkg)"
+    if timeout 480 go install -ldflags="-s -w" "$pkg" >/tmp/go-install-$name.log 2>&1; then
+      log "installed $name"
+    else
+      log "WARN: failed to build $name: $(tail -c 300 /tmp/go-install-$name.log 2>/dev/null | tr '\n' ' ')"
+    fi
+  done <<< "$EXTRA_GO_TOOLS"
+fi
+
+# nuclei templates: the image bakes them at /opt/nuclei-templates (pinned);
+# point nuclei at them when present so first-run template download is unneeded.
+if [ -d /opt/nuclei-templates ] && [ ! -e "$HOME/nuclei-templates" ]; then
+  ln -sfn /opt/nuclei-templates "$HOME/nuclei-templates" 2>/dev/null || true
+  log "linked nuclei templates from /opt/nuclei-templates"
 fi
 
 # Small Python/Perl/Ruby scanners. These live in system paths, so install them
@@ -154,5 +185,9 @@ log "summary: go=$(command -v go || echo missing) " \
     "whatweb=$(command -v whatweb || echo missing) " \
     "wfuzz=$(command -v wfuzz || echo missing) " \
     "theHarvester=$(command -v theHarvester || echo missing) " \
-    "finalrecon=$(command -v finalrecon || echo missing)"
+    "finalrecon=$(command -v finalrecon || echo missing) " \
+    "anew=$(command -v anew || echo missing) " \
+    "qsreplace=$(command -v qsreplace || echo missing) " \
+    "unfurl=$(command -v unfurl || echo missing) " \
+    "waybackurls=$(command -v waybackurls || echo missing)"
 log "done"

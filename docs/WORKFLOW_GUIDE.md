@@ -4,7 +4,11 @@ Two repos:
 - `sgpt1906-ui/own_artex` — the app (ARTEX + Hermes + deployment).
 - `sgpt1906-ui/Artex-Lab` — the analysis lab containers (static / android / windows).
 
-One session = one GitHub Actions run on `own_artex`. It starts a container with ARTEX
+One session = one GitHub Actions run on `own_artex`. For HackerOne-focused
+work the same workflow runs a dedup-safe HackerOne bootstrap at startup
+(connectivity check, program scope/policy refresh, your report-outcome sync,
+dry-run queue preview — see [BOUNTY_SESSION.md](BOUNTY_SESSION.md)).
+It starts a container with ARTEX
 and Hermes (both as root), restores your data from Google Drive, exposes the UIs via
 Tailscale, saves checkpoints every 20 minutes, and stops after ~6 hours.
 
@@ -12,7 +16,7 @@ Tailscale, saves checkpoints every 20 minutes, and stops after ~6 hours.
 
 1. GitHub → `sgpt1906-ui/own_artex` → Actions → **Run ARTEX Session (6h)** → **Run workflow**.
 2. Branch: `main`. Keep the defaults:
-   - `tailscale_mode` = `serve`
+   - exposure is always Tailscale HTTP (`serve-http`, tailnet only)
    - `image_tag` = `latest`
    - `confirm_fresh_install` = **false** (unless you really want a brand-new empty database)
    - `enable_labs` = true
@@ -21,14 +25,9 @@ Tailscale, saves checkpoints every 20 minutes, and stops after ~6 hours.
 
 ## Open the apps
 
-- ARTEX: https://artex.tail892c7b.ts.net — log in with your ARTEX admin password.
-- Hermes Webapp: https://artex.tail892c7b.ts.net:8443 — username `admin`, same ARTEX admin password.
-- Tailscale modes (input `tailscale_mode`): `serve-http` (default; plain HTTP over the encrypted tailnet on `http://artex-http.<tailnet>.ts.net`, avoids the Tailscale HTTPS certificate service that fails on GitHub runners — the Tailscale app must be connected on your device), `serve` (tailnet HTTPS, works only when the cert service is healthy), `funnel` (public HTTPS if your tailnet allows Funnel). The current ARTEX URL is also stored at `gdrive:own_artex_state/current-url.txt`.
-- In `serve-http` mode Hermes is also served over tailnet HTTP at `http://artex-http.<tailnet>.ts.net:8081` (same Tailscale connection; username admin / ARTEX admin password).
-- Public links: with `public_tunnel=true` (default) the workflow also opens public HTTPS tunnel URLs
-  (tunnelmole primary + localhost.run backup for ARTEX and Hermes, password-protected) and stores them in
-  `gdrive:own_artex_state/public-urls.txt`. They work from any network without Tailscale.
-  Set `public_tunnel=false` to disable.
+- ARTEX: http://artex-http.tail892c7b.ts.net — log in with your ARTEX admin password. Your device must have Tailscale connected (ARTEX is exposed **only** over the tailnet now: Tailscale `serve --http=80`. There are no public tunnels and no Funnel).
+- Hermes Webapp: http://artex-http.tail892c7b.ts.net:8081 — username `admin`, same ARTEX admin password.
+- The current ARTEX URL is also stored at `gdrive:own_artex_state/current-url.txt`.
 
 ## Stop a session (save first)
 
@@ -41,11 +40,45 @@ If you do nothing, the session saves and exits on its own at the end of its time
 
 - Google Drive `own_artex_state/` (encrypted snapshots of PostgreSQL + `data/` + `keys/` + `skills/`).
   This includes Hermes state (`/app/data/hermes`).
-- Restored automatically on the next session start. Checkpoints run every 20 minutes.
+- Restored automatically on the next session start. Checkpoints run every
+  `checkpoint_interval_minutes` (default 20m) in two sizes: **quick**
+  checkpoints (database + `keys/` only, small and fast) most times, and a
+  **full** checkpoint (database + `data/` + `keys/` + `skills/`) every
+  `full_checkpoint_every` checkpoints (default 6, i.e. about every 2 hours).
+  The final save is always full. A quick snapshot overlays the last full
+  snapshot at restore time. If the state fingerprint is unchanged since the
+  last published snapshot, the upload is skipped entirely (`UNCHANGED` in
+  the log).
+- Every publish demotes the previous pointer to **`latest-prev.json`**
+  (last known-good) and stores a descriptor sidecar next to the snapshot
+  parts, so rollbacks know each snapshot's type, base, and fingerprints.
 - Hermes caches/virtualenvs are regenerated each start (not stored in snapshots).
 
 Not saved (ephemeral): packages you `apt-get install` in the app container, and anything
 outside `/app/data`, `/app/keys`, `/app/skills`. Container = fresh on every session.
+
+## Rollback, live status & alerts
+
+- **Rollback:** Actions → **Rollback ARTEX Snapshot** → Run workflow. Pick
+  `prev` (default: the last known-good snapshot in `latest-prev.json`), or
+  `custom` + a snapshot ID, tick **confirm**, and run. It dry-runs first,
+  verifies the target's parts exist on Drive, then swaps the pointers
+  (reversible: roll back to `prev` again to undo). The next session
+  restores the rolled-back state.
+- **Live status:** during a session, `gdrive:own_artex_state/control/status.json`
+  is updated at every phase (validating → restoring → running → checkpoints →
+  saving-final → completed/failed) with the tailnet URL, restored/published
+  snapshot IDs, last checkpoint time/result, consecutive checkpoint failures,
+  save errors, HackerOne verdict, power-up and toolchain status. The same
+  summary is appended to the GitHub run summary at teardown.
+- **Alerts (optional, best-effort):** configure any of —
+  `ARTEX_ALERT_WEBHOOK_URL` (secret; receives POST JSON), Telegram
+  (`ARTEX_ALERT_TELEGRAM_BOT_TOKEN` secret + `ARTEX_ALERT_TELEGRAM_CHAT_ID`
+  var/secret), or SMTP email (`ARTEX_ALERT_SMTP_HOST/PORT` vars,
+  `ARTEX_ALERT_SMTP_USERNAME/PASSWORD` secrets, `ARTEX_ALERT_EMAIL_FROM/TO`
+  vars). Alerts fire when **two checkpoints fail in a row**, and at session
+  end if the final save fails — critical when no newer snapshot was
+  published, warning when a checkpoint already saved the work.
 
 ## Use the analysis labs
 

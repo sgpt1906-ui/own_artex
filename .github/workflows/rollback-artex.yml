@@ -1,0 +1,126 @@
+name: Rollback ARTEX Snapshot
+
+# One-click rollback: point Drive latest.json back at the previous
+# known-good snapshot (latest-prev.json) or at a chosen snapshot ID.
+# Only pointers move; snapshot parts are never modified, and the swap is
+# reversible (the pre-rollback latest becomes the new latest-prev.json).
+# Shares the live-session concurrency group, so it queues behind a running
+# session instead of racing its saves.
+
+on:
+  workflow_dispatch:
+    inputs:
+      target:
+        description: "What to roll back to: previous (latest-prev.json), latest (no-op refresh), or a custom snapshot ID"
+        required: false
+        default: "prev"
+        type: choice
+        options:
+          - prev
+          - latest
+          - custom
+      snapshot_id:
+        description: "For target=custom: snapshot ID, e.g. 20261222T113111Z-50991767102"
+        required: false
+        default: ""
+        type: string
+      confirm:
+        description: "I understand this changes what the next session restores"
+        required: true
+        default: false
+        type: boolean
+
+permissions:
+  actions: write
+  contents: read
+  packages: read
+
+concurrency:
+  group: own-artex-live-session-default
+  cancel-in-progress: false
+
+jobs:
+  rollback:
+    if: >-
+      github.repository == 'sgpt1906-ui/own_artex' &&
+      (github.actor == github.repository_owner || github.actor == 'github-actions[bot]')
+    name: Roll back ARTEX state pointer
+    runs-on: ubuntu-24.04
+    env:
+      ARTEX_DRIVE_REMOTE: ${{ vars.ARTEX_DRIVE_REMOTE || 'gdrive:own_artex_state' }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          ref: main
+
+      - name: Validate confirm + inputs, install rclone
+        env:
+          CONFIRM: ${{ inputs.confirm }}
+          TARGET: ${{ inputs.target }}
+          SNAPSHOT_ID: ${{ inputs.snapshot_id }}
+          ARTEX_DRIVE_RCLONE_CONFIG: ${{ secrets.ARTEX_DRIVE_RCLONE_CONFIG }}
+        run: |
+          set -euo pipefail
+          if [ "$CONFIRM" != "true" ]; then
+            echo "::error title=rollback::tick the confirm checkbox to run a rollback"
+            exit 1
+          fi
+          if [ -z "${ARTEX_DRIVE_RCLONE_CONFIG:-}" ]; then
+            echo "::error title=rollback::ARTEX_DRIVE_RCLONE_CONFIG secret is not configured"
+            exit 1
+          fi
+          case "$TARGET" in
+            prev|latest) ;;
+            custom)
+              if ! [[ "$SNAPSHOT_ID" =~ ^[0-9]{8}T[0-9]{6}Z(-[0-9]+)?$ ]]; then
+                echo "::error title=rollback::snapshot_id '$SNAPSHOT_ID' must look like YYYYMMDDTHHMMSSZ[-runid]"
+                exit 1
+              fi
+              ;;
+            *) echo "::error title=rollback::unknown target '$TARGET'"; exit 1 ;;
+          esac
+          if ! command -v rclone >/dev/null 2>&1; then
+            sudo apt-get update -qq
+            sudo apt-get install -y --no-install-recommends rclone
+          fi
+          umask 077
+          printf '%s\n' "$ARTEX_DRIVE_RCLONE_CONFIG" > /tmp/artex-rclone.conf
+          echo "Rollback target=$TARGET snapshot_id=${SNAPSHOT_ID:-}"
+
+      - name: Preview rollback plan (dry run)
+        env:
+          TARGET: ${{ inputs.target }}
+          SNAPSHOT_ID: ${{ inputs.snapshot_id }}
+        run: |
+          set -euo pipefail
+          args=(--target "$TARGET" --dry-run)
+          if [ "$TARGET" = "custom" ]; then args+=(--snapshot-id "$SNAPSHOT_ID"); fi
+          python3 scripts/snapshot_manager.py rollback \
+            --remote "$ARTEX_DRIVE_REMOTE" \
+            --rclone-config /tmp/artex-rclone.conf "${args[@]}" | tee /tmp/rollback-plan.txt
+          {
+            echo "### ARTEX rollback plan (dry run)"
+            echo '```'
+            cat /tmp/rollback-plan.txt
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Execute rollback (swap latest pointers)
+        env:
+          TARGET: ${{ inputs.target }}
+          SNAPSHOT_ID: ${{ inputs.snapshot_id }}
+        run: |
+          set -euo pipefail
+          args=(--target "$TARGET")
+          if [ "$TARGET" = "custom" ]; then args+=(--snapshot-id "$SNAPSHOT_ID"); fi
+          python3 scripts/snapshot_manager.py rollback \
+            --remote "$ARTEX_DRIVE_REMOTE" \
+            --rclone-config /tmp/artex-rclone.conf "${args[@]}" | tee /tmp/rollback-exec.txt
+          {
+            echo "### ARTEX rollback executed"
+            echo '```'
+            cat /tmp/rollback-exec.txt
+            echo '```'
+            echo "The next session will restore the rolled-back snapshot. Rollback again (target=prev) to undo."
+          } >> "$GITHUB_STEP_SUMMARY"
