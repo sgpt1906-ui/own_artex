@@ -92,6 +92,7 @@ jobs:
           import json, re
           defaults = {
               "session_minutes": "345", "checkpoint_interval_minutes": "20",
+              "full_checkpoint_every": "6",
               "enable_labs": "true", "apply_numes_config": "false",
               "image_tag": "latest", "h1_programs": "",
               "bounty_create_backlog_task": "false",
@@ -117,6 +118,7 @@ jobs:
           out = {
               "session_minutes": iv(cfg.get("session_minutes"), 1, 345, defaults["session_minutes"]),
               "checkpoint_interval_minutes": iv(cfg.get("checkpoint_interval_minutes"), 1, 120, defaults["checkpoint_interval_minutes"]),
+              "full_checkpoint_every": iv(cfg.get("full_checkpoint_every"), 1, 24, defaults["full_checkpoint_every"]),
               "enable_labs": bv(str(cfg.get("enable_labs", "")).lower(), defaults["enable_labs"]),
               "apply_numes_config": bv(str(cfg.get("apply_numes_config", "")).lower(), defaults["apply_numes_config"]),
               "bounty_create_backlog_task": bv(str(cfg.get("bounty_create_backlog_task", "")).lower(), defaults["bounty_create_backlog_task"]),

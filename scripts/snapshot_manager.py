@@ -59,6 +59,78 @@ def maybe_sudo() -> list[str]:
 
 ALLOWED_ABS_SYMLINK_PREFIXES = ("/opt/hermes/", "/app/data/", "/app/keys/", "/app/skills/")
 
+# Directories never included in snapshots (regenerable / high-churn logs).
+# The unchanged-save fingerprint prunes exactly the same paths as tar, so a
+# change inside an excluded directory alone does not trigger a new upload.
+SNAPSHOT_EXCLUDED_DIRS = (
+    "data/hermes/cache",
+    "data/hermes/installs",
+    "data/hermes/tools",
+    "data/hermes/logs",
+    "data/egress-audit",
+)
+
+
+def _is_excluded_rel(rel: str) -> bool:
+    return any(rel == ex or rel.startswith(ex + "/") for ex in SNAPSHOT_EXCLUDED_DIRS)
+
+
+def tree_fingerprint(dirs: tuple[str, ...]) -> tuple[str, int, int]:
+    """Cheap stat-only fingerprint of the given state dirs.
+
+    Hashes (relative path, type, size, mtime_ns, symlink target) for every
+    entry outside SNAPSHOT_EXCLUDED_DIRS. Reading file contents would defeat
+    the purpose (that is the upload we are trying to skip); stat data is
+    enough to detect "nothing changed since the last published snapshot".
+    Returns (sha256, total_file_bytes, entry_count).
+    """
+    h = hashlib.sha256()
+    total = 0
+    count = 0
+    for top in dirs:
+        base = ROOT / top
+        if _is_excluded_rel(top):
+            continue
+        h.update(f"dir\0{top}\n".encode())
+        if not base.is_dir():
+            continue
+        for cur, dirnames, filenames in os.walk(base, followlinks=False):
+            dirnames.sort()
+            filenames.sort()
+            cur_path = Path(cur)
+            kept = []
+            for d in dirnames:
+                rel = (cur_path / d).relative_to(ROOT).as_posix()
+                if not _is_excluded_rel(rel):
+                    kept.append(d)
+            dirnames[:] = kept
+            for name in list(dirnames) + list(filenames):
+                path = cur_path / name
+                rel = path.relative_to(ROOT).as_posix()
+                if _is_excluded_rel(rel):
+                    continue
+                try:
+                    st = path.lstat()
+                except OSError:
+                    continue
+                if path.is_symlink():
+                    kind = "l"
+                    extra = path.readlink().as_posix()
+                elif path.is_dir():
+                    kind = "d"
+                    extra = ""
+                else:
+                    kind = "f"
+                    extra = ""
+                    total += st.st_size
+                h.update(f"{rel}\0{kind}\0{st.st_size}\0{st.st_mtime_ns}\0{extra}\n".encode())
+                count += 1
+    return h.hexdigest(), total, count
+
+
+def _combine_fingerprint(*parts: str) -> str:
+    return hashlib.sha256("\n".join(parts).encode()).hexdigest()
+
 
 def _allowed_abs_symlink_target(link: str) -> bool:
     return any(link.startswith(p) for p in ALLOWED_ABS_SYMLINK_PREFIXES)
@@ -209,12 +281,13 @@ def dump_postgres(compose_file: str, pg_user: str, pg_db: str, out_dump: Path) -
     return pg_version
 
 
-def archive_state_dirs(out_tar: Path, *, allow_live_changes: bool) -> None:
-    dirs = []
+def archive_state_dirs(out_tar: Path, *, allow_live_changes: bool,
+                       dirs: tuple[str, ...] = ("data", "keys", "skills")) -> None:
+    dirs = list(dirs)
     for name in ("data", "keys", "skills"):
-        p = ROOT / name
-        p.mkdir(parents=True, exist_ok=True)
-        dirs.append(name)
+        (ROOT / name).mkdir(parents=True, exist_ok=True)
+    for name in dirs:
+        (ROOT / name).mkdir(parents=True, exist_ok=True)
 
     cmd = [*maybe_sudo(), "tar", "-czf", str(out_tar)]
     if allow_live_changes:
@@ -222,13 +295,7 @@ def archive_state_dirs(out_tar: Path, *, allow_live_changes: bool) -> None:
     # Hermes keeps regenerable caches/virtualenvs under its home; they contain
     # internal symlinks (uv cache, venv -> /opt/hermes tool store) and are large.
     # Exclude them from snapshots; Hermes rebuilds them from the image at start.
-    for excluded in (
-        "data/hermes/cache",
-        "data/hermes/installs",
-        "data/hermes/tools",
-        "data/hermes/logs",
-        "data/egress-audit",
-    ):
+    for excluded in SNAPSHOT_EXCLUDED_DIRS:
         cmd.append(f"--exclude={excluded}")
     cmd.extend(dirs)
     res = subprocess.run(cmd, cwd=str(ROOT), capture_output=True, text=True)
@@ -289,7 +356,8 @@ def stream_bundle_to_drive(tmp_dir: Path, entries: list[str], recipient: str,
 
 
 def encrypt_direct_snapshot(tmp_dir: Path, entries: list[str], root: Path,
-                            recipient: str, out_enc: Path, *, allow_live_changes: bool) -> None:
+                            recipient: str, out_enc: Path, *, allow_live_changes: bool,
+                            include_dirs: tuple[str, ...] = ("data", "keys", "skills")) -> None:
     """tar(live data + db.dump + manifest) | age -o encrypted_path.
 
     Never copies data/ into a staging tar and never writes a bundle.tar, so the
@@ -302,15 +370,9 @@ def encrypt_direct_snapshot(tmp_dir: Path, entries: list[str], root: Path,
     if allow_live_changes:
         cmd.append("--warning=no-file-changed")
     cmd += ["-C", str(root)]
-    for excluded in (
-        "data/hermes/cache",
-        "data/hermes/installs",
-        "data/hermes/tools",
-        "data/hermes/logs",
-        "data/egress-audit",
-    ):
+    for excluded in SNAPSHOT_EXCLUDED_DIRS:
         cmd.append(f"--exclude={excluded}")
-    cmd += ["data", "keys", "skills"]
+    cmd += list(include_dirs)
     with tar_err.open("wb") as et, age_err.open("wb") as ea, gz_err.open("wb") as eg:
         p_tar = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=et)
         p_gz = subprocess.Popen(["gzip", "-1"], stdin=p_tar.stdout, stdout=subprocess.PIPE, stderr=eg)
@@ -439,19 +501,135 @@ def upload_snapshot_multipart(rclone_cfg: Path, encrypted_path: Path, snaps_remo
     return h_total.hexdigest(), total, parts
 
 
-def _published_snapshot_name(rclone_cfg: Path, remote_dir: str) -> str:
-    """Filename named by the remote latest.json, or '' when unreadable."""
+def _fetch_pointer(rclone_cfg: Path, remote_dir: str, name: str = "latest.json") -> dict | None:
+    """Download a Drive pointer JSON (latest.json / latest-prev.json), or None."""
     try:
         with tempfile.TemporaryDirectory() as tmp:
-            local = Path(tmp) / "latest.json"
+            local = Path(tmp) / name
             res = subprocess.run(
-                [*rclone_minimal(rclone_cfg), "copyto", remote_path(remote_dir, "latest.json"), str(local)],
+                [*rclone_minimal(rclone_cfg), "copyto", remote_path(remote_dir, name), str(local)],
                 capture_output=True, text=True, timeout=90)
             if res.returncode == 0 and local.is_file():
-                return str(json.loads(local.read_text()).get("filename", "") or "")
+                doc = json.loads(local.read_text())
+                return doc if isinstance(doc, dict) else None
     except Exception:
         pass
-    return ""
+    return None
+
+
+def _write_pointer(rclone_cfg: Path, remote_dir: str, doc: dict, name: str = "latest.json") -> None:
+    with tempfile.TemporaryDirectory() as tmp:
+        local = Path(tmp) / name
+        local.write_text(json.dumps(doc, indent=2) + "\n")
+        run([*rclone_base(rclone_cfg), "copyto", str(local), remote_path(remote_dir, name)])
+
+
+def _published_snapshot_name(rclone_cfg: Path, remote_dir: str) -> str:
+    """Filename named by the remote latest.json, or '' when unreadable."""
+    doc = _fetch_pointer(rclone_cfg, remote_dir, "latest.json")
+    return str(doc.get("filename", "") or "") if doc else ""
+
+
+def _snapshot_descriptor(doc: dict | None) -> dict | None:
+    """Compact self-describing pointer for one snapshot (embeds its base)."""
+    if not doc or not doc.get("filename"):
+        return None
+    out: dict = {}
+    for key in ("format_version", "snapshot_id", "scope", "kind", "filename",
+                "sha256", "size", "created_at", "parts", "fingerprints"):
+        val = doc.get(key)
+        if val not in (None, "", []):
+            out[key] = val
+    base = doc.get("base")
+    if isinstance(base, dict) and base.get("filename"):
+        out["base"] = _snapshot_descriptor(base) or base
+    return out
+
+
+def _quick_base_descriptor(published_doc: dict | None) -> dict | None:
+    """Full-snapshot descriptor a quick snapshot should overlay, or None.
+
+    If the published snapshot is itself quick, reuse its embedded full base;
+    if it is full (or a legacy pointer without a scope), use it directly.
+    Returns None when there is nothing safe to overlay (fresh install).
+    """
+    if not published_doc or not published_doc.get("filename"):
+        return None
+    if str(published_doc.get("scope", "")) == "quick":
+        return _snapshot_descriptor(published_doc.get("base"))
+    return _snapshot_descriptor(published_doc)
+
+
+def _protected_filenames(*docs: dict | None) -> tuple[str, ...]:
+    """Snapshot filenames (and quick bases) that prune must never delete."""
+    names: list[str] = []
+
+    def add(doc: dict | None) -> None:
+        if not isinstance(doc, dict):
+            return
+        fn = str(doc.get("filename", "") or "")
+        if fn and fn not in names:
+            names.append(fn)
+        add(doc.get("base"))
+
+    for doc in docs:
+        add(doc)
+    return tuple(names)
+
+
+def _snapshot_group_base(name: str) -> str | None:
+    """Map any snapshot object name to its archive base filename."""
+    if not name.startswith("artex-state-"):
+        return None
+    for suffix in (".tar.gz.age", ".tar.age"):
+        if suffix in name:
+            return name.split(suffix, 1)[0] + suffix
+    return None
+
+
+def _descriptor_from_listing(snapshot_id: str, items: list[dict], overall_sha: str = "") -> dict | None:
+    """Build a full-scope descriptor from a Drive listing (rollback custom).
+
+    Used only when no descriptor sidecar exists (snapshots published before
+    sidecars). Per-part SHA-256 values are unavailable from a listing; the
+    restore path still checks part sizes, the overall SHA-256 (from the
+    .sha256 object when present) and age STREAM authentication.
+    """
+    def size_of(name: str) -> int | None:
+        for it in items:
+            if str(it.get("Name", "")) == name and not it.get("IsDir"):
+                return int(it.get("Size", -1))
+        return None
+
+    created = ""
+    try:
+        created = datetime.strptime(snapshot_id[:16], "%Y%m%dT%H%M%SZ").replace(tzinfo=timezone.utc).isoformat()
+    except Exception:
+        pass
+    gz_name = f"artex-state-{snapshot_id}.tar.gz.age"
+    parts = []
+    for it in items:
+        nm = str(it.get("Name", ""))
+        if not it.get("IsDir") and nm.startswith(gz_name + ".part-"):
+            parts.append({"name": nm, "size": int(it.get("Size", -1))})
+    parts.sort(key=lambda d: d["name"])
+    if parts:
+        out = {"format_version": 3, "snapshot_id": snapshot_id, "scope": "full",
+               "kind": "periodic", "filename": gz_name, "size": sum(p["size"] for p in parts),
+               "parts": parts, "created_at": created}
+        if overall_sha:
+            out["sha256"] = overall_sha
+        return out
+    tar_name = f"artex-state-{snapshot_id}.tar.age"
+    sz = size_of(tar_name)
+    if sz is not None:
+        out = {"format_version": 3, "snapshot_id": snapshot_id, "scope": "full",
+               "kind": "periodic", "filename": tar_name, "size": sz,
+               "created_at": created}
+        if overall_sha:
+            out["sha256"] = overall_sha
+        return out
+    return None
 
 
 def save_snapshot(args: argparse.Namespace) -> int:
@@ -510,7 +688,11 @@ def save_snapshot(args: argparse.Namespace) -> int:
             if pending_doc and str(pending_doc.get("snapshot_id")) == snap_id:
                 prior_parts = pending_doc.get("parts") or []
                 print(f"RESUMING interrupted upload of {snap_id} ({len(prior_parts)} recorded parts)", flush=True)
-            published_name = _published_snapshot_name(rclone_cfg, remote_dir)
+            published_doc = _fetch_pointer(rclone_cfg, remote_dir, "latest.json")
+            published_name = str(published_doc.get("filename", "") or "") if published_doc else ""
+            scope = "full"
+            base_doc: dict | None = None
+            fingerprints: dict = {}
 
             db_dump = tmp_dir / "db.dump"
             files_tar = tmp_dir / "files.tar.gz"
@@ -525,7 +707,10 @@ def save_snapshot(args: argparse.Namespace) -> int:
             if cached and stream_mode:
                 # Reuse the exact encrypted bytes from the failed attempt:
                 # no new pg_dump, no re-encryption, part hashes still match.
-                manifest = {"created_at": cached.get("created_at") or datetime.now(timezone.utc).isoformat()}
+                manifest = cached.get("manifest") or {"created_at": cached.get("created_at") or datetime.now(timezone.utc).isoformat()}
+                scope = str(manifest.get("scope") or cached.get("scope") or "full")
+                base_doc = manifest.get("base") or cached.get("base")
+                fingerprints = manifest.get("fingerprints") or cached.get("fingerprints") or {}
                 encrypted_path = run_cache_dir / encrypted_name
                 if published_name and published_name == encrypted_name:
                     raise RuntimeError(
@@ -540,8 +725,6 @@ def save_snapshot(args: argparse.Namespace) -> int:
                 run([*rclone_base(rclone_cfg), "copyto", str(sha_path), f"{snaps_remote}/{sha_path.name}"])
             else:
                 pg_version = dump_postgres(compose_file, args.pg_user, args.pg_db, db_dump)
-                if not stream_mode:
-                    archive_state_dirs(files_tar, allow_live_changes=(args.kind == "periodic"))
                 # Broker-only state is deliberately outside data/ (the application
                 # mount). Snapshot a consistent SQLite copy, never runtime secrets.
                 broker_checkpoint = tmp_dir / "lab-broker.db"
@@ -550,17 +733,79 @@ def save_snapshot(args: argparse.Namespace) -> int:
                          "backup", "--directory", str(ROOT / ".lab-runtime-state"),
                          "--file", str(broker_checkpoint)])
 
+                # --- Scope: quick (DB + keys overlay on a full base) vs full ---
+                # Quick periodic checkpoints upload only the database dump and
+                # keys (small), overlaying the last full snapshot's data/skills
+                # at restore time. Final saves are always full. A quick save
+                # with no published full base falls back to a full save, and
+                # quick requires streaming (the overlay restore is multipart).
+                scope = str(getattr(args, "scope", "full") or "full")
+                if args.kind == "final":
+                    scope = "full"
+                if scope == "quick":
+                    if not stream_mode:
+                        raise RuntimeError("--scope quick requires --stream-upload")
+                    base_doc = _quick_base_descriptor(published_doc)
+                    if not base_doc:
+                        print("No published full base to overlay; falling back to a full snapshot.", flush=True)
+                        scope = "full"
+                include_dirs = ("keys",) if scope == "quick" else ("data", "keys", "skills")
+
+                # --- Change detection: skip the upload when nothing changed ---
+                db_sha = sha256_file(db_dump)
+                broker_sha = sha256_file(broker_checkpoint) if broker_checkpoint.exists() else ""
+                keys_tree_hash, keys_bytes, keys_count = tree_fingerprint(("keys",))
+                quick_fp = _combine_fingerprint("quick", db_sha, broker_sha, keys_tree_hash)
+                if scope == "full":
+                    full_tree_hash, full_bytes, full_count = tree_fingerprint(("data", "keys", "skills"))
+                    full_fp = _combine_fingerprint("full", db_sha, broker_sha, full_tree_hash)
+                else:
+                    base_fp = (base_doc or {}).get("fingerprints") or {}
+                    full_tree_hash = str(base_fp.get("tree", "") or "")
+                    full_fp = str(base_fp.get("full", "") or "")
+                    full_bytes = full_count = 0
+                fingerprints = {
+                    "quick": quick_fp,
+                    "tree": full_tree_hash,
+                    "full": full_fp,
+                    "state": quick_fp if scope == "quick" else full_fp,
+                    "scope": scope,
+                }
+                pub_fp = (published_doc or {}).get("fingerprints") or {}
+                skip_unchanged = bool(getattr(args, "skip_if_unchanged", True))
+                unchanged = False
+                if skip_unchanged and published_doc:
+                    if scope == "quick" and pub_fp.get("quick") and pub_fp.get("quick") == quick_fp:
+                        unchanged = True
+                    elif scope == "full" and pub_fp.get("tree") and pub_fp.get("quick") == quick_fp \
+                            and pub_fp.get("tree") == full_tree_hash:
+                        # Effective state (base data tree + current DB/keys)
+                        # is already the published state, whether the latest
+                        # pointer is a full snapshot or a quick overlay.
+                        unchanged = True
+                if unchanged:
+                    print(f"UNCHANGED scope={scope} fingerprint={fingerprints['state']} "
+                          f"published={published_doc.get('snapshot_id', '')}", flush=True)
+                    return 0
+
+                if not stream_mode:
+                    archive_state_dirs(files_tar, allow_live_changes=(args.kind == "periodic"),
+                                       dirs=include_dirs)
+
                 manifest = {
                     "format_version": 1,
                     "layout": "direct-v1" if stream_mode else "bundle-v1",
                     "snapshot_id": snap_id,
                     "kind": args.kind,
+                    "scope": scope,
+                    "base": base_doc,
+                    "fingerprints": fingerprints,
                     "created_at": datetime.now(timezone.utc).isoformat(),
                     "pg_version": pg_version,
                     "image_ref": os.environ.get("ARTEX_IMAGE_REF", ""),
                     "repo_sha": os.environ.get("GITHUB_SHA", ""),
                     "files": {
-                        "db.dump": {"sha256": sha256_file(db_dump), "size": db_dump.stat().st_size},
+                        "db.dump": {"sha256": db_sha, "size": db_dump.stat().st_size},
                     },
                 }
                 if not stream_mode:
@@ -581,7 +826,7 @@ def save_snapshot(args: argparse.Namespace) -> int:
                         entries.append("lab-broker.db")
                     encrypt_direct_snapshot(
                         tmp_dir, entries, ROOT, recipient, encrypted_path,
-                        allow_live_changes=(args.kind == "periodic"))
+                        allow_live_changes=(args.kind == "periodic"), include_dirs=include_dirs)
                     for tmp_stage in (db_dump, broker_checkpoint):
                         try:
                             tmp_stage.unlink()
@@ -605,6 +850,10 @@ def save_snapshot(args: argparse.Namespace) -> int:
                             "enc_sha": sha256_file(encrypted_path),
                             "enc_size": encrypted_path.stat().st_size,
                             "created_at": manifest["created_at"],
+                            "manifest": manifest,
+                            "scope": scope,
+                            "base": base_doc,
+                            "fingerprints": fingerprints,
                             "parts": expected,
                         }, indent=2) + "\n")
                         print(f"Encrypted snapshot cached for possible resume: {encrypted_path}", flush=True)
@@ -684,11 +933,28 @@ def save_snapshot(args: argparse.Namespace) -> int:
                 "sha256": enc_sha,
                 "size": enc_size,
                 "kind": args.kind,
+                "scope": scope,
+                "fingerprints": fingerprints,
                 "created_at": manifest["created_at"],
             }
+            if base_doc:
+                latest_doc["base"] = base_doc
             if parts:
-                latest_doc["format_version"] = 2
+                latest_doc["format_version"] = 3
                 latest_doc["parts"] = parts
+            # Publish order matters: (1) demote the current pointer to
+            # latest-prev.json (last known-good for one-click rollback),
+            # (2) store this snapshot's descriptor sidecar, (3) flip
+            # latest.json last so a crash mid-publish never points at a
+            # snapshot whose parts/prev/sidecar are not all in place.
+            if published_doc and published_doc.get("filename") and published_doc.get("filename") != encrypted_name:
+                prev_doc = dict(published_doc)
+                prev_doc["superseded_at"] = datetime.now(timezone.utc).isoformat()
+                prev_doc["prev_of"] = snap_id
+                _write_pointer(rclone_cfg, remote_dir, prev_doc, "latest-prev.json")
+            sidecar_path = tmp_dir / f"{encrypted_name}.json"
+            sidecar_path.write_text(json.dumps(latest_doc, indent=2) + "\n")
+            run([*rclone_base(rclone_cfg), "copyto", str(sidecar_path), f"{snaps_remote}/{sidecar_path.name}"])
             latest_path.write_text(json.dumps(latest_doc, indent=2) + "\n")
             run([*rclone_base(rclone_cfg), "copyto", str(latest_path), remote_path(remote_dir, "latest.json")])
 
@@ -700,12 +966,13 @@ def save_snapshot(args: argparse.Namespace) -> int:
                 clear_pending_parts(rclone_cfg, snaps_remote, args.run_id)
             try:
                 prune_snapshots(rclone_cfg, snaps_remote, keep=args.keep,
-                                active_filename=encrypted_name, protected=(published_name,))
+                                active_filename=encrypted_name,
+                                protected=_protected_filenames(latest_doc, published_doc))
             except Exception as exc:
                 print(f"WARN: retention prune failed (snapshot already published): {exc}", flush=True)
             if args.kind == "final" and run_cache_dir is not None:
                 shutil.rmtree(run_cache_dir, ignore_errors=True)
-            print(f"SAVED {snap_id} ({args.kind}, {enc_size} bytes)")
+            print(f"SAVED {snap_id} ({args.kind}/{scope}, {enc_size} bytes)")
     return 0
 
 
@@ -809,14 +1076,9 @@ def prune_snapshots(rclone_cfg: Path, snaps_remote: str, *, keep: int, active_fi
     for item in items:
         if item.get("IsDir"):
             continue
-        name = item["Name"]
-        if not name.startswith("artex-state-"):
-            continue
-        for suffix in (".tar.gz.age", ".tar.age"):
-            if suffix in name:
-                base = name.split(suffix, 1)[0] + suffix
-                groups.setdefault(base, []).append(item)
-                break
+        base = _snapshot_group_base(str(item["Name"]))
+        if base:
+            groups.setdefault(base, []).append(item)
     archives = sorted(groups, key=lambda n: n, reverse=True)
     for base in archives[keep:]:
         if base == active_filename or base in protected:
@@ -825,11 +1087,18 @@ def prune_snapshots(rclone_cfg: Path, snaps_remote: str, *, keep: int, active_fi
             subprocess.run(rclone_delete_cmd(rclone_cfg, f"{snaps_remote}/{item['Name']}"), check=False)
 
 
-def _extract_direct_gz_stream(fileobj, extract_dir: Path) -> dict:
-    """Validate and extract a direct-v1 gzip tar stream into ROOT/extract_dir."""
+def _extract_direct_gz_stream(fileobj, extract_dir: Path, *, clear_root: bool = True,
+                                clear_keys_only: bool = False,
+                                allowed_top: tuple[str, ...] = ("data", "keys", "skills")) -> dict:
+    """Validate and extract a direct-v1 gzip tar stream into ROOT/extract_dir.
+
+    Full snapshots clear ROOT/data|keys|skills first. Quick overlays clear
+    only ROOT/keys (replaced wholesale from the overlay) and may contain
+    nothing but keys/ + db.dump + lab-broker.db.
+    """
     import gzip
     manifest = None
-    cleared_root = False
+    prepared = False
     with gzip.GzipFile(fileobj=fileobj) as gz:
         with tarfile.open(fileobj=gz, mode="r|") as tf:
             for member in tf:
@@ -849,23 +1118,29 @@ def _extract_direct_gz_stream(fileobj, extract_dir: Path) -> dict:
                     manifest = json.loads(fobj.read().decode("utf-8"))
                     if manifest.get("layout") != "direct-v1":
                         raise RuntimeError("not a direct-v1 snapshot")
-                    if not cleared_root:
-                        run([*maybe_sudo(), "rm", "-rf", str(ROOT / "data"), str(ROOT / "keys"), str(ROOT / "skills")])
-                        cleared_root = True
+                    if not prepared:
+                        if clear_keys_only:
+                            run([*maybe_sudo(), "rm", "-rf", str(ROOT / "keys")])
+                        elif clear_root:
+                            run([*maybe_sudo(), "rm", "-rf", str(ROOT / "data"), str(ROOT / "keys"), str(ROOT / "skills")])
+                        prepared = True
                     continue
                 if manifest is None:
                     raise RuntimeError("manifest.json must be first in snapshot")
                 if name in ("db.dump", "lab-broker.db"):
                     tf.extract(member, extract_dir, filter="fully_trusted")
-                elif name in ("data", "keys", "skills") or name.startswith(("data/", "keys/", "skills/")):
+                elif name.split("/", 1)[0] in allowed_top:
                     tf.extract(member, ROOT, filter="fully_trusted")
+                else:
+                    raise RuntimeError(f"Unexpected member in snapshot: {name!r}")
     if manifest is None:
         raise RuntimeError("manifest.json missing from decrypted snapshot")
     return manifest
 
 
 def _finalize_direct_restore(manifest: dict, extract_dir: Path, compose_file: str,
-                             args: argparse.Namespace, latest: dict) -> None:
+                             args: argparse.Namespace, latest: dict,
+                             broker_extract_dir: Path | None = None) -> None:
     allowed_files = {'db.dump', 'lab-broker.db'}
     if 'db.dump' not in manifest.get('files', {}) or not set(manifest['files']) <= allowed_files:
         raise RuntimeError('Unexpected direct snapshot manifest files')
@@ -892,8 +1167,10 @@ def _finalize_direct_restore(manifest: dict, extract_dir: Path, compose_file: st
     if 'lab-broker.db' in manifest['files'] and (ROOT / "scripts/lab/ledger.py").is_file():
         run([*maybe_sudo(), sys.executable, str(ROOT / "scripts/lab/ledger.py"),
              "restore", "--directory", str(ROOT / ".lab-runtime-state"),
-             "--file", str(extract_dir / "lab-broker.db")])
-    print(f"RESTORED {latest['snapshot_id']}")
+             "--file", str((broker_extract_dir or extract_dir) / "lab-broker.db")])
+    base = latest.get("base") or {}
+    suffix = f" on base {base.get('snapshot_id')}" if base.get("snapshot_id") else ""
+    print(f"RESTORED {latest['snapshot_id']}{suffix}")
 
 
 def restore_direct_gz_streaming(enc_local: Path, identity_file: Path, compose_file: str,
@@ -914,19 +1191,21 @@ def restore_direct_gz_streaming(enc_local: Path, identity_file: Path, compose_fi
     _finalize_direct_restore(manifest, extract_dir, compose_file, args, latest)
 
 
-def restore_multipart_direct_gz(rclone_cfg: Path, snaps_remote: str, latest: dict,
-                                identity_file: Path, compose_file: str,
-                                args: argparse.Namespace, tmp_dir: Path) -> None:
-    """Restore a multipart-uploaded direct-v1 .tar.gz.age snapshot by streaming parts."""
+def _stream_multipart_doc(rclone_cfg: Path, snaps_remote: str, doc: dict,
+                          identity_file: Path, tmp_dir: Path, *,
+                          clear_root: bool, clear_keys_only: bool,
+                          allowed_top: tuple[str, ...]) -> tuple[dict, Path]:
+    """Stream one multipart snapshot doc (part download -> age -> extract)."""
     import threading
-    parts = latest.get("parts") or []
+    parts = doc.get("parts") or []
     if not parts:
-        raise RuntimeError("latest.json parts list is empty")
-    part_dir = tmp_dir / "parts"
-    part_dir.mkdir(mode=0o700)
-    extract_dir = tmp_dir / "extracted"
-    extract_dir.mkdir(mode=0o700)
-    age_err_path = tmp_dir / "restore-age.err"
+        raise RuntimeError(f"snapshot {doc.get('snapshot_id', '?')} parts list is empty")
+    tag = re.sub(r"[^A-Za-z0-9_.-]", "_", str(doc.get("snapshot_id") or doc.get("filename") or "snapshot"))
+    part_dir = tmp_dir / f"parts-{tag}"
+    part_dir.mkdir(mode=0o700, parents=True, exist_ok=True)
+    extract_dir = tmp_dir / f"extracted-{tag}"
+    extract_dir.mkdir(mode=0o700, parents=True, exist_ok=True)
+    age_err_path = tmp_dir / f"restore-age-{tag}.err"
     with age_err_path.open("wb") as ae:
         p_age = subprocess.Popen(
             ["age", "-d", "-i", str(identity_file)],
@@ -935,12 +1214,11 @@ def restore_multipart_direct_gz(rclone_cfg: Path, snaps_remote: str, latest: dic
         result: dict = {"manifest": None, "error": None}
         def _reader() -> None:
             try:
-                result["manifest"] = _extract_direct_gz_stream(p_age.stdout, extract_dir)
+                result["manifest"] = _extract_direct_gz_stream(
+                    p_age.stdout, extract_dir, clear_root=clear_root,
+                    clear_keys_only=clear_keys_only, allowed_top=allowed_top)
             except Exception as e:  # propagate after writer finishes
                 result["error"] = e
-                # Unblock the writer: close our read end and stop age so a
-                # blocked stdin.write() gets BrokenPipe instead of hanging
-                # forever (e.g. tar extraction failed on a bad member/disk).
                 try:
                     if p_age.stdout is not None:
                         p_age.stdout.close()
@@ -1005,7 +1283,7 @@ def restore_multipart_direct_gz(rclone_cfg: Path, snaps_remote: str, latest: dic
         raise result["error"]
     if rc_age != 0:
         raise RuntimeError(f"age decrypt failed (rc={rc_age}): {age_err_path.read_text(errors='replace')[-400:]}")
-    expected_total_sha = str(latest.get("sha256", "") or "")
+    expected_total_sha = str(doc.get("sha256", "") or "")
     if len(expected_total_sha) == 64:
         actual_total_sha = h_total.hexdigest()
         if actual_total_sha != expected_total_sha:
@@ -1015,7 +1293,42 @@ def restore_multipart_direct_gz(rclone_cfg: Path, snaps_remote: str, latest: dic
     manifest = result["manifest"]
     if manifest is None:
         raise RuntimeError("manifest.json missing from decrypted snapshot")
-    _finalize_direct_restore(manifest, extract_dir, compose_file, args, latest)
+    return manifest, extract_dir
+
+
+def restore_multipart_direct_gz(rclone_cfg: Path, snaps_remote: str, latest: dict,
+                                identity_file: Path, compose_file: str,
+                                args: argparse.Namespace, tmp_dir: Path) -> None:
+    """Restore a multipart snapshot, following quick->full-base chains.
+
+    A quick latest pointer embeds its full base descriptor; the base is
+    restored first (data/keys/skills + its DB), then the quick overlay
+    replaces keys and the database. The last layer's manifest wins.
+    """
+    docs: list[dict] = []
+    base = latest.get("base") if str(latest.get("scope", "")) == "quick" else None
+    if isinstance(base, dict) and base.get("filename"):
+        docs = [base, latest]
+        print(f"Quick snapshot {latest.get('snapshot_id')} overlays full base {base.get('snapshot_id')}", flush=True)
+    else:
+        docs = [latest]
+    manifests: list[dict] = []
+    extract_dirs: list[Path] = []
+    for idx, doc in enumerate(docs):
+        overlay = idx > 0
+        manifest, extract_dir = _stream_multipart_doc(
+            rclone_cfg, snaps_remote, doc, identity_file, tmp_dir,
+            clear_root=not overlay, clear_keys_only=overlay,
+            allowed_top=("keys",) if overlay else ("data", "keys", "skills"))
+        manifests.append(manifest)
+        extract_dirs.append(extract_dir)
+    broker_dir = None
+    for d in reversed(extract_dirs):
+        if (d / "lab-broker.db").is_file():
+            broker_dir = d
+            break
+    _finalize_direct_restore(manifests[-1], extract_dirs[-1], compose_file, args,
+                             latest, broker_extract_dir=broker_dir)
 
 
 def restore_snapshot(args: argparse.Namespace) -> int:
@@ -1063,8 +1376,8 @@ def restore_snapshot(args: argparse.Namespace) -> int:
             except Exception as exc:
                 print(f"WARN: part discovery failed: {exc}", flush=True)
 
-        if latest.get("parts"):
-            print(f"RESTORING {latest['snapshot_id']} multipart parts={len(latest['parts'])} size={latest.get('size')}", flush=True)
+        if latest.get("parts") or latest.get("base"):
+            print(f"RESTORING {latest['snapshot_id']} multipart parts={len(latest.get('parts') or [])} size={latest.get('size')}", flush=True)
             restore_multipart_direct_gz(rclone_cfg, remote_path(remote_dir, "snapshots"),
                                         latest, identity_file, compose_file, args, tmp_dir)
             return 0
@@ -1168,6 +1481,114 @@ def restore_snapshot(args: argparse.Namespace) -> int:
     return 0
 
 
+def _fetch_snapshot_sidecar(rclone_cfg: Path, remote_dir: str, filename: str) -> dict | None:
+    """Fetch snapshots/<filename>.json descriptor sidecar, or None."""
+    try:
+        with tempfile.TemporaryDirectory() as tmp:
+            local = Path(tmp) / "sidecar.json"
+            res = subprocess.run(
+                [*rclone_minimal(rclone_cfg), "copyto",
+                 remote_path(remote_dir, f"snapshots/{filename}.json"), str(local)],
+                capture_output=True, text=True, timeout=90)
+            if res.returncode == 0 and local.is_file():
+                doc = json.loads(local.read_text())
+                return doc if isinstance(doc, dict) else None
+    except Exception:
+        pass
+    return None
+
+
+def _fetch_remote_text(rclone_cfg: Path, remote_dir: str, rel: str) -> str:
+    try:
+        with tempfile.TemporaryDirectory() as tmp:
+            local = Path(tmp) / "obj.txt"
+            res = subprocess.run(
+                [*rclone_minimal(rclone_cfg), "copyto", remote_path(remote_dir, rel), str(local)],
+                capture_output=True, text=True, timeout=90)
+            if res.returncode == 0 and local.is_file():
+                return local.read_text(errors="replace")
+    except Exception:
+        pass
+    return ""
+
+
+def rollback_snapshot(args: argparse.Namespace) -> int:
+    """Point latest.json at the previous (or a chosen) snapshot.
+
+    One-click rollback: swaps latest.json <-> latest-prev.json so the
+    rollback itself is reversible. The snapshot parts are never touched;
+    only the pointers move. Use --dry-run to preview the plan.
+    """
+    rclone_cfg = Path(args.rclone_config)
+    remote_dir = args.remote_dir
+    snaps_remote = remote_path(remote_dir, "snapshots")
+    latest = _fetch_pointer(rclone_cfg, remote_dir, "latest.json")
+    prev = _fetch_pointer(rclone_cfg, remote_dir, "latest-prev.json")
+    target = str(getattr(args, "target", "prev") or "prev").lower()
+    target_doc: dict | None = None
+    if target in ("prev", "previous"):
+        if not prev:
+            raise RuntimeError("no latest-prev.json in Drive; nothing to roll back to")
+        target_doc = prev
+    elif target == "latest":
+        if not latest:
+            raise RuntimeError("no latest.json in Drive")
+        target_doc = latest
+    elif target == "custom":
+        sid = str(getattr(args, "snapshot_id", "") or "").strip()
+        if not re.fullmatch(r"[0-9]{8}T[0-9]{6}Z(-[0-9]+)?", sid):
+            raise RuntimeError("rollback --target custom requires --snapshot-id YYYYMMDDTHHMMSSZ[-runid]")
+        for fn in (f"artex-state-{sid}.tar.gz.age", f"artex-state-{sid}.tar.age"):
+            target_doc = _fetch_snapshot_sidecar(rclone_cfg, remote_dir, fn)
+            if target_doc:
+                break
+        if not target_doc:
+            res = run([*rclone_base(rclone_cfg), "lsjson", snaps_remote], capture=True)
+            items = json.loads(res.stdout or "[]")
+            sha_text = _fetch_remote_text(rclone_cfg, remote_dir, f"snapshots/artex-state-{sid}.tar.gz.age.sha256")
+            overall = sha_text.split()[0] if sha_text.split() else ""
+            target_doc = _descriptor_from_listing(sid, items, overall)
+        if not target_doc:
+            raise RuntimeError(f"snapshot {sid} not found in Drive snapshots/")
+    else:
+        raise RuntimeError(f"unknown rollback target: {target}")
+    filename = str(target_doc.get("filename", "") or "")
+    if not filename or "/" in filename or ".." in filename:
+        raise RuntimeError(f"unsafe or missing filename in rollback target: {filename!r}")
+    # Verify the target's objects actually exist before moving any pointer.
+    res = run([*rclone_base(rclone_cfg), "lsjson", snaps_remote], capture=True)
+    remote_sizes = {str(it.get("Name", "")): int(it.get("Size", -1))
+                    for it in json.loads(res.stdout or "[]") if not it.get("IsDir")}
+    parts = target_doc.get("parts") or []
+    if parts:
+        for part in parts:
+            nm = str(part.get("name", ""))
+            if remote_sizes.get(nm) != int(part.get("size", -2)):
+                raise RuntimeError(f"rollback target part missing/size mismatch on Drive: {nm}")
+    elif filename not in remote_sizes:
+        raise RuntimeError(f"rollback target file missing on Drive: {filename}")
+    plan = {
+        "from_snapshot_id": (latest or {}).get("snapshot_id", ""),
+        "to_snapshot_id": target_doc.get("snapshot_id", ""),
+        "to_filename": filename,
+        "to_scope": target_doc.get("scope", "full"),
+        "target": target,
+    }
+    print("ROLLBACK_PLAN " + json.dumps(plan), flush=True)
+    if getattr(args, "dry_run", False):
+        print("ROLLBACK_DRY_RUN (no pointers changed)", flush=True)
+        return 0
+    if latest and str(latest.get("filename", "")) != filename:
+        prev_doc = dict(latest)
+        prev_doc["superseded_at"] = datetime.now(timezone.utc).isoformat()
+        prev_doc["prev_of"] = str(target_doc.get("snapshot_id", ""))
+        _write_pointer(rclone_cfg, remote_dir, prev_doc, "latest-prev.json")
+    clean_doc = {k: v for k, v in target_doc.items() if k not in ("superseded_at", "prev_of")}
+    _write_pointer(rclone_cfg, remote_dir, clean_doc, "latest.json")
+    print(f"ROLLBACK_OK from={plan['from_snapshot_id']} to={plan['to_snapshot_id']} filename={filename}", flush=True)
+    return 0
+
+
 def control_cmd(args: argparse.Namespace) -> int:
     rclone_cfg = Path(args.rclone_config)
     marker = remote_path(args.remote_dir, "control/stop-requested.json")
@@ -1235,10 +1656,21 @@ def build_parser() -> argparse.ArgumentParser:
     sp_save.add_argument("--run-id", default=os.environ.get("GITHUB_RUN_ID", ""))
     sp_save.add_argument("--stream-upload", action="store_true",
                          help="stream tar|age|rclone rcat directly to Drive (no local bundle/encrypted copies)")
+    sp_save.add_argument("--scope", choices=["full", "quick"], default="full",
+                         help="full = DB+data+keys+skills; quick = DB+keys overlay on the last full base (periodic only)")
+    sp_save.add_argument("--skip-if-unchanged", dest="skip_if_unchanged",
+                         action=argparse.BooleanOptionalAction, default=True,
+                         help="skip the upload when the state fingerprint matches the published snapshot")
 
     sp_restore = sub.add_parser("restore", parents=[common])
     sp_restore.add_argument("--age-identity", "--age-identity-file", dest="age_identity", required=True)
     sp_restore.add_argument("--confirm-fresh-install", action="store_true")
+
+    sp_roll = sub.add_parser("rollback", parents=[common])
+    sp_roll.add_argument("--target", choices=["prev", "previous", "latest", "custom"], default="prev",
+                         help="prev = latest-prev.json (default); custom = --snapshot-id")
+    sp_roll.add_argument("--snapshot-id", default="", help="for --target custom: YYYYMMDDTHHMMSSZ[-runid]")
+    sp_roll.add_argument("--dry-run", action="store_true", help="print the swap plan without changing pointers")
 
     sp_ctrl = sub.add_parser("control", parents=[common])
     sp_ctrl.add_argument("action", choices=["request-stop", "check-stop", "clear-stop", "check-remote", "save-url"])
@@ -1280,6 +1712,8 @@ def main() -> int:
         return save_snapshot(args)
     if args.cmd == "restore":
         return restore_snapshot(args)
+    if args.cmd == "rollback":
+        return rollback_snapshot(args)
     if args.cmd == "control":
         return control_cmd(args)
     return 2

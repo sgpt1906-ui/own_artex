@@ -40,11 +40,45 @@ If you do nothing, the session saves and exits on its own at the end of its time
 
 - Google Drive `own_artex_state/` (encrypted snapshots of PostgreSQL + `data/` + `keys/` + `skills/`).
   This includes Hermes state (`/app/data/hermes`).
-- Restored automatically on the next session start. Checkpoints run every 20 minutes.
+- Restored automatically on the next session start. Checkpoints run every
+  `checkpoint_interval_minutes` (default 20m) in two sizes: **quick**
+  checkpoints (database + `keys/` only, small and fast) most times, and a
+  **full** checkpoint (database + `data/` + `keys/` + `skills/`) every
+  `full_checkpoint_every` checkpoints (default 6, i.e. about every 2 hours).
+  The final save is always full. A quick snapshot overlays the last full
+  snapshot at restore time. If the state fingerprint is unchanged since the
+  last published snapshot, the upload is skipped entirely (`UNCHANGED` in
+  the log).
+- Every publish demotes the previous pointer to **`latest-prev.json`**
+  (last known-good) and stores a descriptor sidecar next to the snapshot
+  parts, so rollbacks know each snapshot's type, base, and fingerprints.
 - Hermes caches/virtualenvs are regenerated each start (not stored in snapshots).
 
 Not saved (ephemeral): packages you `apt-get install` in the app container, and anything
 outside `/app/data`, `/app/keys`, `/app/skills`. Container = fresh on every session.
+
+## Rollback, live status & alerts
+
+- **Rollback:** Actions → **Rollback ARTEX Snapshot** → Run workflow. Pick
+  `prev` (default: the last known-good snapshot in `latest-prev.json`), or
+  `custom` + a snapshot ID, tick **confirm**, and run. It dry-runs first,
+  verifies the target's parts exist on Drive, then swaps the pointers
+  (reversible: roll back to `prev` again to undo). The next session
+  restores the rolled-back state.
+- **Live status:** during a session, `gdrive:own_artex_state/control/status.json`
+  is updated at every phase (validating → restoring → running → checkpoints →
+  saving-final → completed/failed) with the tailnet URL, restored/published
+  snapshot IDs, last checkpoint time/result, consecutive checkpoint failures,
+  save errors, HackerOne verdict, power-up and toolchain status. The same
+  summary is appended to the GitHub run summary at teardown.
+- **Alerts (optional, best-effort):** configure any of —
+  `ARTEX_ALERT_WEBHOOK_URL` (secret; receives POST JSON), Telegram
+  (`ARTEX_ALERT_TELEGRAM_BOT_TOKEN` secret + `ARTEX_ALERT_TELEGRAM_CHAT_ID`
+  var/secret), or SMTP email (`ARTEX_ALERT_SMTP_HOST/PORT` vars,
+  `ARTEX_ALERT_SMTP_USERNAME/PASSWORD` secrets, `ARTEX_ALERT_EMAIL_FROM/TO`
+  vars). Alerts fire when **two checkpoints fail in a row**, and at session
+  end if the final save fails — critical when no newer snapshot was
+  published, warning when a checkpoint already saved the work.
 
 ## Use the analysis labs
 
