@@ -236,14 +236,18 @@ jobs:
             "TS_HOSTNAME=${TS_HOSTNAME}" \
             "HACKERONE_API_USERNAME=${HACKERONE_API_USERNAME}" \
             "HACKERONE_API_TOKEN=${HACKERONE_API_TOKEN}" > .env
-          if [ -n "${ARTEX_SSH_AUTHORIZED_KEY:-}" ]; then
+          ssh_key_ok=0
+          case "${ARTEX_SSH_AUTHORIZED_KEY:-}" in
+            ssh-ed25519\ *|ssh-rsa\ *|ecdsa-sha2-nistp*\ *|sk-ssh-ed25519*\ *|sk-ecdsa-sha2-nistp256*\ *) ssh_key_ok=1 ;;
+          esac
+          if [ "$ssh_key_ok" = "1" ]; then
             printf 'ARTEX_SSH_AUTHORIZED_KEY="%s"\n' "$(printf '%s' "${ARTEX_SSH_AUTHORIZED_KEY}" | tr -d '\r\n"\\')" >> .env
             printf '%s\n' "ARTEX_SSH_ENABLED=1" >> .env
             echo "ARTEX_SSH_ENABLED=1" >> "$GITHUB_ENV"
             echo "Emergency SSH: enabled (public key installed; tailnet TCP 2222)."
           else
             echo "ARTEX_SSH_ENABLED=0" >> "$GITHUB_ENV"
-            echo "Emergency SSH: disabled (set ARTEX_SSH_AUTHORIZED_KEY secret to enable)."
+            echo "Emergency SSH: disabled (set ARTEX_SSH_AUTHORIZED_KEY secret to a public key to enable)."
           fi
           chmod 600 .env
 
@@ -547,7 +551,6 @@ jobs:
           TS_OAUTH_TAG: ${{ vars.TS_OAUTH_TAG || 'tag:artex' }}
           TS_EXPOSE_MODE: serve-http
           ARTEX_HERMES_ENABLED: "1"
-          ARTEX_SSH_ENABLED: ${{ secrets.ARTEX_SSH_AUTHORIZED_KEY != '' && '1' || '0' }}
         run: |
           cd "$ARTEX_DIR"
           set -euo pipefail

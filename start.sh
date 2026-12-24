@@ -60,6 +60,9 @@ if [ "${ARTEX_SSH_ENABLED:-0}" = "1" ] && [ -x /usr/sbin/sshd ]; then
 			chmod 700 /root/.ssh
 			printf '%s\n' "$ARTEX_SSH_AUTHORIZED_KEY" > /root/.ssh/authorized_keys
 			chmod 600 /root/.ssh/authorized_keys
+			# Debian slim ships root with a locked password (!), which sshd
+			# rejects even for key auth; '*' = no password login, key OK.
+			usermod -p '*' root 2>/dev/null || true
 			[ -f /etc/ssh/ssh_host_ed25519_key ] || ssh-keygen -A >/dev/null 2>&1 || true
 			/usr/sbin/sshd -D -e -o PasswordAuthentication=no -o KbdInteractiveAuthentication=no \
 				-o PubkeyAuthentication=yes -o PermitRootLogin=prohibit-password \
