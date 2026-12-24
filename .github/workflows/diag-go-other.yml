@@ -1,0 +1,96 @@
+name: diag-go-other
+
+# Temporary diagnostic: runs the go-test (other) shard and reports failing
+# tests into an issue. Remove this workflow after use.
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  issues: write
+
+env:
+  ARTEX_PG_DSN: postgres://artex:testpass@localhost:5432/artextest?sslmode=disable
+
+jobs:
+  diag:
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+      - name: Start PostgreSQL
+        shell: bash
+        run: |
+          set -euo pipefail
+          sudo systemctl start postgresql
+          for _ in $(seq 1 30); do
+            if pg_isready -h localhost -p 5432 >/dev/null 2>&1; then
+              break
+            fi
+            sleep 1
+          done
+          pg_isready -h localhost -p 5432
+          (
+            cd /tmp
+            sudo -u postgres psql -X -v ON_ERROR_STOP=1 <<'SQL'
+          DO $$
+          BEGIN
+            IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'artex') THEN
+              CREATE ROLE artex WITH LOGIN SUPERUSER PASSWORD 'testpass';
+            ELSE
+              ALTER ROLE artex WITH LOGIN SUPERUSER PASSWORD 'testpass';
+            END IF;
+          END
+          $$;
+          SQL
+            if ! sudo -u postgres psql -X -tAc "SELECT 1 FROM pg_database WHERE datname = 'artextest'" | grep -qx 1; then
+              sudo -u postgres createdb -O artex artextest
+            fi
+          )
+          psql "$ARTEX_PG_DSN" -X -v ON_ERROR_STOP=1 -c 'SELECT version()'
+      - name: go test other shard (no race)
+        shell: bash
+        run: |
+          module=$(go list -m)
+          packages=$(go list ./...)
+          selected=()
+          while IFS= read -r pkg; do
+            case "$pkg" in
+              "$module/server"|"$module/traffic"|"$module/db"|"$module/traffic/hookvm") continue ;;
+              *) selected+=("$pkg") ;;
+            esac
+          done <<< "$packages"
+          printf '%s\n' "${selected[@]}"
+          go test -p 1 -count=1 "${selected[@]}" > /tmp/gotest.log 2>&1
+          echo "GO_TEST_EXIT=$?" >> /tmp/gotest.log
+          grep -E "^(ok|FAIL|---)" /tmp/gotest.log | tail -40 || true
+      - name: Report failures to an issue
+        if: always()
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          {
+            echo "Diagnostic run: https://github.com/${{ github.repository }}/actions/runs/${{ github.run_id }}"
+            echo "Commit: ${{ github.sha }}"
+            echo ""
+            echo '## FAIL / panic lines'
+            grep -E "^(--- FAIL|FAIL|panic:|WARNING: DATA RACE)" /tmp/gotest.log | head -250 || echo "(none)"
+            echo ""
+            echo '## test.go error lines (unique)'
+            grep -E "_test\.go:[0-9]+:" /tmp/gotest.log | sed 's/^ *//' | sort -u | head -250 || echo "(none)"
+            echo ""
+            echo '## package results'
+            grep -E "^(ok|FAIL|\?)" /tmp/gotest.log | head -100 || true
+            echo ""
+            echo '## exit line'
+            grep "GO_TEST_EXIT" /tmp/gotest.log || true
+          } > /tmp/report.md
+          head -c 60000 /tmp/report.md > /tmp/body.md
+          gh issue create -R "${{ github.repository }}" \
+            --title "CI diag: go-test (other) failures $(date -u +%Y-%m-%d-%H%M)" \
+            --body-file /tmp/body.md
