@@ -167,7 +167,7 @@ RUN set -eux; \
 # (code + seeded data + tool store) and copied into the ARTEX runtime image, so
 # Hermes and ARTEX share one container. At runtime HERMES_HOME points at
 # /app/data/hermes (persisted by the Drive snapshot) and Hermes runs as root.
-FROM python:3.12-slim-bookworm@sha256:44cf1793efa7c7a476bb0f2cff81443f4a072c90c1cb127e2924933daa3e8c64 AS hermes_install
+FROM python:3.12-slim-bookworm@sha256:632b142d1919e68b62ff253ce73cec78dc0ea7ae7809f096f50e36311ac3d0b2 AS hermes_install
 ARG HERMES_COMMIT=3158e0779add50282a6fa69e16e4eb2a26a9a623
 RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates curl git tar xz-utils \
     && rm -rf /var/lib/apt/lists/*
@@ -181,7 +181,7 @@ RUN curl -fsSL https://hermesagent.com/install.sh -o /tmp/hermes-install.sh \
  && test -f /opt/hermes/home/config.yaml
 
 # ---------------------------------------------------------------- runtime ---
-FROM python:3.12-slim-bookworm@sha256:44cf1793efa7c7a476bb0f2cff81443f4a072c90c1cb127e2924933daa3e8c64
+FROM python:3.12-slim-bookworm@sha256:632b142d1919e68b62ff253ce73cec78dc0ea7ae7809f096f50e36311ac3d0b2
 ARG TARGETARCH
 # Common tools: ripgrep / curl / vim, plus a set of recon staples (add/remove as needed).
 RUN apt-get update && apt-get install -y --no-install-recommends \
