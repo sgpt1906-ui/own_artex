@@ -11,6 +11,7 @@ Self-hosted multi-agent offensive security. A planner explores, workers run real
 and every finding stays bound to the assets and HTTP traffic that prove it.
 
 [![Release](https://badgen.net/github/release/BaaRai/ARTEX?label=release&color=6b34db)](https://github.com/BaaRai/ARTEX/releases)
+[![Downloads](https://img.shields.io/github/downloads/BaaRai/ARTEX/total?color=6b34db)](https://github.com/BaaRai/ARTEX/releases)
 [![License](https://img.shields.io/github/license/BaaRai/ARTEX?color=6b34db)](LICENSE)
 [![X](web/public/x-badge.svg)](https://x.com/racem_m3lm)
 [![CI](https://github.com/BaaRai/ARTEX/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/BaaRai/ARTEX/actions/workflows/ci.yml)
@@ -597,7 +598,7 @@ The opt-in overlay starts the digest-pinned `ghidra-headless-rest` image on an i
 `internal: true` Compose network (no host port, no outbound egress, `read_only`, `cap_drop: ALL`,
 `no-new-privileges`, `pids_limit`/`mem_limit`/`cpus`) and attaches `artex` to both `default` and
 `ghidra-internal` (`ARTEX_GHIDRA_URL=http://ghidra:9090`). Without the overlay nothing changes and
-the tools report that the service is not configured. See [`docs/ghidra.md`](docs/ghidra.md) for the
+no agent is given these tools. See [`docs/ghidra.md`](docs/ghidra.md) for the
 trust boundary, tool list, resource use and troubleshooting.
 
 ### Option 3: prebuilt binaries (Releases)
@@ -631,7 +632,7 @@ Requires Node.js >= 20.9 (Node 22 LTS recommended; the frontend uses Next.js 16)
 
 ```bash
 cd web && npm ci && npm run build:static && cd ..
-cp -r web/out server/webui/dist
+rm -rf server/webui/dist && mkdir -p server/webui && cp -r web/out server/webui/dist
 CGO_ENABLED=0 go build -tags embedui -o artex ./cmd/artex
 ./start.sh
 ```
@@ -676,6 +677,8 @@ runtime supports it.
 "Ollama", default base URL `http://127.0.0.1:11434/v1`). Optional:
 `ARTEX_LLM_PROVIDER` (`anthropic | openai | openai-responses | ollama | bedrock-gateway`), `ARTEX_LLM_MODEL`,
 `ARTEX_LLM_BASE_URL`, `ARTEX_LLM_PROXY`. The model list and the connection test only reach public addresses; to test a local server, add its exact `host:port` to `ARTEX_LLM_PRIVATE_ENDPOINTS` (comma-separated, for example `host.docker.internal:11434`). On a self-hosted model, see [docs/local-models.md](docs/local-models.md) for the four settings that decide whether a task can finish by proof.
+
+See [LLM data retention](docs/llm-data-retention.md) for what ARTEX stores and how to remove it.
 
 **Base URL gotcha**: for the Anthropic format, enter the host **without** `/v1` (for example
 `https://api.anthropic.com`); ARTEX appends `/v1/messages`. OpenAI-format providers append
@@ -796,6 +799,10 @@ again as it answers normally. `ARTEX_TARGET_BACKOFF=off` turns this off. When a 
 says so; at 1600 the command is stopped. A new route starts the count again. A host that answers
 every unknown path with the same page counts as "not found". `ARTEX_NOT_FOUND_STORM` sets the 400,
 and `off` turns the detection off.
+
+**CTF / lab mode (opt-in per task)**: `"task_mode": "ctf"`, or **CTF / lab** in the task form, turns
+the pacing rules for production targets off for one task on an isolated target you own. Scope,
+network policy, credential handling and the sandbox stay. See [docs/ctf-mode.md](docs/ctf-mode.md).
 
 **Tool hints (on by default, with traffic capture)**: when a worker does by hand in Bash what a
 compiled tool does exactly, the result of the command names the tool. Three different requests that
@@ -1163,7 +1170,7 @@ cp -r <extracted dir>/skills ./ && cp <extracted dir>/artex ./
 ```bash
 git pull
 cd web && npm ci && npm run build:static && cd ..
-cp -r web/out server/webui/dist
+rm -rf server/webui/dist && mkdir -p server/webui && cp -r web/out server/webui/dist
 CGO_ENABLED=0 go build -tags embedui -o artex ./cmd/artex
 # restart ./start.sh
 ```
