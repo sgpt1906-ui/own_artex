@@ -57,27 +57,20 @@ def maybe_sudo() -> list[str]:
     return []
 
 
-# Absolute symlink targets restore tolerates. Creating a symlink cannot by
-# itself write outside the tree, and members may never traverse one (enforced
-# in _check_tar_member), so these system/runtime prefixes are safe to keep:
-# Hermes tool store, in-tree /app links, and system bin/lib paths that
-# agent-created venvs and toolchains legitimately point at
-# (e.g. data/tasks/N/.venv/bin/python3 -> /usr/local/bin/python3).
-ALLOWED_ABS_SYMLINK_PREFIXES = (
-    "/opt/hermes/",
-    "/app/data/",
-    "/app/keys/",
-    "/app/skills/",
-    "/usr/local/bin/",
-    "/usr/local/lib/",
-    "/usr/local/go/",
-    "/usr/bin/",
-    "/bin/",
-    "/usr/sbin/",
-    "/sbin/",
-    "/lib/",
-    "/lib64/",
-)
+# Absolute symlink targets restore refuses. Snapshots are our own
+# age-encrypted archives, and agents legitimately create absolute symlinks
+# all over the filesystem (venvs -> /usr/local/bin/python3, Chromium profile
+# SingletonSocket -> /tmp/..., tool installs -> /opt/...), so an allowlist
+# keeps bricking restore on the next new prefix. Creating a symlink cannot
+# by itself write outside the tree — the write-through guard in
+# _check_tar_member (no member may traverse an earlier symlink) is what
+# prevents extraction escapes — so the policy is a denylist of sensitive
+# system roots instead. Absolute hardlinks stay rejected outright in
+# _check_tar_member: a hardlink actually imports the target inode's content.
+BLOCKED_ABS_SYMLINK_PREFIXES = ("/proc/", "/sys/", "/dev/", "/run/", "/etc/")
+# Exact/prefix exceptions inside blocked roots that tools legitimately use.
+ABS_SYMLINK_EXCEPTIONS = ("/dev/null", "/dev/stdin", "/dev/stdout", "/dev/stderr")
+ABS_SYMLINK_EXCEPTION_PREFIXES = ("/etc/alternatives/",)
 
 # Directories never included in snapshots (regenerable / high-churn logs).
 # The unchanged-save fingerprint prunes exactly the same paths as tar, so a
@@ -153,7 +146,14 @@ def _combine_fingerprint(*parts: str) -> str:
 
 
 def _allowed_abs_symlink_target(link: str) -> bool:
-    return any(link.startswith(p) for p in ALLOWED_ABS_SYMLINK_PREFIXES)
+    if link in ABS_SYMLINK_EXCEPTIONS:
+        return True
+    if any(link.startswith(p) for p in ABS_SYMLINK_EXCEPTION_PREFIXES):
+        return True
+    blocked_roots = {p.rstrip("/") for p in BLOCKED_ABS_SYMLINK_PREFIXES}
+    if link.rstrip("/") in blocked_roots:
+        return False
+    return not any(link.startswith(p) for p in BLOCKED_ABS_SYMLINK_PREFIXES)
 
 
 def _member_ancestor_symlink(name: str, symlinks: set[str]) -> str | None:
@@ -169,9 +169,10 @@ def _check_tar_member(member: tarfile.TarInfo, symlinks: set[str]) -> None:
     """Reject unsafe members; record symlinks seen so far in `symlinks`.
 
     A member may never be extracted *through* an earlier symlink (that would
-    let a later entry write outside the tree via an allowed absolute target),
-    symlink targets may not contain "..", and absolute targets are allowed
-    only under ALLOWED_ABS_SYMLINK_PREFIXES (symlinks only, never hardlinks).
+    let a later entry write outside the tree via an absolute target),
+    symlink targets may not contain "..", and absolute targets are refused
+    only under the sensitive roots in BLOCKED_ABS_SYMLINK_PREFIXES
+    (symlinks only — absolute hardlinks are always refused).
     """
     name = member.name
     if name.startswith("/") or ".." in Path(name).parts:
@@ -184,9 +185,9 @@ def _check_tar_member(member: tarfile.TarInfo, symlinks: set[str]) -> None:
         if ".." in Path(link).parts:
             raise RuntimeError(f"Unsafe tar symlink target rejected: {name!r} -> {link!r}")
         if link.startswith("/"):
-            # Hermes venvs link to /opt/hermes; task fixtures may link to
-            # /app/... container paths; agent venvs/toolchains link into
-            # system bin/lib dirs. Those are expected runtime content.
+            # Agent-created absolute symlinks are expected runtime content
+            # (venvs, tool installs, browser profile locks); only sensitive
+            # system roots are refused — see BLOCKED_ABS_SYMLINK_PREFIXES.
             if not (member.issym() and _allowed_abs_symlink_target(link)):
                 raise RuntimeError(f"Unsafe tar symlink target rejected: {name!r} -> {link!r}")
         if member.issym():
