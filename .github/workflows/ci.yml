@@ -395,15 +395,7 @@ jobs:
       - name: go vet (chartcheck)
         working-directory: deploy/helm/test/chartcheck
         run: go vet ./...
-      - run: |
-          rc=0
-          bash deploy/helm/test/check.sh > "$RUNNER_TEMP/helm-out.txt" 2>&1 || rc=$?
-          tail -5 "$RUNNER_TEMP/helm-out.txt"
-          grep -E '^FAIL:' "$RUNNER_TEMP/helm-out.txt" | head -10 | while IFS= read -r l; do
-            esc=$(printf '%s' "$l" | sed 's/%/%25/g; s/\r/%0D/g; s/\n/%0A/g' | cut -c1-400)
-            echo "::error title=helm-check::$esc"
-          done
-          exit "$rc"
+      - run: bash deploy/helm/test/check.sh
         env:
           OUT: ${{ runner.temp }}/helm-check
       # The renders, logs and recorded requests, without the binary and schemas.
