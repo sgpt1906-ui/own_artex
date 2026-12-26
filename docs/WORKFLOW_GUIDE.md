@@ -95,7 +95,8 @@ outside `/app/data`, `/app/keys`, `/app/skills`. Container = fresh on every sess
   save errors, HackerOne verdict, power-up and toolchain status. The same
   summary is appended to the GitHub run summary at teardown.
 - **Alerts (optional, best-effort):** configure any of —
-  `ARTEX_ALERT_WEBHOOK_URL` (secret; receives POST JSON), Telegram
+  `ARTEX_ALERT_WEBHOOK_URL` (secret; receives POST JSON), phone push via
+  ntfy (`ARTEX_NTFY_TOPIC` secret; see `docs/BOUNTY_SESSION.md`), Telegram
   (`ARTEX_ALERT_TELEGRAM_BOT_TOKEN` secret + `ARTEX_ALERT_TELEGRAM_CHAT_ID`
   var/secret), or SMTP email (`ARTEX_ALERT_SMTP_HOST/PORT` vars,
   `ARTEX_ALERT_SMTP_USERNAME/PASSWORD` secrets, `ARTEX_ALERT_EMAIL_FROM/TO`

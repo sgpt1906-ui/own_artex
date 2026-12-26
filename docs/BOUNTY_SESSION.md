@@ -133,3 +133,33 @@ apply on every submit regardless of agent instructions.
 - **Audit:** `h1` action `submissions` shows the ledger (queue, policy,
   submitted reports); `sync_reports` at every session start refreshes
   triage states so submitted keys are never re-sent.
+
+## Phone push (ntfy) — true lock-screen notifications
+
+ARTEX's built-in notifications are in-app only; for real phone push the
+session also publishes to an [ntfy](https://ntfy.sh) topic (free, no
+account; apps on Android/iOS/Play/F-Droid). Setup is operator-side, once:
+
+1. Pick a long random topic, e.g. `artex-` + 32 hex chars. **Treat it like
+   a password** — anyone who knows it can publish to and subscribe to it.
+2. Set GitHub secret `ARTEX_NTFY_TOPIC` to that topic (optionally secret
+   `ARTEX_NTFY_TOKEN` + var/secret `ARTEX_NTFY_BASE_URL` for a self-hosted
+   ntfy server; default base is `https://ntfy.sh`).
+3. Install the ntfy app and subscribe to the same topic.
+
+Wiring: the workflow writes the three vars into the session `.env` and the
+ARTEX container environment, and passes them to the host-side alert steps.
+Delivery points (all best-effort, alongside Slack — a push outage never
+fails a submission or a session):
+
+- `h1` successful submissions: short push (program, title, severity, report
+  URL; `push_posted` in the ledger) — the full report still goes to Slack.
+- `h1` `notify_slack` / `notify_operator`: same message as the Slack ping,
+  priority high.
+- Host `alert_notify.py` channel `push`: session-failure alerts (priority
+  by severity).
+
+Without `ARTEX_NTFY_TOPIC`, push actions report `push_configured: false`
+and everything else is unaffected. On iOS, instant delivery works through
+the ntfy.sh relay; a self-hosted server may deliver with delay on iOS
+(Android is instant either way, battery-whitelist the app for reliability).
