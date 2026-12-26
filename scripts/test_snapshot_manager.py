@@ -98,5 +98,58 @@ class DescriptorTest(unittest.TestCase):
         self.assertEqual(d["sha256"], "c" * 64)
 
 
+class SafeTarTest(unittest.TestCase):
+    def _write_tar(self, members):
+        import tarfile
+
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        path = Path(tmp.name) / "test.tar"
+        with tarfile.open(path, "w") as tf:
+            for name, link in members:
+                ti = tarfile.TarInfo(name)
+                if link is not None:
+                    ti.type = tarfile.SYMTYPE
+                    ti.linkname = link
+                else:
+                    ti.size = 0
+                tf.addfile(ti)
+        return path
+
+    def test_allows_system_venv_absolute_symlink(self):
+        # Regression: an agent venv under data/tasks links to the system
+        # python; restore used to reject it and brick the snapshot.
+        p = self._write_tar([
+            ("data/tasks/29/i8583/.venv/bin/python3", "/usr/local/bin/python3"),
+            ("data/tasks/29/i8583/.venv/bin/python", "/usr/local/bin/python3"),
+        ])
+        sm.verify_safe_tar(p)  # must not raise
+
+    def test_allows_existing_runtime_prefixes(self):
+        p = self._write_tar([
+            ("data/hermes/x", "/opt/hermes/tool/bin/x"),
+            ("data/tasks/fixture", "/app/data/other"),
+        ])
+        sm.verify_safe_tar(p)
+
+    def test_rejects_absolute_symlink_to_sensitive_path(self):
+        p = self._write_tar([("data/evil", "/etc/shadow")])
+        with self.assertRaises(RuntimeError):
+            sm.verify_safe_tar(p)
+
+    def test_rejects_member_through_symlink(self):
+        p = self._write_tar([
+            ("data/evil", "/usr/local/bin"),
+            ("data/evil/pwned", None),
+        ])
+        with self.assertRaises(RuntimeError):
+            sm.verify_safe_tar(p)
+
+    def test_rejects_parent_traversal_symlink(self):
+        p = self._write_tar([("data/evil", "../../etc/passwd")])
+        with self.assertRaises(RuntimeError):
+            sm.verify_safe_tar(p)
+
+
 if __name__ == "__main__":
     unittest.main()
