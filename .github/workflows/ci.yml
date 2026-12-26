@@ -512,6 +512,7 @@ jobs:
       - run: python3 scripts/test_session_status.py
       - run: python3 scripts/test_alert_notify.py
       - run: python3 scripts/test_h1_notify.py
+      - run: python3 scripts/test_powerup_autonomy.py
       - run: python3 scripts/test_xbow_bench.py
       - run: python3 -m unittest discover -s scripts -p 'test_assessment_waf_check.py' -v
       - run: python3 -m unittest discover -s scripts/benchmark -p 'test_*.py' -v
