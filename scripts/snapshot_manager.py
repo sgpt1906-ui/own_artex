@@ -57,7 +57,27 @@ def maybe_sudo() -> list[str]:
     return []
 
 
-ALLOWED_ABS_SYMLINK_PREFIXES = ("/opt/hermes/", "/app/data/", "/app/keys/", "/app/skills/")
+# Absolute symlink targets restore tolerates. Creating a symlink cannot by
+# itself write outside the tree, and members may never traverse one (enforced
+# in _check_tar_member), so these system/runtime prefixes are safe to keep:
+# Hermes tool store, in-tree /app links, and system bin/lib paths that
+# agent-created venvs and toolchains legitimately point at
+# (e.g. data/tasks/N/.venv/bin/python3 -> /usr/local/bin/python3).
+ALLOWED_ABS_SYMLINK_PREFIXES = (
+    "/opt/hermes/",
+    "/app/data/",
+    "/app/keys/",
+    "/app/skills/",
+    "/usr/local/bin/",
+    "/usr/local/lib/",
+    "/usr/local/go/",
+    "/usr/bin/",
+    "/bin/",
+    "/usr/sbin/",
+    "/sbin/",
+    "/lib/",
+    "/lib64/",
+)
 
 # Directories never included in snapshots (regenerable / high-churn logs).
 # The unchanged-save fingerprint prunes exactly the same paths as tar, so a
@@ -136,23 +156,48 @@ def _allowed_abs_symlink_target(link: str) -> bool:
     return any(link.startswith(p) for p in ALLOWED_ABS_SYMLINK_PREFIXES)
 
 
+def _member_ancestor_symlink(name: str, symlinks: set[str]) -> str | None:
+    parts = Path(name).parts
+    for i in range(1, len(parts)):
+        ancestor = "/".join(parts[:i])
+        if ancestor in symlinks:
+            return ancestor
+    return None
+
+
+def _check_tar_member(member: tarfile.TarInfo, symlinks: set[str]) -> None:
+    """Reject unsafe members; record symlinks seen so far in `symlinks`.
+
+    A member may never be extracted *through* an earlier symlink (that would
+    let a later entry write outside the tree via an allowed absolute target),
+    symlink targets may not contain "..", and absolute targets are allowed
+    only under ALLOWED_ABS_SYMLINK_PREFIXES (symlinks only, never hardlinks).
+    """
+    name = member.name
+    if name.startswith("/") or ".." in Path(name).parts:
+        raise RuntimeError(f"Unsafe tar member path rejected: {name!r}")
+    through = _member_ancestor_symlink(name, symlinks)
+    if through is not None:
+        raise RuntimeError(f"Unsafe tar member through symlink rejected: {name!r} via {through!r}")
+    if member.issym() or member.islnk():
+        link = member.linkname
+        if ".." in Path(link).parts:
+            raise RuntimeError(f"Unsafe tar symlink target rejected: {name!r} -> {link!r}")
+        if link.startswith("/"):
+            # Hermes venvs link to /opt/hermes; task fixtures may link to
+            # /app/... container paths; agent venvs/toolchains link into
+            # system bin/lib dirs. Those are expected runtime content.
+            if not (member.issym() and _allowed_abs_symlink_target(link)):
+                raise RuntimeError(f"Unsafe tar symlink target rejected: {name!r} -> {link!r}")
+        if member.issym():
+            symlinks.add(name.rstrip("/"))
+
+
 def verify_safe_tar(archive: Path) -> None:
+    symlinks: set[str] = set()
     with tarfile.open(archive, "r:*") as tf:
         for member in tf.getmembers():
-            name = member.name
-            if name.startswith("/") or ".." in Path(name).parts:
-                raise RuntimeError(f"Unsafe tar member path rejected: {name!r}")
-            if member.issym() or member.islnk():
-                link = member.linkname
-                if ".." in Path(link).parts:
-                    raise RuntimeError(f"Unsafe tar symlink target rejected: {name!r} -> {link!r}")
-                if link.startswith("/"):
-                    # Hermes venvs under data/hermes/installs link to the image
-                    # tool store under /opt/hermes; task input fixtures under
-                    # data/tasks may symlink to /app/data/... container paths.
-                    # Those prefixes are expected runtime content; reject others.
-                    if not (member.issym() and _allowed_abs_symlink_target(link)):
-                        raise RuntimeError(f"Unsafe tar symlink target rejected: {name!r} -> {link!r}")
+            _check_tar_member(member, symlinks)
 
 
 def rclone_base(rclone_cfg: Path) -> list[str]:
@@ -1099,18 +1144,12 @@ def _extract_direct_gz_stream(fileobj, extract_dir: Path, *, clear_root: bool = 
     import gzip
     manifest = None
     prepared = False
+    symlinks: set[str] = set()
     with gzip.GzipFile(fileobj=fileobj) as gz:
         with tarfile.open(fileobj=gz, mode="r|") as tf:
             for member in tf:
                 name = member.name
-                if name.startswith("/") or ".." in Path(name).parts:
-                    raise RuntimeError(f"Unsafe tar member path rejected: {name!r}")
-                if member.issym() or member.islnk():
-                    link = member.linkname
-                    if ".." in Path(link).parts:
-                        raise RuntimeError(f"Unsafe tar symlink target rejected: {name!r} -> {link!r}")
-                    if link.startswith("/") and not (member.issym() and _allowed_abs_symlink_target(link)):
-                        raise RuntimeError(f"Unsafe tar symlink target rejected: {name!r} -> {link!r}")
+                _check_tar_member(member, symlinks)
                 if name == "manifest.json":
                     fobj = tf.extractfile(member)
                     if fobj is None:
