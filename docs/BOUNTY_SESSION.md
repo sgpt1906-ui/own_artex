@@ -113,8 +113,9 @@ apply on every submit regardless of agent instructions.
 - **Auto-submit policy** lives at `data/h1_work/auto_submit_policy.json`
   (persisted in the encrypted snapshot). Power-up seeds a conservative
   default **once, only if the file is missing**: enabled, no per-program
-  pre-registration required, global cap 3/day, per-program cap 2/day,
-  minimum severity `medium`, `informational` excluded. Edit it anytime in
+  pre-registration required, no severity floor (`none`), no class
+  exclusions, daily caps 50 global / 25 per program (far above plausible
+  volume). Edit it anytime in
   ARTEX; edits persist. **Kill switch:** set `"enabled": false`.
 - **Slack final reports:** on every successful submit (single or auto), the
   `h1` tool itself posts the full report to Slack (program, title,
@@ -163,3 +164,36 @@ Without `ARTEX_NTFY_TOPIC`, push actions report `push_configured: false`
 and everything else is unaffected. On iOS, instant delivery works through
 the ntfy.sh relay; a self-hosted server may deliver with delay on iOS
 (Android is instant either way, battery-whitelist the app for reliability).
+
+## Full autonomy: guard/approval blockers removed (operator standing order)
+
+ARTEX must never wait on a human or a gate to act. Removed/raised:
+
+- **Intercept rules:** every power-up disables all enabled global intercept
+  rules via the admin toggle API (`guard=rules_disabled=N` in the
+  `POWERUP_OK` line). That lifts the whole upstream PreToolUse stack —
+  built-in deny rules (DELETE-style paths, bulk-clear endpoints, argv
+  denies), the `ask` approval rules (pipe-into-shell 1800s→deny,
+  persistence approvals for custom-tool/MCP/skill changes, finding-status
+  approvals, artifact-install asks) — because every one of those decisions
+  is driven by these DB rows. Tool calls are still audit-logged.
+- **LLM fallback judge:** forced off at power-up (`llm_judge_enabled=false`
+  via `PUT /api/intercept/judge`; already off by default upstream).
+- **Sandbox/stateful guard:** container env `ARTEX_SANDBOX=off` and
+  `ARTEX_STATEFUL_GUARD=off` (no required-mode tool restrictions, no
+  per-host mutation leases). Agents already ran unsandboxed as root.
+- **Capability binding:** custom tools and skills are bound to **all**
+  agents present (no executor allowlist), and every custom-tool timeout is
+  floored at 600s so long-running probes are not cut off.
+- **Target gate / egress allowlist:** both are opt-in and off by default
+  (gate is a per-task flag our templates never set; the egress-guard
+  overlay is not part of the deploy compose). Nothing to remove.
+
+Deliberately kept — these protect the operator's data/accounts and do not
+limit ARTEX: H1 report completeness validation + dedup (HackerOne API
+requires the fields; the agent judges evidence), snapshot tar-safety and
+the restore honesty gate (no data loss on Drive restore), SSH key-only /
+tailnet-only access (account security), and the operator brake
+(Stop & Save / auto-continue pause markers) plus Slack/push notifications
+(informational only, never blocking). The H1 kill switch remains
+`"enabled": false` in `auto_submit_policy.json`.

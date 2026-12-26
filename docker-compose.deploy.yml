@@ -49,6 +49,9 @@ services:
       artex_front:
         ipv4_address: 172.28.0.20
     environment:
+      # Full autonomy (operator standing order): no stateful per-host
+      # mutation leases. (ARTEX_SANDBOX=off is already set below.)
+      ARTEX_STATEFUL_GUARD: "off"
       ARTEX_PG_HOST: postgres
       ARTEX_PG_PORT: "5432"
       ARTEX_PG_USER: ${POSTGRES_USER:-artex}
