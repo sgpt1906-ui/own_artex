@@ -145,6 +145,28 @@ class SafeTarTest(unittest.TestCase):
         with self.assertRaises(RuntimeError):
             sm.verify_safe_tar(p)
 
+    def test_allows_tmp_chromium_singleton_symlink(self):
+        # Regression (run 51953028168): Chromium profile lock inside a task
+        # workspace points at a per-run /tmp socket dir.
+        p = self._write_tar([
+            ("data/tasks/27/i10096/prof3/SingletonSocket",
+             "/tmp/org.chromium.Chromium.NZ2T95/SingletonSocket"),
+        ])
+        sm.verify_safe_tar(p)  # must not raise
+
+    def test_allows_tool_and_devnull_symlinks(self):
+        p = self._write_tar([
+            ("data/tasks/x/tool", "/opt/bbot/bin/bbot"),
+            ("data/tasks/x/null", "/dev/null"),
+        ])
+        sm.verify_safe_tar(p)
+
+    def test_rejects_proc_and_dev_targets(self):
+        for target in ("/proc/self/environ", "/dev/sda", "/run/secrets/x"):
+            p = self._write_tar([("data/evil", target)])
+            with self.assertRaises(RuntimeError, msg=target):
+                sm.verify_safe_tar(p)
+
     def test_rejects_parent_traversal_symlink(self):
         p = self._write_tar([("data/evil", "../../etc/passwd")])
         with self.assertRaises(RuntimeError):
