@@ -138,11 +138,14 @@ not forked), so a normal `git merge` does not work. Instead we sync by
 
 1. `git fetch upstream main` (remote `BaaRai/ARTEX`).
 2. The sync baseline is the upstream commit this repo last matched.
-   Current baseline: `5f504c42` (2026-12-24) — see `UPSTREAM.md`.
+   Current baseline: `46ab87a8b` (2026-12-26) — see `UPSTREAM.md`.
 3. Apply `git diff <baseline> upstream/main` onto this repo
    (`git apply`). Files your layer customised are merged by hand if needed
-   (so far only `.github/workflows/ci.yml` and `scripts/posture_check.py`
-   overlap; both keep their custom changes).
+   (overlaps so far: `.github/workflows/ci.yml`, `Dockerfile`,
+   `.gitignore`, `.dockerignore` — 3-way merged, custom deltas kept;
+   `scripts/posture_check.py` is also locally modified). **Never sync from
+   codeload tarballs** — upstream `export-ignore` drops `.github/**` and
+   dotfiles from archives; use git trees (`ls-tree` blob ids) as truth.
 4. Run Python tests + workflow lint, update `UPSTREAM.md` and this guide's
    appendix, commit, push, merge.
 
@@ -530,3 +533,121 @@ notify redactions. Full commit list:
 - `5504a1be` feat(jepa): add opt-in gated residual predictor (#1715)
 - `e097dbbc` fix(jepa): filter generic new-route noise and buffer transition archive (#1700)
 - `dda63704` chore(postgres): smooth checkpoint disk writes (#1701)
+
+
+## Appendix: upstream sync of 2026-12-26 (baseline `5f504c42` → `46ab87a8b`)
+
+103 upstream commits integrated (508 files: 339 modified, 169 added,
+0 deleted). Headline themes: intercept fail-closed hardening (tmux/find/
+flock/lwp-request matching), agent capabilities (py_exec persistent
+interpreter, stall escalation + dead-end memory, JSON-contract probing,
+per-host attack state, variant sweeping, CTF mode), findings clean-room
+re-verification, sandbox upstream proxy + Kubernetes capture chain,
+planner passive signals, Ghidra/Dreamer completion, web accessibility
+labels, dependency digest bumps. Hand-merges: `.github/workflows/ci.yml`,
+`Dockerfile`, `.gitignore`, `.dockerignore` (see `UPSTREAM.md`).
+Full commit list:
+
+- `3c7e47222` feat(engine): stop work on hosts that ban this client (#2175)
+- `78c11bb3b` fix(traffic): bound the bodies the stagnation tracker keeps (#2177)
+- `520579775` fix(sidequestion): count replayed thinking payloads in the input estimate (#2144)
+- `f95dfe9dd` fix(server): remove the temporary files of a workspace upload (#2146)
+- `e8da3386d` fix(chatbridge): mask a credential that contains another one whole (#2147)
+- `4ae5c8bc2` fix(enrich): decode page titles from the declared charset (#2148)
+- `d43c5e29b` fix(hookvm): check the size of json.Marshal before it runs (#2149)
+- `9008d477c` fix(traffic): import WebSocket entries from a HAR (#2151)
+- `9e7892eab` fix(server): validate finite in-range triageMinConfidence values (#2155)
+- `cc55cf484` fix(server): honor explicit gzip q=0 over wildcard and case-insensitive q-params in Accept-Encoding (#2156)
+- `5fd9f476d` fix(release): respect Markdown heading spacing in changelog sections (#2157)
+- `1a099709b` fix(exportverify): accept io.EOF on full tail read in preflight (#2165)
+- `a25ca53c8` fix(mcphttp): parse SSE Content-Type media type case-insensitively (#2166)
+- `86ec5e003` fix(compose): pass stateful guard, lease TTL and task extra hosts (#2169)
+- `f64e41681` fix: ignore .env variants in git and Docker builds (#2170)
+- `ae78eb4ee` test(compose): render documented overlays in CI (#2172)
+- `aad7e64aa` feat(agent): sweep variants of confirmed findings and measure the source read (#2183)
+- `ffa8a89ae` feat(agent): probe JSON contracts, steady timing checks and coverage epochs (#2182)
+- `637bdd63f` feat(agent): add headless_renderer chain rule for server-side renderers (#2191)
+- `9fcfc19e7` feat(findings): clean-room re-verification, better duplicate proofs and report checks (#2184)
+- `8586e5c6b` Keep restored blob directories private and omit rendered Compose config from test logs (#2186)
+- `636fd9d44` fix(intercept): keep the resolver cache to a bound (#2192)
+- `ae4169ff2` fix(server): parse Authorization Bearer scheme case-insensitively (#2196)
+- `693787d7b` fix(jepa): accept io.EOF on full ReadAt in trimIncompleteArchiveTail (#2197)
+- `24651a5a0` fix(i18n): catch broken formatting spans in translations (#2158)
+- `3b5312546` fix(web): keep long confirmation dialogs within the viewport (#2159)
+- `e3af77845` fix(agent): correct probe_body_contract labels and epoch resets (#2203)
+- `45c546cef` fix(web): distinguish selected preferences in dark Brutalist (#2161)
+- `2fafadcec` fix(web): restore other preferences when one appearance cookie is malformed (#2162)
+- `6ea633896` fix(web): keep footnote links within their Markdown document (#2163)
+- `704b0a91f` fix(extension): add popup language, title and announced errors (#2171)
+- `42e232c91` docs(readme): create server/webui before copying the frontend build (#2178)
+- `9737b1342` fix(web): label LLM records toolbar and pagination controls (#2179)
+- `e57141cee` fix(web): label commands controls (#2180)
+- `2b75559ca` fix(web): keep long popover lists scrollable within the viewport (#2160)
+- `fbcf8cb44` fix(sandbox): keep the Host header of plain-HTTP requests (#2202)
+- `377ec3835` fix(server): report a failed script tool as an error (#2205)
+- `b0ec91c84` fix(agent): ingest nmap results of host name targets (#2206)
+- `d2caa8d86` fix(mcphttp): open a new session when the server drops the old one (#2207)
+- `a0d18df4a` Docs/add ja ru translations (#2208)
+- `df89e5ee9` feat(sandbox): support HTTP(S) traffic capture chain in the Kubernetes backend (#2181) (#2209)
+- `e8d537d29` fix(compose): forward documented panel env vars that Compose silently dropped (#2210)
+- `a6fd7c005` fix(web): label findings filter and sort selects (#2211)
+- `93e89900f` fix(web): label traffic filter controls (#2212)
+- `c94126732` fix(web): label chat composer controls (#2213)
+- `2da1831d9` fix(ci): restrict workflow permissions (#2214)
+- `4e3a5b2b4` fix(ci): restrict Dependabot egress (#2215)
+- `62279c670` fix(dreamer): reserve reflection budget for JSON output (#2216)
+- `dd68b841e` fix(docker): fail closed on architecture mismatch in Dockerfile.worker (#2217)
+- `ee5576913` docs(android): document the android_apk profile, surface extractor and device workflow (#2220)
+- `339f19819` feat(tasks): opt-in ctf mode, faster planner wake-up and shared task files (#2231)
+- `9bda9b8b7` fix(intercept): match every command in tmux command strings (#2248) (#2259)
+- `d009ec174` fix(intercept): fail closed on attached lwp-request method variables (#2252) (#2258)
+- `56c943681` fix(intercept): track escapes when a one-liner prints before a mutating call (#2256)
+- `92b7b7f16` fix(intercept): check every find exec clause for a mutating child (#2247)
+- `008257614` fix(intercept): fail closed on unknown flock options and add missing flags (#2243) (#2245)
+- `fb58456aa` fix(evidence): use portable syncDir so blob writes work on Windows (#2240)
+- `22b221dc1` fix(jepa): truncate archives via a write handle so recovery works on Windows (#2239)
+- `17f0b6209` test(agent): make fakeToolPATH executable-detectable on Windows (#2238)
+- `667301059` fix(db): keep the retest history of findings in task archives (#2236)
+- `49e436acb` fix(agent): report an error sent inside an OpenAI-format stream (#2235)
+- `a929e9b39` fix(traffic): show compressed responses as text in the console (#2233)
+- `95cfe4cea` fix(extension): capture Cookie and Set-Cookie headers (#2232)
+- `9140c0884` deps(docker): bump python from `44cf179` to `632b142` (#2230)
+- `a2e47a6ac` deps(docker): bump golang from `3b99e9a` to `d82c8c8` (#2229)
+- `76062c95a` deps(actions): bump softprops/action-gh-release from 3.0.6 to 3.1.0 (#2228)
+- `1856eb6c6` deps(docker): bump debian from `e67eeea` to `8fc2319` (#2227)
+- `123a39336` deps(docker): bump node from `bb1bfa8` to `c88745c` (#2226)
+- `ea5f8128f` deps(docker): bump alpine from 3.20 to 3.25 in /egress-guard (#2225)
+- `aaf8b4327` fix(dreamer): break meta-advice feedback loop (#2223)
+- `2f438ced9` fix(sandbox): parse Authorization Bearer scheme case-insensitively (#2218)
+- `71a6db5b7` fix(server): reject empty hostname and non-origin components in Origin matching (#2195)
+- `b3ac99bcb` docs: explain ARTEX LLM data retention (#2057)
+- `3f7639941` feat(agent): add py_exec, a persistent Python interpreter for workers (#2253)
+- `adb6f524a` feat(server): add stall escalation, a memory of dead ends and a bootstrap grace (#2255)
+- `389ee96bd` fix(agent): read saved tool output and long lines, keep operator tools in tool RAG (#2254)
+- `abd3de2fb` feat(agent): keep a per-host attack state and reserve planner slots for recorded facts (#2275)
+- `256e94aef` feat(sandbox): upstream proxy for task egress and a launcher that catches early stops (#2277)
+- `c14585509` feat(agent): offer flaws in the source as leads to confirm on live routes (#2276)
+- `707d37ced` perf: defer specialised tools, connect gated MCP servers late, batch traffic commits (#2310)
+- `ffd7c98e9` feat(traffic): keep the planner's passive signals per task and read stream messages (#2309)
+- `5bac165cc` fix(agent): finish the Ghidra tools, Dreamer, quote verification and stall escalation (#2311)
+- `fbfc2a99f` chore(github): document maintainer edits, skip PR changelog edits, and label stale PRs (#2322)
+- `094c3e68d` docs(readme): add a downloads badge (#2300)
+- `94ac3d100` fix(web): give TableHead a default scope="col" (#2292)
+- `f52da5da2` fix(web): render CommandDialog title and description inside DialogContent (#2271)
+- `25208c273` fix(web): keep header names such as constructor in the traffic hooks panel (#2266)
+- `2b6d5354b` fix(web): keep unsaved settings inputs when another setting is saved (#2297)
+- `56d116000` feat(web): show an archived task overview (#2315)
+- `d0a60d962` perf(server,web): count waiting approvals without loading them (#2269)
+- `49f118385`  fix(llm): support container host gateway addresses for allowlisted model endpoints (#2313)
+- `3b63cd394` fix(agent): reserved Bedrock gateway headers cannot be aliased with _ or . (#2288)
+- `6fdbb36bf` fix(agent): clarify confined file path refusal guidance (#2280)
+- `95c38ac37` fix(browser): ignore Chromium D-Bus stderr noise (#2285)
+- `4520efe52` fix(server): bind the HTTP port before opening the stores (#2293)
+- `fe3a158a8` fix(server): close a slow activity stream instead of skipping events (#2295)
+- `f4b2544c0` perf(server): do not resolve the agents of an idle task on every worker tick (#2298)
+- `1b4cb7a68` fix(coverage): write discovery coverage atomically and report all field limits (#2278)
+- `6f19cbac9` fix(notify): omit oversized Slack footer links so messages stay within limit (#2272)
+- `456697292` feat(mcp): add artex_list_finding_retests and artex_list_active_retests tools (#2304)
+- `a64c00909` fix(mcphttp): return the text of embedded resources (#2264)
+- `6d1a58dfe` fix(sourceintel): do not escape backslash inside Go raw backtick strings (#2306)
+- `46ab87a8b` fix(egress-guard): remove a leftover bootstrap deny in every mode (#2265)
