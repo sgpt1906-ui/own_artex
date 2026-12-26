@@ -23,6 +23,59 @@ class ChannelsTest(unittest.TestCase):
         env = {"ARTEX_ALERT_SMTP_HOST": "smtp.example", "ARTEX_ALERT_EMAIL_FROM": "a@x", "ARTEX_ALERT_EMAIL_TO": "b@x"}
         self.assertEqual(an.configured_channels(env), ["email"])
 
+    def test_push_needs_topic(self):
+        self.assertEqual(an.configured_channels({"ARTEX_NTFY_TOPIC": "artex-abc123"}), ["push"])
+
+
+class PushRequestTest(unittest.TestCase):
+    def test_build_request_defaults(self):
+        url, headers, body = an.build_push_request("Session failed", "restore broke", "error",
+                                                   {"ARTEX_NTFY_TOPIC": "artex-abc123"})
+        self.assertEqual(url, "https://ntfy.sh/artex-abc123")
+        self.assertEqual(headers["Title"], "Session failed")
+        self.assertEqual(headers["Priority"], "4")
+        self.assertIn("rotating_light", headers["Tags"])
+        self.assertNotIn("Authorization", headers)
+        self.assertIn(b"restore broke", body)
+
+    def test_build_request_self_hosted_with_token(self):
+        env = {"ARTEX_NTFY_TOPIC": "t1", "ARTEX_NTFY_BASE_URL": "http://ntfy.local:8080/",
+               "ARTEX_NTFY_TOKEN": "tk_123"}
+        url, headers, _ = an.build_push_request("Fix ✓ éè", "x", "critical", env)
+        self.assertEqual(url, "http://ntfy.local:8080/t1")
+        self.assertEqual(headers["Priority"], "5")
+        self.assertEqual(headers["Authorization"], "Bearer tk_123")
+        # Title header must stay ASCII/latin-1 safe.
+        headers["Title"].encode("ascii")
+
+    def test_send_alert_push_channel(self):
+        captured = {}
+
+        class FakeResp:
+            def read(self, n):
+                return b"ok"
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *a):
+                return False
+
+        def fake_urlopen(req, timeout=15):
+            captured["url"] = req.full_url
+            captured["headers"] = dict(req.header_items())
+            captured["body"] = req.data
+            return FakeResp()
+
+        env = {"ARTEX_NTFY_TOPIC": "artex-xyz"}
+        with mock.patch.dict(os.environ, env, clear=True), \
+                mock.patch.object(an.urllib.request, "urlopen", fake_urlopen):
+            ok = an.send_alert("Down", "it broke", None, "critical")
+        self.assertEqual(ok, ["push"])
+        self.assertEqual(captured["url"], "https://ntfy.sh/artex-xyz")
+        self.assertEqual(captured["headers"].get("Title"), "Down")
+        self.assertIn(b"it broke", captured["body"])
+
 
 class SendTest(unittest.TestCase):
     def test_no_channels_returns_empty_and_never_raises(self):

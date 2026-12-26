@@ -28,6 +28,42 @@ def _slack_post(text: str):
         return False, str(e)[:300]
 
 
+def _push_post(title: str, message: str, tags: str = "bell", priority: str = "high"):
+    """Best-effort ntfy phone push; never raises. Returns (ok, error)."""
+    topic = (os.environ.get("ARTEX_NTFY_TOPIC") or "").strip()
+    if not topic:
+        return False, "no push topic configured (set the ARTEX_NTFY_TOPIC secret)"
+    base = (os.environ.get("ARTEX_NTFY_BASE_URL") or "https://ntfy.sh").strip().rstrip("/")
+    clean_title = " ".join(str(title or "").split())
+    clean_title = "".join(c if 32 <= ord(c) < 127 else "?" for c in clean_title)[:120] or "ARTEX"
+    headers = {"Title": clean_title, "Tags": tags, "Priority": priority}
+    token = (os.environ.get("ARTEX_NTFY_TOKEN") or "").strip()
+    if token:
+        headers["Authorization"] = f"Bearer {token}"
+    try:
+        data = str(message or "")[:3500].encode("utf-8", "replace")
+        req = urllib.request.Request(f"{base}/{urllib.parse.quote(topic, safe='')}",
+                                     data=data, headers=headers, method="POST")
+        with urllib.request.urlopen(req, timeout=15) as r:
+            r.read(2000)
+        return True, ""
+    except Exception as e:
+        return False, str(e)[:300]
+
+
+def _push_submission(fields: dict):
+    lines = [f"{fields.get('handle') or 'program'} — {fields.get('title') or ''}"]
+    if fields.get("severity_rating"):
+        lines.append(f"Severity: {fields['severity_rating']}")
+    if fields.get("url"):
+        lines.append(f"Report: {fields['url']}")
+    elif fields.get("report_id"):
+        lines.append(f"Report ID: {fields['report_id']}")
+    lines.append("Full report posted to Slack.")
+    return _push_post(f"H1 submitted: {fields.get('handle') or ''}", "\n".join(lines),
+                      tags="white_check_mark,shield", priority="default")
+
+
 def _slack_submission_text(fields: dict) -> str:
     def _clip(v, n=1500):
         s = str(v or "").strip()
@@ -643,6 +679,12 @@ elif action in ("auto_submit", "process_submit_queue", "submit_queue"):
             rec["slack_posted"] = slack_ok
             if not slack_ok:
                 rec["slack_error"] = slack_err
+            push_ok, push_err = _push_submission(
+                {**entry, "handle": handle, "severity_rating": sev,
+                 "url": rec.get("url"), "report_id": rec.get("report_id")})
+            rec["push_posted"] = push_ok
+            if not push_ok:
+                rec["push_error"] = push_err
             entry["status"] = "submitted"
             entry["submitted_at"] = rec["submitted_at"]
             submitted_keys.add(entry.get("key"))
@@ -717,17 +759,32 @@ elif action == "submit":
             out["slack_posted"] = slack_ok
             if not slack_ok:
                 out["slack_error"] = slack_err
-elif action in ("notify_slack", "slack_alert"):
+            push_ok, push_err = _push_submission({
+                "handle": attrs.get("team_handle"), "title": attrs.get("title"),
+                "severity_rating": p.get("severity_rating"),
+                "url": out["response"].get("url"), "report_id": out["response"].get("report_id"),
+            })
+            out["push_posted"] = push_ok
+            if not push_ok:
+                out["push_error"] = push_err
+elif action in ("notify_slack", "slack_alert", "notify_operator"):
     title = str(p.get("title") or "ARTEX needs you").strip()
     message = str(p.get("message") or p.get("text") or "").strip()
     text = f"*{title}*" + (f"\n{message}" if message else "")
     if p.get("mention"):
         text = "<!channel> " + text
-    posted, err = _slack_post(text)
+    slack_posted, slack_err = _slack_post(text)
+    push_posted, push_err = _push_post(title, message, tags="warning,bell", priority="high")
     out["slack_configured"] = bool(_slack_webhook())
-    out["slack_posted"] = posted
-    if not posted:
-        out["error"] = err
+    out["slack_posted"] = slack_posted
+    out["push_configured"] = bool((os.environ.get("ARTEX_NTFY_TOPIC") or "").strip())
+    out["push_posted"] = push_posted
+    if not slack_posted:
+        out["slack_error"] = slack_err
+    if not push_posted:
+        out["push_error"] = push_err
+    if not slack_posted and not push_posted:
+        out["error"] = f"slack: {slack_err}; push: {push_err}"
 else:
     out["error"] = "unknown action; use diagnose|me|programs|program|policy|scopes|scope_check|scope_diff|my_reports|sync_reports|hacktivity|validate|queue_submit|auto_submit|submissions|submit|notify_slack"
 print(json.dumps(out, indent=2, default=str))

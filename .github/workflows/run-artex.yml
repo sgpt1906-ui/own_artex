@@ -206,6 +206,9 @@ jobs:
           HACKERONE_API_TOKEN: ${{ secrets.HACKERONE_API_TOKEN }}
           ARTEX_ALERT_WEBHOOK_URL: ${{ secrets.ARTEX_ALERT_WEBHOOK_URL }}
           ARTEX_SLACK_WEBHOOK_URL: ${{ secrets.ARTEX_SLACK_WEBHOOK_URL }}
+          ARTEX_NTFY_TOPIC: ${{ secrets.ARTEX_NTFY_TOPIC }}
+          ARTEX_NTFY_BASE_URL: ${{ vars.ARTEX_NTFY_BASE_URL || secrets.ARTEX_NTFY_BASE_URL }}
+          ARTEX_NTFY_TOKEN: ${{ secrets.ARTEX_NTFY_TOKEN }}
           IMAGE_TAG: ${{ inputs.image_tag }}
           ARTEX_SSH_AUTHORIZED_KEY: ${{ secrets.ARTEX_SSH_AUTHORIZED_KEY }}
         run: |
@@ -239,7 +242,10 @@ jobs:
             "HACKERONE_API_USERNAME=${HACKERONE_API_USERNAME}" \
             "HACKERONE_API_TOKEN=${HACKERONE_API_TOKEN}" \
             "ARTEX_ALERT_WEBHOOK_URL=${ARTEX_ALERT_WEBHOOK_URL:-}" \
-            "ARTEX_SLACK_WEBHOOK_URL=${ARTEX_SLACK_WEBHOOK_URL:-}" > .env
+            "ARTEX_SLACK_WEBHOOK_URL=${ARTEX_SLACK_WEBHOOK_URL:-}" \
+            "ARTEX_NTFY_TOPIC=${ARTEX_NTFY_TOPIC:-}" \
+            "ARTEX_NTFY_BASE_URL=${ARTEX_NTFY_BASE_URL:-}" \
+            "ARTEX_NTFY_TOKEN=${ARTEX_NTFY_TOKEN:-}" > .env
           ssh_key_ok=0
           case "${ARTEX_SSH_AUTHORIZED_KEY:-}" in
             ssh-ed25519\ *|ssh-rsa\ *|ecdsa-sha2-nistp*\ *|sk-ssh-ed25519*\ *|sk-ecdsa-sha2-nistp256*\ *) ssh_key_ok=1 ;;
@@ -661,6 +667,9 @@ jobs:
         env:
           ARTEX_SNAPSHOT_AGE_RECIPIENT: ${{ secrets.ARTEX_SNAPSHOT_AGE_RECIPIENT }}
           ARTEX_ALERT_WEBHOOK_URL: ${{ secrets.ARTEX_ALERT_WEBHOOK_URL }}
+          ARTEX_NTFY_TOPIC: ${{ secrets.ARTEX_NTFY_TOPIC }}
+          ARTEX_NTFY_BASE_URL: ${{ vars.ARTEX_NTFY_BASE_URL || secrets.ARTEX_NTFY_BASE_URL }}
+          ARTEX_NTFY_TOKEN: ${{ secrets.ARTEX_NTFY_TOKEN }}
           ARTEX_ALERT_TELEGRAM_BOT_TOKEN: ${{ secrets.ARTEX_ALERT_TELEGRAM_BOT_TOKEN }}
           ARTEX_ALERT_TELEGRAM_CHAT_ID: ${{ vars.ARTEX_ALERT_TELEGRAM_CHAT_ID || secrets.ARTEX_ALERT_TELEGRAM_CHAT_ID }}
           ARTEX_ALERT_SMTP_HOST: ${{ vars.ARTEX_ALERT_SMTP_HOST }}
@@ -790,6 +799,9 @@ jobs:
         env:
           ARTEX_SNAPSHOT_AGE_RECIPIENT: ${{ secrets.ARTEX_SNAPSHOT_AGE_RECIPIENT }}
           ARTEX_ALERT_WEBHOOK_URL: ${{ secrets.ARTEX_ALERT_WEBHOOK_URL }}
+          ARTEX_NTFY_TOPIC: ${{ secrets.ARTEX_NTFY_TOPIC }}
+          ARTEX_NTFY_BASE_URL: ${{ vars.ARTEX_NTFY_BASE_URL || secrets.ARTEX_NTFY_BASE_URL }}
+          ARTEX_NTFY_TOKEN: ${{ secrets.ARTEX_NTFY_TOKEN }}
           ARTEX_ALERT_TELEGRAM_BOT_TOKEN: ${{ secrets.ARTEX_ALERT_TELEGRAM_BOT_TOKEN }}
           ARTEX_ALERT_TELEGRAM_CHAT_ID: ${{ vars.ARTEX_ALERT_TELEGRAM_CHAT_ID || secrets.ARTEX_ALERT_TELEGRAM_CHAT_ID }}
           ARTEX_ALERT_SMTP_HOST: ${{ vars.ARTEX_ALERT_SMTP_HOST }}

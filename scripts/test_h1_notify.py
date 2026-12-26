@@ -23,7 +23,13 @@ class _Handler(BaseHTTPRequestHandler):
 
     def do_POST(self):
         body = self.rfile.read(int(self.headers.get("Content-Length") or 0))
-        type(self).received.append(json.loads(body or b"{}"))
+        rec = {"path": self.path, "headers": dict(self.headers),
+               "body": body.decode("utf-8", "replace")}
+        try:
+            rec["json"] = json.loads(body or b"{}")
+        except Exception:
+            rec["json"] = {}
+        type(self).received.append(rec)
         self.send_response(200)
         self.end_headers()
         self.wfile.write(b"ok")
@@ -56,6 +62,8 @@ class H1NotifyTest(unittest.TestCase):
             "ARTEX_ALERT_WEBHOOK_URL": f"http://127.0.0.1:{self.port}/hook",
         }
         self.env.pop("ARTEX_SLACK_WEBHOOK_URL", None)
+        for var in ("ARTEX_NTFY_TOPIC", "ARTEX_NTFY_BASE_URL", "ARTEX_NTFY_TOKEN"):
+            self.env.pop(var, None)
 
     def run_h1(self, payload, env=None):
         proc = subprocess.run(
@@ -78,7 +86,7 @@ class H1NotifyTest(unittest.TestCase):
         self.assertTrue(out["slack_configured"])
         self.assertTrue(out["slack_posted"])
         self.assertEqual(len(_Handler.received), 1)
-        text = _Handler.received[0]["text"]
+        text = _Handler.received[0]["json"]["text"]
         self.assertIn("<!channel>", text)
         self.assertIn("Need OTP", text)
         self.assertIn("login blocked for task 29", text)
@@ -105,7 +113,27 @@ class H1NotifyTest(unittest.TestCase):
         )
         self.assertFalse(out["slack_configured"])
         self.assertFalse(out["slack_posted"])
+        self.assertFalse(out["push_configured"])
+        self.assertFalse(out["push_posted"])
+        self.assertIn("error", out)
         self.assertEqual(_Handler.received, [])
+
+    def test_notify_pushes_to_phone_without_slack(self):
+        env = {**self.env, "ARTEX_NTFY_TOPIC": "artex-test-topic",
+               "ARTEX_NTFY_BASE_URL": f"http://127.0.0.1:{self.port}"}
+        env.pop("ARTEX_ALERT_WEBHOOK_URL")
+        out = self.run_h1(
+            {"action": "notify_slack", "title": "Need OTP",
+             "message": "login blocked for task 29", "mention": True}, env=env)
+        self.assertFalse(out["slack_posted"])
+        self.assertTrue(out["push_configured"])
+        self.assertTrue(out["push_posted"])
+        self.assertNotIn("error", out)
+        self.assertEqual(len(_Handler.received), 1)
+        rec = _Handler.received[0]
+        self.assertEqual(rec["path"], "/artex-test-topic")
+        self.assertIn("Need OTP", rec["headers"].get("Title", ""))
+        self.assertIn("login blocked for task 29", rec["body"])
 
 
 if __name__ == "__main__":
