@@ -97,3 +97,39 @@ and **Control Auto-Continue** work exactly as before.
   assets and report outcomes are visible from minute one of the session.
 - There is a single session workflow (`run-artex.yml`); the HackerOne
   bootstrap is one step inside it, so session fixes apply everywhere.
+
+## Autonomous submission + Slack reporting (operator standing order)
+
+From the next session, ARTEX works fully autonomously on HackerOne
+submissions under the `h1-autonomous-submission` skill
+(`scripts/powerup_skills.json`), with this mandatory sequence per verified
+finding: reproduce with evidence → H1 checks (`scope_check`, duplicate
+check via `hacktivity`/`my_reports`, `policy`) → build the full report pack
+→ `validate` → `queue_submit` → `auto_submit` **dry-run preview** →
+`auto_submit` with `confirm=YES, dry_run=false`. The tool's own policy
+gates (severity floor, daily caps, excluded classes, dedup keys, validation)
+apply on every submit regardless of agent instructions.
+
+- **Auto-submit policy** lives at `data/h1_work/auto_submit_policy.json`
+  (persisted in the encrypted snapshot). Power-up seeds a conservative
+  default **once, only if the file is missing**: enabled, no per-program
+  pre-registration required, global cap 3/day, per-program cap 2/day,
+  minimum severity `medium`, `informational` excluded. Edit it anytime in
+  ARTEX; edits persist. **Kill switch:** set `"enabled": false`.
+- **Slack final reports:** on every successful submit (single or auto), the
+  `h1` tool itself posts the full report to Slack (program, title,
+  severity, weakness/scope IDs, vuln class, finding, impact, vulnerability
+  information, report URL) and records `slack_posted` in the submission
+  ledger. Posting is best-effort — a Slack outage never fails a submission.
+- **Operator attention:** the agent uses the `notify_slack` action
+  (`mention=true` → `<!channel>`) whenever it needs the operator or cannot
+  proceed autonomously (credentials, captcha/OTP, ambiguous scope/severity,
+  repeated validation failure, policy exclusion, HackerOne unreachable).
+- **Webhook wiring:** the `ARTEX_ALERT_WEBHOOK_URL` secret (same one used
+  for session-failure alerts; `ARTEX_SLACK_WEBHOOK_URL` also accepted) is
+  written into the session `.env` and passed into the ARTEX container, so
+  the in-container `h1` tool can post. Without it, Slack actions report
+  `slack_configured: false` and submissions still work.
+- **Audit:** `h1` action `submissions` shows the ledger (queue, policy,
+  submitted reports); `sync_reports` at every session start refreshes
+  triage states so submitted keys are never re-sent.

@@ -204,6 +204,8 @@ jobs:
           ARTEX_SNAPSHOT_AGE_IDENTITY: ${{ secrets.ARTEX_SNAPSHOT_AGE_IDENTITY }}
           HACKERONE_API_USERNAME: ${{ secrets.HACKERONE_API_USERNAME }}
           HACKERONE_API_TOKEN: ${{ secrets.HACKERONE_API_TOKEN }}
+          ARTEX_ALERT_WEBHOOK_URL: ${{ secrets.ARTEX_ALERT_WEBHOOK_URL }}
+          ARTEX_SLACK_WEBHOOK_URL: ${{ secrets.ARTEX_SLACK_WEBHOOK_URL }}
           IMAGE_TAG: ${{ inputs.image_tag }}
           ARTEX_SSH_AUTHORIZED_KEY: ${{ secrets.ARTEX_SSH_AUTHORIZED_KEY }}
         run: |
@@ -235,7 +237,9 @@ jobs:
             "ARTEX_HOST_AUDIT_ROOT=${PWD}/data/egress-audit" \
             "TS_HOSTNAME=${TS_HOSTNAME}" \
             "HACKERONE_API_USERNAME=${HACKERONE_API_USERNAME}" \
-            "HACKERONE_API_TOKEN=${HACKERONE_API_TOKEN}" > .env
+            "HACKERONE_API_TOKEN=${HACKERONE_API_TOKEN}" \
+            "ARTEX_ALERT_WEBHOOK_URL=${ARTEX_ALERT_WEBHOOK_URL:-}" \
+            "ARTEX_SLACK_WEBHOOK_URL=${ARTEX_SLACK_WEBHOOK_URL:-}" > .env
           ssh_key_ok=0
           case "${ARTEX_SSH_AUTHORIZED_KEY:-}" in
             ssh-ed25519\ *|ssh-rsa\ *|ecdsa-sha2-nistp*\ *|sk-ssh-ed25519*\ *|sk-ecdsa-sha2-nistp256*\ *) ssh_key_ok=1 ;;

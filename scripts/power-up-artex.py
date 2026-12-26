@@ -398,6 +398,39 @@ def bind_skills(token, desired_skills):
     return exec_keys, sorted(set(bound))
 
 
+def seed_h1_policy() -> str:
+    """Seed the operator-authorized autonomous H1 submission policy (once).
+
+    The file lives in persisted data/h1_work state (snapshotted to Drive), so
+    operator edits survive sessions; we only create it when missing. The h1
+    tool still gates every auto-submit on validation, severity floor, daily
+    caps, exclusions and dedup, and requires an explicit dry-run preview +
+    confirm call. Kill switch: set "enabled": false in the seeded file.
+    """
+    path = ROOT / "data" / "h1_work" / "auto_submit_policy.json"
+    if path.exists():
+        return "exists"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    policy = {
+        "note": (
+            "Operator standing order: fully autonomous H1 submission after "
+            "checks (scope, duplicates, validate, dry-run preview). Kill "
+            "switch: set enabled=false."
+        ),
+        "enabled": True,
+        "require_program_config": False,
+        "global_daily_cap": 3,
+        "defaults": {
+            "min_severity": "medium",
+            "daily_cap": 2,
+            "exclude_classes": ["informational"],
+        },
+        "programs": {},
+    }
+    path.write_text(json.dumps(policy, indent=2) + "\n")
+    return "created"
+
+
 def main():
     global BASE
     ap = argparse.ArgumentParser(description="Apply ARTEX power-up configuration")
@@ -431,6 +464,12 @@ def main():
     desired_skills = sorted(s for s in skills if s not in sidecar_only)
     exec_keys, bound_agents = bind_skills(token, desired_skills)
 
+    try:
+        h1_policy = seed_h1_policy()
+    except Exception as exc:
+        print(f"WARN: h1 auto-submit policy seed failed: {exc}", file=sys.stderr)
+        h1_policy = "error"
+
     print(
         "POWERUP_OK "
         f"skills_added={len(created_skills)} skills_total={len(skills)} "
@@ -438,7 +477,7 @@ def main():
         f"tools_added={len(created_tools)} tools_updated={len(updated_tools)} "
         f"auto_system_tools_updated={len(auto_tools)} "
         f"mcp_dupes_disabled={len(disabled_dupes)} "
-        f"skill_agents_updated={bound_agents}"
+        f"skill_agents_updated={bound_agents} h1_policy={h1_policy}"
     )
     return 0
 

@@ -9,6 +9,49 @@ STATE_DIR = os.environ.get("H1_STATE_DIR", "/app/data/h1_work")
 MAX_PAGES = 10
 
 
+def _slack_webhook() -> str:
+    return (os.environ.get("ARTEX_SLACK_WEBHOOK_URL") or os.environ.get("ARTEX_ALERT_WEBHOOK_URL") or "").strip()
+
+
+def _slack_post(text: str):
+    """Best-effort Slack webhook post ({text} payload); never raises."""
+    url = _slack_webhook()
+    if not url:
+        return False, "no Slack webhook configured (set the ARTEX_ALERT_WEBHOOK_URL secret)"
+    try:
+        data = json.dumps({"text": text}).encode()
+        req = urllib.request.Request(url, data=data, headers={"Content-Type": "application/json"}, method="POST")
+        with urllib.request.urlopen(req, timeout=15) as r:
+            r.read(2000)
+        return True, ""
+    except Exception as e:
+        return False, str(e)[:300]
+
+
+def _slack_submission_text(fields: dict) -> str:
+    def _clip(v, n=1500):
+        s = str(v or "").strip()
+        return s if len(s) <= n else s[:n] + "…"
+
+    lines = [":white_check_mark: *HackerOne report submitted*", ""]
+    for label, key in (
+        ("Program", "handle"), ("Title", "title"), ("Severity", "severity_rating"),
+        ("Weakness ID", "weakness_id"), ("Structured scope ID", "structured_scope_id"),
+        ("Vuln class", "vuln_class"), ("Finding ID", "finding_id"), ("Queue key", "key"),
+    ):
+        if fields.get(key) not in (None, ""):
+            lines.append(f"*{label}:* {_clip(fields.get(key), 200)}")
+    if fields.get("impact"):
+        lines += ["", "*Impact:*", _clip(fields.get("impact"))]
+    if fields.get("vulnerability_information"):
+        lines += ["", "*Vulnerability information:*", _clip(fields.get("vulnerability_information"))]
+    if fields.get("url"):
+        lines += ["", f"*Report:* {fields['url']}"]
+    elif fields.get("report_id"):
+        lines += ["", f"*Report ID:* {fields['report_id']}"]
+    return "\n".join(lines)
+
+
 def call(method, path, params=None, payload=None):
     url = path if path.startswith("http") else API + path
     if params:
@@ -594,6 +637,12 @@ elif action in ("auto_submit", "process_submit_queue", "submit_queue"):
         if ok:
             rec["report_id"] = (body.get("data") or {}).get("id")
             rec["url"] = ((body.get("data") or {}).get("attributes") or {}).get("url")
+            slack_ok, slack_err = _slack_post(_slack_submission_text(
+                {**entry, "handle": handle, "severity_rating": sev,
+                 "url": rec.get("url"), "report_id": rec.get("report_id")}))
+            rec["slack_posted"] = slack_ok
+            if not slack_ok:
+                rec["slack_error"] = slack_err
             entry["status"] = "submitted"
             entry["submitted_at"] = rec["submitted_at"]
             submitted_keys.add(entry.get("key"))
@@ -655,6 +704,30 @@ elif action == "submit":
             "report_id": body.get("data", {}).get("id"),
             "url": body.get("data", {}).get("attributes", {}).get("url"),
         }
+        if out["submitted"]:
+            slack_ok, slack_err = _slack_post(_slack_submission_text({
+                "handle": attrs.get("team_handle"), "title": attrs.get("title"),
+                "severity_rating": p.get("severity_rating"), "weakness_id": p.get("weakness_id"),
+                "structured_scope_id": p.get("structured_scope_id"),
+                "vuln_class": p.get("vuln_class"), "finding_id": p.get("finding_id"),
+                "impact": attrs.get("impact"),
+                "vulnerability_information": attrs.get("vulnerability_information"),
+                "url": out["response"].get("url"), "report_id": out["response"].get("report_id"),
+            }))
+            out["slack_posted"] = slack_ok
+            if not slack_ok:
+                out["slack_error"] = slack_err
+elif action in ("notify_slack", "slack_alert"):
+    title = str(p.get("title") or "ARTEX needs you").strip()
+    message = str(p.get("message") or p.get("text") or "").strip()
+    text = f"*{title}*" + (f"\n{message}" if message else "")
+    if p.get("mention"):
+        text = "<!channel> " + text
+    posted, err = _slack_post(text)
+    out["slack_configured"] = bool(_slack_webhook())
+    out["slack_posted"] = posted
+    if not posted:
+        out["error"] = err
 else:
-    out["error"] = "unknown action; use diagnose|me|programs|program|policy|scopes|scope_check|scope_diff|my_reports|sync_reports|hacktivity|validate|queue_submit|auto_submit|submissions|submit"
+    out["error"] = "unknown action; use diagnose|me|programs|program|policy|scopes|scope_check|scope_diff|my_reports|sync_reports|hacktivity|validate|queue_submit|auto_submit|submissions|submit|notify_slack"
 print(json.dumps(out, indent=2, default=str))
