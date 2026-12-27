@@ -1,16 +1,16 @@
 # own-artex — simple workflow guide
 
 Two repos:
-- `sgpt1906-ui/own_artex` — the app (ARTEX + Hermes + deployment).
+- `sgpt1906-ui/own_artex` — the app (ARTEX + deployment).
 - `sgpt1906-ui/Artex-Lab` — the analysis lab containers (static / android / windows).
 
 One session = one GitHub Actions run on `own_artex`. For HackerOne-focused
 work the same workflow runs a dedup-safe HackerOne bootstrap at startup
 (connectivity check, program scope/policy refresh, your report-outcome sync,
 dry-run queue preview — see [BOUNTY_SESSION.md](BOUNTY_SESSION.md)).
-It starts a container with ARTEX
-and Hermes (both as root), restores your data from Google Drive, exposes the UIs via
-Tailscale, saves checkpoints every 20 minutes, and stops after ~6 hours.
+It starts the ARTEX container as root, restores your data from Google Drive, exposes
+the UI via Tailscale, polls the Drive Arena Ops Bridge for operator instructions,
+saves checkpoints every 20 minutes, and stops after ~6 hours.
 
 ## Start a session
 
@@ -26,12 +26,12 @@ Tailscale, saves checkpoints every 20 minutes, and stops after ~6 hours.
 ## Open the apps
 
 - ARTEX: http://artex-http.tail892c7b.ts.net — log in with your ARTEX admin password. Your device must have Tailscale connected (ARTEX is exposed **only** over the tailnet now: Tailscale `serve --http=80`. There are no public tunnels and no Funnel).
-- Hermes Webapp: http://artex-http.tail892c7b.ts.net:8081 — username `admin`, same ARTEX admin password.
+- Arena Ops Bridge: no web UI. During a live session Arena reads Drive `control/status.json`, writes `control/arena-ops.json`, and reads `control/arena-ops-result.json` (see [ARENA_OPS_BRIDGE.md](ARENA_OPS_BRIDGE.md)).
 - The current ARTEX URL is also stored at `gdrive:own_artex_state/current-url.txt`.
 
 ## Emergency SSH terminal (optional)
 
-Alongside Hermes, the ARTEX container can run a **key-only SSH server**
+The ARTEX container can run a **key-only SSH server**
 (root shell in the same container), exposed **only over your tailnet** as
 TCP port `2222` → container `:22`. It is off unless you install a key:
 
@@ -62,7 +62,7 @@ If you do nothing, the session saves and exits on its own at the end of its time
 ## What is saved automatically
 
 - Google Drive `own_artex_state/` (encrypted snapshots of PostgreSQL + `data/` + `keys/` + `skills/`).
-  This includes Hermes state (`/app/data/hermes`).
+  Legacy agent state under `data/hermes/` restored from older snapshots is excluded from new snapshots so it ages out.
 - Restored automatically on the next session start. Checkpoints run every
   `checkpoint_interval_minutes` (default 20m) in two sizes: **quick**
   checkpoints (database + `keys/` only, small and fast) most times, and a
@@ -75,7 +75,7 @@ If you do nothing, the session saves and exits on its own at the end of its time
 - Every publish demotes the previous pointer to **`latest-prev.json`**
   (last known-good) and stores a descriptor sidecar next to the snapshot
   parts, so rollbacks know each snapshot's type, base, and fingerprints.
-- Hermes caches/virtualenvs are regenerated each start (not stored in snapshots).
+- Regenerable caches/virtualenvs under legacy agent state are excluded from snapshots.
 
 Not saved (ephemeral): packages you `apt-get install` in the app container, and anything
 outside `/app/data`, `/app/keys`, `/app/skills`. Container = fresh on every session.
@@ -135,10 +135,10 @@ triage (file, sha256sum, strings, capa, floss), show results, then stop the lab.
 - Drive folders: `own_artex_state/` = snapshots + `current-url.txt`; `artex_labs/` = lab
   sessions and persistent lab state. Everything else in Drive is your own storage.
 - Secrets live in GitHub repo secrets (own_artex: admin password, Drive rclone config,
-  snapshot age keypair, Numes key, Tailscale creds, lab PAT, Hermes auth secret,
+  snapshot age keypair, Numes key, Tailscale creds, lab PAT,
   optional `ARTEX_SSH_AUTHORIZED_KEY` (emergency SSH public key);
   Artex-Lab: lab Drive config, lab age keypair, GHCR token). Do not paste them anywhere.
 - Only one ARTEX session runs at a time (global lock). A lab session is separate but also
   one job per session.
-- Hermes LLM provider is configured in the Hermes Webapp if you want to chat with Hermes
-  itself; its terminal/workspace works immediately.
+- There is no in-container chat agent. Arena operates ARTEX from outside through
+  the Drive Arena Ops Bridge while ARTEX's own agents/tools/skills run in the container.

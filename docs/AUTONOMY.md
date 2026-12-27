@@ -1,14 +1,15 @@
 # Autonomous ARTEX workflow design
 
-Goal: an unattended, self-healing ARTEX + Hermes bounty pipeline that survives the
+Goal: an unattended, self-healing ARTEX bounty pipeline that survives the
 6-hour GitHub Actions limit, persists all state to Drive, and maximizes output on
 free model endpoints.
 
 ## Session lifecycle (implemented)
 1. `run-artex.yml` restores encrypted state from Drive (`gdrive:own_artex_state`)
    or an explicit emergency rescue (`restore_emergency_id`).
-2. Starts ARTEX + Hermes root container, registers labs MCP, exposes:
-   - Tailscale HTTP: `http://artex-http.<tailnet>.ts.net` and Hermes `:8081`
+2. Starts the ARTEX root container, registers labs MCP, exposes:
+   - Tailscale HTTP: `http://artex-http.<tailnet>.ts.net`
+   - Arena Ops Bridge over Drive control files (see `docs/ARENA_OPS_BRIDGE.md`)
    - temporary public tunnels (tunnelmole + localhost.run) saved to
      `public-urls.txt`
 3. Applies `power-up-artex.py` (custom tools, skills, task templates, MCP
@@ -140,8 +141,8 @@ Keep Numes config manual (`apply_numes_config=false`); when configuring:
 - Rotating egress proxy pool for IP-blocked targets.
 - Notification webhook/Telegram channel for task/report alerts.
 - HackerOne API credentials (already stored as repo secrets).
-- Numes/LLM provider configured in container Hermes by the user (do not
-  auto-apply).
+- Numes/LLM provider configured by the user for ARTEX bootstrap (do not
+  auto-apply beyond the existing explicit bootstrap inputs).
 
 ### 5) Reliability/safety guardrails
 - Never let a Drive 429 fail the session; warning + retry + error log; parts

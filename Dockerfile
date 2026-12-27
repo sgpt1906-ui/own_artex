@@ -162,24 +162,6 @@ RUN set -eux; \
     echo "baked nuclei templates: $count"; \
     test "$count" -gt 10000
 
-# ------------------------------------------------------------ hermes agent ---
-# Hermes Agent is installed from its pinned source installer into /opt/hermes
-# (code + seeded data + tool store) and copied into the ARTEX runtime image, so
-# Hermes and ARTEX share one container. At runtime HERMES_HOME points at
-# /app/data/hermes (persisted by the Drive snapshot) and Hermes runs as root.
-FROM python:3.12-slim-bookworm@sha256:632b142d1919e68b62ff253ce73cec78dc0ea7ae7809f096f50e36311ac3d0b2 AS hermes_install
-ARG HERMES_COMMIT=3158e0779add50282a6fa69e16e4eb2a26a9a623
-RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates curl git tar xz-utils \
-    && rm -rf /var/lib/apt/lists/*
-RUN curl -fsSL https://hermesagent.com/install.sh -o /tmp/hermes-install.sh \
- && bash /tmp/hermes-install.sh --commit "${HERMES_COMMIT}" \
-      --dir /opt/hermes/hermes-agent --hermes-home /opt/hermes/home \
-      --non-interactive --skip-browser --skip-computer-use --verbose \
- && /root/.local/bin/hermes --version \
- && /root/.local/bin/hermes webapp --build-only \
- && test -f /opt/hermes/hermes-agent/apps/desktop/dist-webapp/index.html \
- && test -f /opt/hermes/home/config.yaml
-
 # ---------------------------------------------------------------- runtime ---
 FROM python:3.12-slim-bookworm@sha256:632b142d1919e68b62ff253ce73cec78dc0ea7ae7809f096f50e36311ac3d0b2
 ARG TARGETARCH
@@ -356,13 +338,7 @@ RUN chmod 0711 /app \
 # agent process runs as the executor and must not regain root through one, even
 # when the container runs without docker-compose.yml's no-new-privileges.
 RUN find / -xdev -perm /6000 -type f -exec chmod a-s {} +
-COPY --from=hermes_install /opt/hermes /opt/hermes
-COPY --from=hermes_install /root/.local /root/.local
-COPY scripts/hermes-start.sh /app/hermes-start.sh
-COPY scripts/hermes-config.template.yaml /app/hermes-config.template.yaml
-RUN chmod +x /app/hermes-start.sh
-ENV PATH="/root/.local/bin:${PATH}" \
-    HERMES_RUNTIME_DIR="/opt/hermes/home/tools"
+ENV PATH="/root/.local/bin:${PATH}"
 COPY scripts/lab/labctl.py scripts/lab/mcp_server.py /app/lab/
 COPY skills/ /app/skills/
 # Declared last: an ARG is part of the cache key of every RUN after it, and the

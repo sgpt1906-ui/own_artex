@@ -15,7 +15,7 @@ Both workflows share, step for step:
   saves (`scripts/snapshot_manager.py`, `gdrive:own_artex_state`)
 - the same Docker Compose deploy stack (ARTEX + runner + worker + egress
   proxy + Tailscale sidecar, GHCR images from this repo)
-- Hermes inside the ARTEX container (`HERMES_AUTOSTART=1`)
+- Arena Ops Bridge in the watch loop (Drive `control/arena-ops.json`, see `docs/ARENA_OPS_BRIDGE.md`)
 - `scripts/bootstrap-artex.py` auth/LLM bootstrap and
   `scripts/power-up-artex.py` (custom tools incl. `h1`, the 15 bounty skills,
   task templates, MCP hygiene, auto-agent bindings)

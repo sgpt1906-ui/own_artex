@@ -161,6 +161,8 @@ def render_summary(status: dict, *, show_url: bool = False) -> str:
         ("HackerOne reports synced", status.get("hackerone_reports_synced")),
         ("Toolchain", status.get("toolchain_status")),
         ("Power-up", status.get("powerup_status")),
+        ("Arena ops last batch", status.get("arena_ops_last_id")),
+        ("Arena ops last executed", status.get("arena_ops_last_executed_at")),
         ("Emergency SSH", status.get("ssh_status")),
         ("SSH command", status.get("ssh_command")),
     ]

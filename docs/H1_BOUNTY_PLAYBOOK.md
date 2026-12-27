@@ -82,7 +82,7 @@ funnel: candidate -> independently verified -> unique -> report-ready -> submitt
   kill switch, cap, and full audit trail.
 
 ## External prerequisites (still manual)
-- Numes/LLM provider configuration in container Hermes.
+- Numes/LLM provider configuration for ARTEX bootstrap.
 - DNSLog/interactsh server+token for blind OOB proofs.
 - Rotating egress proxy pool.
 - Notification webhook/Telegram for findings, submissions, triager replies.
@@ -119,7 +119,7 @@ funnel: candidate -> independently verified -> unique -> report-ready -> submitt
   against more v2.1 endpoints, `*.zomans.com` auth bypass, other secrets in
   leaked `sourcesContent`, unauth WMS writes, verifyUser→OTP ATO chain, and
   `/register` DCR abuse.
-- H1 credential ambiguity: container Hermes reported `/v1/me` → 401
+- H1 credential ambiguity: an earlier in-container agent reported `/v1/me` → 401
   ("not a Customer API token") and concluded program-side token; note `/v1/me`
   is the Customer API endpoint, so a Hacker API token would produce exactly that
   response. Added `h1 action diagnose` (tests `/v1/hackers/me`, hacker programs/
@@ -136,4 +136,4 @@ funnel: candidate -> independently verified -> unique -> report-ready -> submitt
 - Power-up now binds ALL custom tools (including `h1`, `access_matrix`, `jwt_lab`, etc.) to the `auto` agent, not only worker/planner/pentest/reporter/retester.
 - Power-up binds all desired skills (including `h1-program-rubric`, `h1-duplicate-hunter`, `h1-report-quality`, `triage-rubric`, `verification-retest`, `hackerone-submission-pack`) to `auto`.
 - Power-up also ensures `auto` has the system report/evidence tools: `report_finding`, `update_finding_report`, `get_finding_traffic`, `bind_finding_traffic`, task/finding query tools and traffic tools.
-- Result: a conversation in the ARTEX `auto` agent can run the complete HackerOne loop itself: diagnose auth, list programs/scopes/policy, check scope, diff scopes, search hacktivity/my reports, verify/triage, generate/validate report, queue and submit (direct mdry-run or guarded auto_submit), and sync outcomes. No container Hermes needed for the loop.
+- Result: a conversation in the ARTEX `auto` agent can run the complete HackerOne loop itself: diagnose auth, list programs/scopes/policy, check scope, diff scopes, search hacktivity/my reports, verify/triage, generate/validate report, queue and submit (direct mdry-run or guarded auto_submit), and sync outcomes. The complete loop runs inside ARTEX itself; Arena directs/verifies it through the Drive Arena Ops Bridge.
