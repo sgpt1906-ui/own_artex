@@ -163,6 +163,7 @@ def render_summary(status: dict, *, show_url: bool = False) -> str:
         ("Power-up", status.get("powerup_status")),
         ("Arena ops last batch", status.get("arena_ops_last_id")),
         ("Arena ops last executed", status.get("arena_ops_last_executed_at")),
+        ("Arena control daemon", status.get("arena_control_status")),
         ("Emergency SSH", status.get("ssh_status")),
         ("SSH command", status.get("ssh_command")),
     ]

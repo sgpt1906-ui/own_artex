@@ -74,7 +74,7 @@ Google Drive between sessions.
 ## 5. Access during a session
 
 - ARTEX UI: tailnet HTTP via Tailscale Serve (`http://artex-http.<tailnet>.ts.net`).
-- Arena Ops Bridge: Drive `control/arena-ops.json` → `control/arena-ops-result.json` (no extra web UI/port).
+- Arena Ops Bridge: Drive `control/arena-ops.json` → `control/arena-ops-result.json` (no extra web UI/port). Persistent whole-environment control (all containers + runner host) is the v2 daemon in `scripts/arena_control.py` — see `docs/ARENA_CONTROL.md`.
 - Emergency SSH (optional, off by default): key-only root shell in the
   container via tailnet TCP 2222. Enable by setting the
   `ARTEX_SSH_AUTHORIZED_KEY` secret to an OpenSSH **public** key. See
