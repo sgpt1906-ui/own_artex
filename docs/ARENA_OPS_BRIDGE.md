@@ -1,4 +1,9 @@
-# Arena Ops Bridge
+# Arena Ops Bridge (v1, one-shot ops)
+
+For persistent whole-environment sessions (configure anything, emergency
+commands, all containers + runner host) use the v2 control daemon:
+[ARENA_CONTROL.md](ARENA_CONTROL.md). This v1 batch protocol remains as a
+simple fallback.
 
 The Arena Ops Bridge replaces the former in-container agent. Arena cannot run
 inside the ephemeral GitHub Actions container, so it operates ARTEX from

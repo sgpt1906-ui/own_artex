@@ -589,7 +589,7 @@ jobs:
             ssh_args=(--set ssh_status=enabled --set ssh_command="ssh -i <your-private-key> -p 2222 root@${host_dns}")
           fi
           python3 scripts/session_status.py update --file /tmp/artex-status.json \
-            --set phase=running --set url="$ts_url" --set arena_ops=enabled \
+            --set phase=running --set url="$ts_url" --set arena_ops=enabled --set arena_control=enabled \
             "${ssh_args[@]}" \
             --upload --rclone-config "$ARTEX_RCLONE_CONFIG" --remote "$ARTEX_DRIVE_REMOTE" || true
 
@@ -741,10 +741,41 @@ jobs:
             fi
           }
 
+          # Arena Container Control (v2): persistent whole-environment shell
+          # sessions (all compose services + the runner host) over Drive files
+          # under control/arena/v2/, for configuring the environment and for
+          # emergency commands. The daemon polls independently of this loop
+          # (nice'd, best-effort); the watch loop only supervises/restarts it.
+          # Protocol + emergency playbook: docs/ARENA_CONTROL.md.
+          arena_control_pid=""
+          arena_control_log=/tmp/arena-control.log
+          start_arena_control() {
+            if [ -n "$arena_control_pid" ] && kill -0 "$arena_control_pid" 2>/dev/null; then return 0; fi
+            echo "[$(date -u +%H:%M:%SZ)] Starting Arena container-control daemon..."
+            nice -n 10 python3 scripts/arena_control.py \
+              --remote-dir "$arena_ops_remote_dir" \
+              --rclone-config "$ARTEX_RCLONE_CONFIG" \
+              --compose-file "$ARTEX_COMPOSE_FILE" \
+              --work-dir "$PWD" \
+              --run-id "${GITHUB_RUN_ID:-}" \
+              --poll-seconds 10 \
+              --state-file /tmp/arena-control-state.json \
+              >>"$arena_control_log" 2>&1 &
+            arena_control_pid=$!
+          }
+          start_arena_control
+          push_status --set arena_control_status=running
+
           echo "Session active until $(date -u -d "@$end_ts" +%Y-%m-%dT%H:%M:%SZ) (or manual stop signal)."
           while true; do
             now=$(date +%s)
             loop_count=$(( loop_count + 1 ))
+            if [ -n "$arena_control_pid" ] && ! kill -0 "$arena_control_pid" 2>/dev/null; then
+              echo "::warning title=arena-control::control daemon exited; restarting it"
+              tail -5 "$arena_control_log" 2>/dev/null || true
+              start_arena_control
+              push_status --set arena_control_status=restarted
+            fi
             if [ $(( loop_count % 5 )) -eq 0 ]; then
               tc_tail="$(docker compose -f "$ARTEX_COMPOSE_FILE" exec -T artex bash -lc 'tail -1 /app/data/toolchain-bootstrap.log 2>/dev/null' 2>/dev/null | cut -c1-160 || true)"
               [ -n "$tc_tail" ] || tc_tail=installing
@@ -832,6 +863,14 @@ jobs:
 
             sleep 60
           done
+
+          # Stop the Arena control daemon before the final snapshot so no
+          # frame can execute while state is being saved.
+          if [ -n "$arena_control_pid" ]; then
+            kill "$arena_control_pid" 2>/dev/null || true
+            wait "$arena_control_pid" 2>/dev/null || true
+          fi
+          push_status --set arena_control_status=stopped
 
       - name: Quiesced final snapshot & teardown
         if: always()
