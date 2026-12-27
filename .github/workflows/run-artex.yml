@@ -91,9 +91,6 @@ jobs:
       ARTEX_DRIVE_REMOTE: ${{ vars.ARTEX_DRIVE_REMOTE || 'gdrive:own_artex_state' }}
       ARTEX_DRIVE_RETENTION: ${{ vars.ARTEX_DRIVE_RETENTION || '3' }}
       TS_HOSTNAME: ${{ vars.TS_HOSTNAME || 'artex' }}
-      HERMES_DASHBOARD_BASIC_AUTH_USERNAME: admin
-      HERMES_DASHBOARD_BASIC_AUTH_PASSWORD: ${{ secrets.HERMES_WEBAPP_PASSWORD || secrets.ARTEX_ADMIN_PASSWORD }}
-      HERMES_DASHBOARD_BASIC_AUTH_SECRET: ${{ secrets.HERMES_WEBAPP_AUTH_SECRET }}
       ARTEX_LAB_PAT: ${{ secrets.ARTEX_LAB_PAT }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -487,9 +484,6 @@ jobs:
           NUMES_API_KEY: ${{ secrets.NUMES_API_KEY }}
           APPLY_NUMES_CONFIG: ${{ inputs.apply_numes_config }}
           ENABLE_LABS: ${{ inputs.enable_labs }}
-          HERMES_DASHBOARD_BASIC_AUTH_USERNAME: admin
-          HERMES_DASHBOARD_BASIC_AUTH_PASSWORD: ${{ secrets.HERMES_WEBAPP_PASSWORD || secrets.ARTEX_ADMIN_PASSWORD }}
-          HERMES_DASHBOARD_BASIC_AUTH_SECRET: ${{ secrets.HERMES_WEBAPP_AUTH_SECRET }}
           ARTEX_LAB_PAT: ${{ secrets.ARTEX_LAB_PAT }}
         run: |
           cd "$ARTEX_DIR"
@@ -518,17 +512,17 @@ jobs:
             --set phase=running --set artex_ready=true \
             --upload --rclone-config "$ARTEX_RCLONE_CONFIG" --remote "$ARTEX_DRIVE_REMOTE" || true
 
-      - name: Smoke check root + Hermes readiness
+      - name: Smoke check ARTEX readiness
         run: |
           cd "$ARTEX_DIR"
           set -euo pipefail
           code=""
           for i in $(seq 1 30); do
-            code="$(docker compose -f "$ARTEX_COMPOSE_FILE" exec -T artex sh -lc 'curl -s -o /dev/null -w "%{http_code}" http://127.0.0.1:9120/login' 2>/dev/null || true)"
+            code="$(docker compose -f "$ARTEX_COMPOSE_FILE" exec -T artex sh -lc 'curl -s -o /dev/null -w "%{http_code}" http://127.0.0.1:8787/api/health' 2>/dev/null || true)"
             [ "$code" = "200" ] && break
             sleep 2
           done
-          echo "hermes_login_http=${code:-none}"
+          echo "artex_health_http=${code:-none}"
           test "$code" = "200"
           docker compose -f "$ARTEX_COMPOSE_FILE" exec -T artex id
           docker compose -f "$ARTEX_COMPOSE_FILE" exec -T artex sh -lc 'ps -eo pid,user,args | sed -n "1,10p"'
@@ -560,7 +554,6 @@ jobs:
           TS_OAUTH_CLIENT_SECRET: ${{ secrets.TS_OAUTH_CLIENT_SECRET }}
           TS_OAUTH_TAG: ${{ vars.TS_OAUTH_TAG || 'tag:artex' }}
           TS_EXPOSE_MODE: serve-http
-          ARTEX_HERMES_ENABLED: "1"
         run: |
           cd "$ARTEX_DIR"
           set -euo pipefail
@@ -596,7 +589,7 @@ jobs:
             ssh_args=(--set ssh_status=enabled --set ssh_command="ssh -i <your-private-key> -p 2222 root@${host_dns}")
           fi
           python3 scripts/session_status.py update --file /tmp/artex-status.json \
-            --set phase=running --set url="$ts_url" --set hermes_url="${ts_url}:8081" \
+            --set phase=running --set url="$ts_url" --set arena_ops=enabled \
             "${ssh_args[@]}" \
             --upload --rclone-config "$ARTEX_RCLONE_CONFIG" --remote "$ARTEX_DRIVE_REMOTE" || true
 
@@ -662,9 +655,10 @@ jobs:
             --set phase=running --set toolchain_status=installing \
             --upload --rclone-config "$ARTEX_RCLONE_CONFIG" --remote "$ARTEX_DRIVE_REMOTE" || true
 
-      - name: Run session watch loop (periodic checkpoints + Stop & Save signal polling)
+      - name: Run session watch loop (checkpoints, Stop & Save, Arena ops bridge)
         if: success()
         env:
+          ARTEX_ADMIN_PASSWORD: ${{ secrets.ARTEX_ADMIN_PASSWORD }}
           ARTEX_SNAPSHOT_AGE_RECIPIENT: ${{ secrets.ARTEX_SNAPSHOT_AGE_RECIPIENT }}
           ARTEX_ALERT_WEBHOOK_URL: ${{ secrets.ARTEX_ALERT_WEBHOOK_URL }}
           ARTEX_NTFY_TOPIC: ${{ secrets.ARTEX_NTFY_TOPIC }}
@@ -706,6 +700,47 @@ jobs:
               --rclone-config "$ARTEX_RCLONE_CONFIG" --remote "$ARTEX_DRIVE_REMOTE" >/dev/null 2>&1 || true
           }
 
+          # Arena Ops Bridge: Arena queues one JSON batch in Drive
+          # control/arena-ops.json; this host-side executor runs its ARTEX API
+          # and container-shell ops and uploads control/arena-ops-result.json.
+          # The seen-file makes each batch run once per session, and seeding it
+          # from the previous result prevents replaying the last batch of an
+          # earlier session. Protocol: docs/ARENA_OPS_BRIDGE.md.
+          arena_ops_remote_dir="$(python3 -c 'import os,sys; sys.path.insert(0,"scripts"); import snapshot_manager as sm; print(sm.resolve_remote_dir(sm.Path(os.environ["ARTEX_RCLONE_CONFIG"]), os.environ["ARTEX_DRIVE_REMOTE"]))' 2>/dev/null || true)"
+          if [ -z "$arena_ops_remote_dir" ]; then arena_ops_remote_dir="$ARTEX_DRIVE_REMOTE"; fi
+          rm -f /tmp/arena-ops-seen.txt /tmp/arena-ops-result.json /tmp/arena-ops-previous-result.json
+          if timeout 60 rclone --config "$ARTEX_RCLONE_CONFIG" cat "$arena_ops_remote_dir/control/arena-ops-result.json" > /tmp/arena-ops-previous-result.json 2>/dev/null; then
+            arena_ops_prior_id="$(python3 -c 'import json; print(json.load(open("/tmp/arena-ops-previous-result.json")).get("id",""))' 2>/dev/null || true)"
+            if [ -n "$arena_ops_prior_id" ]; then printf '%s\n' "$arena_ops_prior_id" > /tmp/arena-ops-seen.txt; fi
+          fi
+          poll_arena_ops() {
+            [ -n "$arena_ops_remote_dir" ] || return 0
+            [ $(( end_ts - $(date +%s) )) -gt 300 ] || return 0
+            rm -f /tmp/arena-ops.json /tmp/arena-ops-result.json
+            timeout 60 rclone --config "$ARTEX_RCLONE_CONFIG" cat "$arena_ops_remote_dir/control/arena-ops.json" > /tmp/arena-ops.json 2>/dev/null || return 0
+            [ -s /tmp/arena-ops.json ] || return 0
+            echo "[$(date -u +%H:%M:%SZ)] Checking Arena ops bridge batch..."
+            timeout 240 python3 scripts/arena_ops.py \
+              --ops /tmp/arena-ops.json \
+              --result /tmp/arena-ops-result.json \
+              --seen-file /tmp/arena-ops-seen.txt \
+              --compose-file "$ARTEX_COMPOSE_FILE" \
+              --work-dir "$PWD" \
+              --budget-seconds 180 \
+              --run-id "${GITHUB_RUN_ID:-}" || true
+            if [ -f /tmp/arena-ops-result.json ]; then
+              if ! timeout 120 rclone --config "$ARTEX_RCLONE_CONFIG" copyto /tmp/arena-ops-result.json "$arena_ops_remote_dir/control/arena-ops-result.json" 2>/dev/null; then
+                echo "::warning title=arena-ops::could not upload Arena ops result to Drive"
+              else
+                arena_ops_done_id="$(python3 -c 'import json; d=json.load(open("/tmp/arena-ops-result.json")); print(d.get("id",""))' 2>/dev/null || true)"
+                arena_ops_done_at="$(python3 -c 'import json; d=json.load(open("/tmp/arena-ops-result.json")); print(d.get("executed_at",""))' 2>/dev/null || true)"
+                if [ -n "$arena_ops_done_id" ]; then
+                  push_status --set arena_ops_last_id="$arena_ops_done_id" --set arena_ops_last_executed_at="$arena_ops_done_at"
+                fi
+              fi
+            fi
+          }
+
           echo "Session active until $(date -u -d "@$end_ts" +%Y-%m-%dT%H:%M:%SZ) (or manual stop signal)."
           while true; do
             now=$(date +%s)
@@ -726,6 +761,10 @@ jobs:
               echo "Manual Stop & Save signal detected in Drive. Proceeding to clean final save."
               break
             fi
+
+            # Arena Ops Bridge (~60s cadence): execute at most one queued Drive
+            # batch per loop, then upload its result for Arena to read back.
+            poll_arena_ops || true
 
             try_gap=$ckpt_secs
             if [ "$ckpt_fails" -ge 2 ]; then try_gap=$(( ckpt_secs * 3 )); fi

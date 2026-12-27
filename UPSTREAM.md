@@ -5,7 +5,7 @@ Base: BaaRai/ARTEX 46ab87a8b4a18f3c8ff14fc6e3b78468cc313b62 (2026-12-26)
 This repo has an unrelated git history from upstream, so syncs are tree-diff
 based: apply `git diff <base> upstream/main` and hand-merge overlaps.
 Overlaps hand-merged in the 2026-12-26 sync: `.github/workflows/ci.yml`
-(our Python test lines kept), `Dockerfile` (Hermes stage + digest pins kept,
+(our Python test lines kept), `Dockerfile` (digest pins kept; the former Hermes stage was later removed),
 upstream base-image bumps taken), `.gitignore` / `.dockerignore` (our
 secret/runtime ignores kept). `scripts/posture_check.py`, `start.sh` and
 `skills/edr-bypass-re/SKILL.md` remain locally modified (upstream did not

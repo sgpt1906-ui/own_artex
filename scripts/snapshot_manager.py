@@ -76,10 +76,9 @@ ABS_SYMLINK_EXCEPTION_PREFIXES = ("/etc/alternatives/",)
 # The unchanged-save fingerprint prunes exactly the same paths as tar, so a
 # change inside an excluded directory alone does not trigger a new upload.
 SNAPSHOT_EXCLUDED_DIRS = (
-    "data/hermes/cache",
-    "data/hermes/installs",
-    "data/hermes/tools",
-    "data/hermes/logs",
+    # Removed in-container agent's home: restored legacy state must not be
+    # recaptured into new snapshots now that the agent is gone.
+    "data/hermes",
     "data/egress-audit",
 )
 
@@ -338,9 +337,9 @@ def archive_state_dirs(out_tar: Path, *, allow_live_changes: bool,
     cmd = [*maybe_sudo(), "tar", "-czf", str(out_tar)]
     if allow_live_changes:
         cmd.append("--warning=no-file-changed")
-    # Hermes keeps regenerable caches/virtualenvs under its home; they contain
-    # internal symlinks (uv cache, venv -> /opt/hermes tool store) and are large.
-    # Exclude them from snapshots; Hermes rebuilds them from the image at start.
+    # The legacy in-container agent's home (data/hermes) is excluded wholesale
+    # above: it holds regenerable caches/virtualenvs with internal symlinks
+    # and is large, and restored legacy state must not be recaptured.
     for excluded in SNAPSHOT_EXCLUDED_DIRS:
         cmd.append(f"--exclude={excluded}")
     cmd.extend(dirs)

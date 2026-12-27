@@ -38,15 +38,17 @@ Google Drive between sessions.
 ## 3. How it runs (the picture)
 
 - One **session** = one GitHub Actions run (max ~6 hours) on this repo.
-  It starts Docker containers: PostgreSQL (memory), ARTEX + Hermes in one
+  It starts Docker containers: PostgreSQL (memory), ARTEX in the app
   container, a runner/worker system, an egress proxy, and a Tailscale
   sidecar for private access.
 - A separate repo, `sgpt1906-ui/Artex-Lab`, runs the heavy analysis labs
   (static / android / windows) on their own runners. ARTEX talks to them
   through MCP tools (`lab_start`, `lab_exec`, ...). Labs are not changed
   by the session workflows.
-- **Hermes** shares the ARTEX container. It has its own web UI (tailnet
-  port 8081) and its own state under `data/hermes/`.
+- **Arena Ops Bridge** (`scripts/arena_ops.py`) lets the external Arena operator
+  agent drive ARTEX during a session: it polls Drive `control/arena-ops.json`,
+  executes ARTEX API / container-shell ops on the runner, and writes
+  `control/arena-ops-result.json`. See `docs/ARENA_OPS_BRIDGE.md`.
 
 ## 4. Where the memory lives (Google Drive)
 
@@ -56,7 +58,7 @@ Google Drive between sessions.
   known-good pointer, used by rollback), and `control/` (live
   `status.json`, `session-config.json`, URL pointer, stop markers, error log).
 - A snapshot suitcase contains: a PostgreSQL dump, `data/` (task files,
-  evidence, Hermes state, installed toolchain, HackerOne work), `keys/`,
+  evidence, installed toolchain, HackerOne work), `keys/`,
   `skills/`, and the lab broker DB. It is encrypted with `age` before
   upload; the private key never leaves GitHub Secrets.
 - **Quick vs full saves:** most checkpoints (every `checkpoint_interval_minutes`,
@@ -72,7 +74,7 @@ Google Drive between sessions.
 ## 5. Access during a session
 
 - ARTEX UI: tailnet HTTP via Tailscale Serve (`http://artex-http.<tailnet>.ts.net`).
-- Hermes UI: same host, port 8081.
+- Arena Ops Bridge: Drive `control/arena-ops.json` → `control/arena-ops-result.json` (no extra web UI/port).
 - Emergency SSH (optional, off by default): key-only root shell in the
   container via tailnet TCP 2222. Enable by setting the
   `ARTEX_SSH_AUTHORIZED_KEY` secret to an OpenSSH **public** key. See
