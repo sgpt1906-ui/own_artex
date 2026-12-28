@@ -124,5 +124,23 @@ class ControlProtocolTest(unittest.TestCase):
             self.assertEqual(json.loads(status.read_text())["ip"], "198.51.100.9")
 
 
+
+class SystemTorStopTest(unittest.TestCase):
+    def test_stops_system_tor_via_systemctl_with_service_fallback(self):
+        import subprocess
+        from unittest import mock
+
+        calls = []
+
+        def fake_run(cmd, **kw):
+            calls.append(list(cmd))
+            # systemctl fails (rc=1) -> fallback to `service tor stop`
+            return subprocess.CompletedProcess(cmd, 1 if cmd[0] == "systemctl" else 0)
+
+        with mock.patch.object(te.subprocess, "run", fake_run):
+            te._stop_system_tor()
+        self.assertEqual(calls[0][:3], ["systemctl", "stop", "tor"])
+        self.assertEqual(calls[1][:3], ["service", "tor", "stop"])
+
 if __name__ == "__main__":
     unittest.main()

@@ -63,6 +63,24 @@ BYPASS_DOMAINS = [
 COMPOSE_NET_SUFFIXES = ("_artex_backend", "_runner-net", "_egress-net", "_artex_front")
 
 
+def _stop_system_tor() -> None:
+    """Best-effort stop of the distro tor service.
+
+    `apt-get install tor` auto-starts a system tor daemon binding
+    127.0.0.1:9050, which makes our own tor exit immediately on
+    startup ("bound to 127.0.0.1:9050: Address already in use") —
+    observed live on Dec 28, where setup failed silently (fail-open)
+    until the service was stopped by hand via Arena Control.
+    """
+    for cmd in (["systemctl", "stop", "tor"], ["service", "tor", "stop"]):
+        try:
+            res = subprocess.run(cmd, capture_output=True, text=True, timeout=30)
+            if res.returncode == 0:
+                return
+        except Exception:
+            continue
+
+
 def _has_user(name: str) -> bool:
     try:
         import pwd
@@ -340,6 +358,8 @@ def main() -> int:
                 pass
         Path(args.torrc).write_text(torrc_text(args.gateway_ip, tor_user))
         os.chmod(args.torrc, 0o644)
+        _stop_system_tor()
+        time.sleep(1)
         res = subprocess.run([tor, "--defaults-torrc", "/dev/null", "-f", args.torrc,
                               "--runasdaemon", "1"], capture_output=True, text=True, timeout=60)
         if res.returncode != 0:
