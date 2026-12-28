@@ -498,6 +498,9 @@ elif action in ("my_reports", "reports"):
         out["body"] = body
 elif action == "hacktivity":
     qs = p.get("query") or ""
+    qs = re.sub(r"\bteam:([A-Za-z0-9_-]+)", r"team_handle:\1", qs)
+    if qs and "disclosed:" not in qs:
+        qs = qs + " disclosed:true"
     params = {"page[size]": int(p.get("limit") or 25)}
     if qs:
         params["queryString"] = qs
@@ -509,10 +512,13 @@ elif action == "hacktivity":
             a = d.get("attributes") or {}
             rel = d.get("relationships") or {}
             prog = ((rel.get("program") or {}).get("data") or {}).get("attributes") or {}
+            rep = (((rel.get("reporter") or {}).get("data") or {}).get("attributes") or {})
             out["results"].append({"id": d.get("id"), "title": a.get("title"), "program": prog.get("handle"),
                                    "severity": a.get("severity_rating"), "cwe": a.get("cwe"),
                                    "substate": a.get("substate"), "disclosed_at": a.get("disclosed_at"),
-                                   "bounty_amount": a.get("bounty_amount")})
+                                   "bounty_amount": a.get("bounty_amount"), "redacted": a.get("title") is None,
+                                   "reporter": rep.get("username"), "submitted_at": a.get("submitted_at"),
+                                   "disclosed": a.get("disclosed"), "votes": a.get("votes")})
     else:
         out["body"] = body
 elif action in ("validate", "validate_submission", "validate_report"):

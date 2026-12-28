@@ -167,7 +167,7 @@ TOOL_SPECS = {
                 "action": {"type": "string", "description": "diagnose | me | programs | program | policy | scopes | scope_check | scope_diff | my_reports | sync_reports | hacktivity | validate | queue_submit | auto_submit | submissions | submit"},
                 "handle": {"type": "string", "description": "Program handle (e.g. 'security')"},
                 "target": {"type": "string", "description": "Asset/host to check for scope_check"},
-                "query": {"type": "string", "description": "Lucene query for hacktivity, e.g. team:acme AND title:xss"},
+                "query": {"type": "string", "description": "Lucene query for hacktivity, e.g. team_handle:acme disclosed:true AND title:xss (team: is normalized to team_handle: and disclosed:true is appended automatically; some programs redact titles/severity to null in hacktivity)"},
                 "limit": {"type": "integer", "description": "Max results for hacktivity (default 25)"},
                 "title": {"type": "string", "description": "Report title for submit"},
                 "vulnerability_information": {"type": "string", "description": "Report body / steps for submit"},
