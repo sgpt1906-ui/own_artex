@@ -43,6 +43,17 @@ class TreeFingerprintTest(unittest.TestCase):
         h2, _, _ = sm.tree_fingerprint(("data", "keys", "skills"))
         self.assertEqual(h1, h2)
 
+    def test_excluded_suffix_change_ignored(self):
+        self._write("data/tasks/a.txt", "hello")
+        self._write("data/traffic/_index/index.sqlite", "live")
+        self._write("data/traffic/_index/index.sqlite.corrupt", "junk-one")
+        h1, _, _ = sm.tree_fingerprint(("data", "keys", "skills"))
+        self._write("data/traffic/_index/index.sqlite.corrupt", "junk-two-two-two")
+        h2, _, _ = sm.tree_fingerprint(("data", "keys", "skills"))
+        self.assertEqual(h1, h2)
+        self.assertTrue(sm._is_excluded_rel("data/traffic/_index/index.sqlite.fixed"))
+        self.assertFalse(sm._is_excluded_rel("data/traffic/_index/index.sqlite"))
+
     def test_real_change_detected(self):
         p = self._write("data/tasks/a.txt", "hello")
         h1, _, _ = sm.tree_fingerprint(("data", "keys", "skills"))

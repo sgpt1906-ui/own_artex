@@ -38,7 +38,7 @@ LOCK_FILE = Path("/tmp/own_artex_snapshot.lock")
 # one connection. Snapshots published with the old 1 GiB parts still
 # restore unchanged: restore follows the parts list in latest.json.
 PART_BYTES = 256 * 1024 * 1024
-UPLOAD_WORKERS = 4
+UPLOAD_WORKERS = 6
 
 
 def sha256_file(path: Path) -> str:
@@ -93,10 +93,15 @@ SNAPSHOT_EXCLUDED_DIRS = (
     "data/hermes",
     "data/egress-audit",
 )
+# Operator temp/repair leftovers (e.g. a salvaged traffic index kept beside
+# the live one during an incident): never worth GiBs of snapshot upload.
+SNAPSHOT_EXCLUDED_SUFFIXES = (".corrupt", ".fixed", ".work", ".new")
 
 
 def _is_excluded_rel(rel: str) -> bool:
-    return any(rel == ex or rel.startswith(ex + "/") for ex in SNAPSHOT_EXCLUDED_DIRS)
+    if any(rel == ex or rel.startswith(ex + "/") for ex in SNAPSHOT_EXCLUDED_DIRS):
+        return True
+    return any(rel.endswith(suf) for suf in SNAPSHOT_EXCLUDED_SUFFIXES)
 
 
 def tree_fingerprint(dirs: tuple[str, ...]) -> tuple[str, int, int]:
@@ -354,6 +359,8 @@ def archive_state_dirs(out_tar: Path, *, allow_live_changes: bool,
     # and is large, and restored legacy state must not be recaptured.
     for excluded in SNAPSHOT_EXCLUDED_DIRS:
         cmd.append(f"--exclude={excluded}")
+    for excluded in SNAPSHOT_EXCLUDED_SUFFIXES:
+        cmd.append(f"--exclude=*{excluded}")
     cmd.extend(dirs)
     res = subprocess.run(cmd, cwd=str(ROOT), capture_output=True, text=True)
     # tar returns 1 when files changed while reading during live periodic checkpoint.
@@ -429,6 +436,8 @@ def encrypt_direct_snapshot(tmp_dir: Path, entries: list[str], root: Path,
     cmd += ["-C", str(root)]
     for excluded in SNAPSHOT_EXCLUDED_DIRS:
         cmd.append(f"--exclude={excluded}")
+    for excluded in SNAPSHOT_EXCLUDED_SUFFIXES:
+        cmd.append(f"--exclude=*{excluded}")
     cmd += list(include_dirs)
     with tar_err.open("wb") as et, age_err.open("wb") as ea, gz_err.open("wb") as eg:
         p_tar = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=et)
