@@ -23,10 +23,22 @@ import sys
 import tarfile
 import tempfile
 import time
+from concurrent.futures import ThreadPoolExecutor
 
 
 ROOT = Path(__file__).resolve().parents[1]
 LOCK_FILE = Path("/tmp/own_artex_snapshot.lock")
+
+# Upload parts are 256 MiB (down from 1 GiB): at the effective Drive
+# throughput of an ephemeral runner a 1 GiB part could exceed the
+# per-attempt timeout and restart from zero on every retry, and the
+# whole-snapshot deadline was repeatedly missed mid-part (Dec 27
+# session: all checkpoints and the final save failed). Parts upload
+# with a small worker pool so aggregate throughput is not bounded by
+# one connection. Snapshots published with the old 1 GiB parts still
+# restore unchanged: restore follows the parts list in latest.json.
+PART_BYTES = 256 * 1024 * 1024
+UPLOAD_WORKERS = 4
 
 
 def sha256_file(path: Path) -> str:
@@ -439,7 +451,7 @@ def encrypt_direct_snapshot(tmp_dir: Path, entries: list[str], root: Path,
 
 
 def upload_part_with_retries(rclone_cfg: Path, local_part: Path, remote_part: str,
-                             *, attempts: int = 3, per_attempt_timeout: int = 600) -> None:
+                             *, attempts: int = 3, per_attempt_timeout: int = 900) -> None:
     """Upload one snapshot part; retry transient Drive failures (429/5xx).
 
     Each attempt is bounded so a stalled rclone cannot eat the whole save
@@ -471,15 +483,17 @@ def upload_part_with_retries(rclone_cfg: Path, local_part: Path, remote_part: st
 
 def upload_snapshot_multipart(rclone_cfg: Path, encrypted_path: Path, snaps_remote: str,
                               encrypted_name: str, tmp_dir: Path, *,
-                              part_bytes: int = 1024 * 1024 * 1024,
+                              part_bytes: int = PART_BYTES,
                               resume: bool = True,
-                              prior_parts: list[dict] | None = None) -> tuple[str, int, list[dict]]:
-    """Upload encrypted snapshot in <1 GiB parts, resuming an interrupted attempt.
+                              prior_parts: list[dict] | None = None,
+                              workers: int = UPLOAD_WORKERS) -> tuple[str, int, list[dict]]:
+    """Upload encrypted snapshot in sub-GiB parts, resuming an interrupted attempt.
 
     Google Drive returns HTTP 429 ('Sorry... automated queries') when a single
     large object upload crosses its abuse threshold from ephemeral Action
     runners; <=2 GiB uploads consistently pass. Each part is uploaded with
-    normal rclone copyto and verified later via size/sha256 in latest.json.
+    normal rclone copyto (a small pool in parallel) and verified later via
+    size/sha256 in latest.json. The final part may be smaller.
 
     Resumption is safe: a part already on Drive is reused ONLY when its size
     AND its sha256 match the part computed from the current encrypted file
@@ -505,42 +519,76 @@ def upload_snapshot_multipart(rclone_cfg: Path, encrypted_path: Path, snaps_remo
         for p in prior_parts:
             if isinstance(p, dict):
                 prior_by_name[str(p.get("name"))] = (int(p.get("size", -1)), str(p.get("sha256", "")))
+    try:
+        workers = max(1, int(os.environ.get("ARTEX_SNAPSHOT_UPLOAD_WORKERS") or workers))
+    except Exception:
+        workers = UPLOAD_WORKERS
     idx = 0
-    with encrypted_path.open("rb") as fh:
-        while True:
-            part_path = tmp_dir / f"upload-part-{idx:04d}.bin"
-            h_part = hashlib.sha256()
-            written = 0
-            with part_path.open("wb") as pf:
-                while written < part_bytes:
-                    buf = fh.read(min(4 * 1024 * 1024, part_bytes - written))
-                    if not buf:
+    futures: dict[int, Future] = {}
+    part_paths: dict[int, Path] = {}
+
+    def _reap(fut_idx: int) -> None:
+        fut = futures.pop(fut_idx)
+        local = part_paths.pop(fut_idx, None)
+        try:
+            fut.result()
+        finally:
+            if local is not None:
+                local.unlink(missing_ok=True)
+        print(f"UPLOAD part {fut_idx + 1} done", flush=True)
+
+    def _reap_finished() -> None:
+        for done_idx in sorted(i for i, f in futures.items() if f.done()):
+            _reap(done_idx)
+
+    with ThreadPoolExecutor(max_workers=workers) as pool:
+        try:
+            with encrypted_path.open("rb") as fh:
+                while True:
+                    _reap_finished()
+                    part_path = tmp_dir / f"upload-part-{idx:04d}.bin"
+                    h_part = hashlib.sha256()
+                    written = 0
+                    with part_path.open("wb") as pf:
+                        while written < part_bytes:
+                            buf = fh.read(min(4 * 1024 * 1024, part_bytes - written))
+                            if not buf:
+                                break
+                            pf.write(buf)
+                            h_part.update(buf)
+                            h_total.update(buf)
+                            written += len(buf)
+                            total += len(buf)
+                    if written == 0:
+                        part_path.unlink(missing_ok=True)
                         break
-                    pf.write(buf)
-                    h_part.update(buf)
-                    h_total.update(buf)
-                    written += len(buf)
-                    total += len(buf)
-            if written == 0:
-                part_path.unlink(missing_ok=True)
-                break
-            part_name = f"{encrypted_name}.part-{idx:04d}"
-            part_sha = h_part.hexdigest()
-            prior = prior_by_name.get(part_name)
-            remote_ok = (
-                resume
-                and remote_sizes.get(part_name) == written
-                and (prior is None or prior == (written, part_sha))
-            )
-            if remote_ok:
-                print(f"UPLOAD part {idx + 1} already on Drive (verified hash); skipping", flush=True)
-            else:
-                print(f"UPLOAD part {idx + 1} ({written} bytes)", flush=True)
-                upload_part_with_retries(rclone_cfg, part_path, f"{snaps_remote}/{part_name}")
-                print(f"UPLOAD part {idx + 1} done", flush=True)
-            parts.append({"name": part_name, "size": written, "sha256": part_sha})
-            part_path.unlink(missing_ok=True)
-            idx += 1
+                    part_name = f"{encrypted_name}.part-{idx:04d}"
+                    part_sha = h_part.hexdigest()
+                    prior = prior_by_name.get(part_name)
+                    remote_ok = (
+                        resume
+                        and remote_sizes.get(part_name) == written
+                        and (prior is None or prior == (written, part_sha))
+                    )
+                    parts.append({"name": part_name, "size": written, "sha256": part_sha})
+                    if remote_ok:
+                        print(f"UPLOAD part {idx + 1} already on Drive (verified hash); skipping", flush=True)
+                        part_path.unlink(missing_ok=True)
+                    else:
+                        print(f"UPLOAD part {idx + 1} ({written} bytes)", flush=True)
+                        part_paths[idx] = part_path
+                        futures[idx] = pool.submit(
+                            upload_part_with_retries, rclone_cfg, part_path,
+                            f"{snaps_remote}/{part_name}")
+                        while len(futures) > workers * 2:
+                            _reap(min(futures))
+                    idx += 1
+            while futures:
+                _reap(min(futures))
+        except BaseException:
+            for fut in futures.values():
+                fut.cancel()
+            raise
     if not parts:
         raise RuntimeError("Encrypted snapshot is empty; refusing to publish")
     return h_total.hexdigest(), total, parts
@@ -881,7 +929,7 @@ def save_snapshot(args: argparse.Namespace) -> int:
                     # BEFORE uploading any part. A later attempt for the same run
                     # only resumes when its encrypted bytes (and therefore the
                     # hashes) are identical to this set.
-                    expected = expected_parts(encrypted_path, encrypted_name, 1024 * 1024 * 1024)
+                    expected = expected_parts(encrypted_path, encrypted_name)
                     if args.kind == "final" and run_cache_dir is not None:
                         # Keep the exact encrypted bytes for a possible retry
                         # within this job (see resume cache notes above).
@@ -1022,7 +1070,7 @@ def save_snapshot(args: argparse.Namespace) -> int:
 
 
 def expected_parts(encrypted_path: Path, encrypted_name: str,
-                   part_bytes: int = 1024 * 1024 * 1024) -> list[dict]:
+                   part_bytes: int = PART_BYTES) -> list[dict]:
     """Per-part (name, size, sha256) of the encrypted file without uploading."""
     out: list[dict] = []
     idx = 0
@@ -1691,7 +1739,7 @@ def build_parser() -> argparse.ArgumentParser:
     sp_save = sub.add_parser("save", parents=[common])
     sp_save.add_argument("--kind", choices=["periodic", "final"], required=True)
     sp_save.add_argument("--age-recipient", required=True)
-    sp_save.add_argument("--keep", "--retention", dest="keep", type=int, default=3)
+    sp_save.add_argument("--keep", "--retention", dest="keep", type=int, default=10)
     sp_save.add_argument("--run-id", default=os.environ.get("GITHUB_RUN_ID", ""))
     sp_save.add_argument("--stream-upload", action="store_true",
                          help="stream tar|age|rclone rcat directly to Drive (no local bundle/encrypted copies)")

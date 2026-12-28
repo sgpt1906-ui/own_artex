@@ -10,7 +10,7 @@ work the same workflow runs a dedup-safe HackerOne bootstrap at startup
 dry-run queue preview — see [BOUNTY_SESSION.md](BOUNTY_SESSION.md)).
 It starts the ARTEX container as root, restores your data from Google Drive, exposes
 the UI via Tailscale, polls the Drive Arena Ops Bridge for operator instructions,
-saves checkpoints every 20 minutes, and stops after ~6 hours.
+saves checkpoints hourly, and stops after ~6 hours.
 
 ## Start a session
 
@@ -65,10 +65,10 @@ If you do nothing, the session saves and exits on its own at the end of its time
 - Google Drive `own_artex_state/` (encrypted snapshots of PostgreSQL + `data/` + `keys/` + `skills/`).
   Legacy agent state under `data/hermes/` restored from older snapshots is excluded from new snapshots so it ages out.
 - Restored automatically on the next session start. Checkpoints run every
-  `checkpoint_interval_minutes` (default 20m) in two sizes: **quick**
+  `checkpoint_interval_minutes` (default 60m) in two sizes: **quick**
   checkpoints (database + `keys/` only, small and fast) most times, and a
   **full** checkpoint (database + `data/` + `keys/` + `skills/`) every
-  `full_checkpoint_every` checkpoints (default 6, i.e. about every 2 hours).
+  `full_checkpoint_every` checkpoints (default 6, i.e. about every 6 hours at the hourly cadence).
   The final save is always full. A quick snapshot overlays the last full
   snapshot at restore time. If the state fingerprint is unchanged since the
   last published snapshot, the upload is skipped entirely (`UNCHANGED` in

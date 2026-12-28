@@ -20,7 +20,7 @@ on:
       checkpoint_interval_minutes:
         description: "Periodic encrypted Google Drive checkpoint interval in minutes"
         required: false
-        default: "20"
+        default: "60"
       full_checkpoint_every:
         description: "Full file checkpoint every N periodic checkpoints (others are small DB/config quick saves); 1 = full every time"
         required: false
@@ -99,7 +99,7 @@ jobs:
       ARTEX_DIR: ${{ vars.ARTEX_DIR || '.' }}
       ARTEX_COMPOSE_FILE: docker-compose.deploy.yml
       ARTEX_DRIVE_REMOTE: ${{ vars.ARTEX_DRIVE_REMOTE || 'gdrive:own_artex_state' }}
-      ARTEX_DRIVE_RETENTION: ${{ vars.ARTEX_DRIVE_RETENTION || '3' }}
+      ARTEX_DRIVE_RETENTION: ${{ vars.ARTEX_DRIVE_RETENTION || '10' }}
       TS_HOSTNAME: ${{ vars.TS_HOSTNAME || 'artex' }}
       ARTEX_LAB_PAT: ${{ secrets.ARTEX_LAB_PAT }}
     steps:
@@ -393,7 +393,7 @@ jobs:
           import json, os
           cfg = {
               "session_minutes": os.environ.get("SESSION_MINUTES_CFG", "345"),
-              "checkpoint_interval_minutes": os.environ.get("CKPT_MINUTES_CFG", "20"),
+              "checkpoint_interval_minutes": os.environ.get("CKPT_MINUTES_CFG", "60"),
               "full_checkpoint_every": os.environ.get("FULL_EVERY_CFG", "6"),
               "auto_continue": os.environ.get("ARTEX_AUTO_CONTINUE", "false"),
               "enable_labs": os.environ.get("ENABLE_LABS_CFG", "true"),
@@ -732,7 +732,7 @@ jobs:
           start_ts=$(date +%s)
           end_ts=$(( start_ts + session_secs ))
           run_start_ts=$(cat /tmp/artex-run-start-ts 2>/dev/null || echo "$start_ts")
-          hard_end_ts=$(( run_start_ts + 295 * 60 ))
+          hard_end_ts=$(( run_start_ts + 280 * 60 ))  # reserve ~76m for the final full snapshot (job limit ~356m)
           if [ "$end_ts" -gt "$hard_end_ts" ]; then
             echo "Capping session end to $(date -u -d "@$hard_end_ts" +%Y-%m-%dT%H:%M:%SZ) to reserve time for the final encrypted snapshot before GitHub's 6h job limit."
             end_ts=$hard_end_ts
@@ -862,7 +862,11 @@ jobs:
               if [ "$full_every" -le 1 ] || [ $(( ckpt_counter % full_every )) -eq 0 ]; then ckpt_scope=full; fi
               echo "[$(date -u +%H:%M:%SZ)] Saving periodic encrypted checkpoint #$ckpt_counter ($ckpt_scope)..."
               rm -rf /tmp/artex-snap-* 2>/dev/null || true
-              ckpt_deadline=$(( $(date +%s) + 2700 ))
+              # Budget: most of the checkpoint interval (at least 45m) so a
+              # large DB snapshot can finish dumping + uploading in its slot.
+              ckpt_budget=$(( ckpt_secs - 600 ))
+              if [ "$ckpt_budget" -lt 2700 ]; then ckpt_budget=2700; fi
+              ckpt_deadline=$(( $(date +%s) + ckpt_budget ))
               hard_ckpt_deadline=$(( end_ts - 600 ))
               if [ "$ckpt_deadline" -gt "$hard_ckpt_deadline" ]; then ckpt_deadline="$hard_ckpt_deadline"; fi
               if ARTEX_SNAPSHOT_DEADLINE_TS="$ckpt_deadline" timeout --kill-after=30 $(( ckpt_deadline - $(date +%s) + 120 )) python3 scripts/snapshot_manager.py save \

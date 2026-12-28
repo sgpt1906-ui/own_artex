@@ -173,5 +173,51 @@ class SafeTarTest(unittest.TestCase):
             sm.verify_safe_tar(p)
 
 
+
+class MultipartUploadTest(unittest.TestCase):
+    # The DB snapshot grew to >20 GiB and sequential 1 GiB part uploads
+    # kept missing the save deadline; parts are now 256 MiB uploaded by
+    # a small pool. This pins the parts bookkeeping under parallelism.
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.dir = Path(self.tmp.name)
+        (self.dir / "work").mkdir()
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def test_parallel_parts_match_expected_and_upload_all(self):
+        import hashlib
+        import subprocess
+        from unittest import mock
+
+        data = bytes(range(256)) * 10 + b"tail"
+        enc = self.dir / "enc.bin"
+        enc.write_bytes(data)
+        uploaded = []
+
+        def fake_run(cmd, **kw):
+            return subprocess.CompletedProcess(cmd, 0, stdout="[]", stderr="")
+
+        def fake_upload(cfg, local_part, remote_part):
+            uploaded.append((remote_part, Path(local_part).stat().st_size))
+
+        with mock.patch.object(sm, "run", fake_run), \
+             mock.patch.object(sm, "upload_part_with_retries", fake_upload):
+            sha, total, parts = sm.upload_snapshot_multipart(
+                self.dir / "rclone.conf", enc, "drive:snaps", "enc.bin",
+                self.dir / "work", part_bytes=1024, resume=True, workers=2)
+
+        self.assertEqual(total, len(data))
+        self.assertEqual(sha, hashlib.sha256(data).hexdigest())
+        self.assertEqual(parts, sm.expected_parts(enc, "enc.bin", 1024))
+        self.assertEqual([p["size"] for p in parts], [1024, 1024, len(data) - 2048])
+        self.assertEqual(
+            sorted(uploaded),
+            sorted((f"drive:snaps/enc.bin.part-{i:04d}", p["size"])
+                   for i, p in enumerate(parts)))
+        self.assertEqual(list((self.dir / "work").glob("upload-part-*.bin")), [])
+
 if __name__ == "__main__":
     unittest.main()
