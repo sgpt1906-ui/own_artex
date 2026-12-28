@@ -321,7 +321,21 @@ def rclone_stat(rclone_cfg: Path, target: str) -> dict | None:
         return None
 
 
-def dump_postgres(compose_file: str, pg_user: str, pg_db: str, out_dump: Path) -> str:
+def _pg_dump_command(
+    compose_file: str, pg_user: str, pg_db: str, exclude_tables: tuple[str, ...] = ()
+) -> list[str]:
+    cmd = ["docker", "compose", "-f", compose_file, "exec", "-T", "postgres", "pg_dump",
+           "-U", pg_user, "-Fc", "--no-owner", "--no-privileges"]
+    for table in exclude_tables:
+        cmd.append(f"--exclude-table={table}")
+    cmd.append(pg_db)
+    return cmd
+
+
+def dump_postgres(
+    compose_file: str, pg_user: str, pg_db: str, out_dump: Path,
+    exclude_tables: tuple[str, ...] = (),
+) -> str:
     ver_res = run(
         ["docker", "compose", "-f", compose_file, "exec", "-T", "postgres", "psql", "-U", pg_user, "-d", pg_db, "-tAc", "SHOW server_version;"],
         cwd=ROOT,
@@ -330,7 +344,7 @@ def dump_postgres(compose_file: str, pg_user: str, pg_db: str, out_dump: Path) -
     pg_version = (ver_res.stdout or "").strip()
     with out_dump.open("wb") as f:
         proc = subprocess.run(
-            ["docker", "compose", "-f", compose_file, "exec", "-T", "postgres", "pg_dump", "-U", pg_user, "-Fc", "--no-owner", "--no-privileges", pg_db],
+            _pg_dump_command(compose_file, pg_user, pg_db, exclude_tables),
             cwd=str(ROOT),
             stdout=f,
             stderr=subprocess.PIPE,
@@ -662,6 +676,31 @@ def _quick_base_descriptor(published_doc: dict | None) -> dict | None:
     return _snapshot_descriptor(published_doc)
 
 
+# Tables left out of *quick* dumps when a full base exists to overlay.
+# llm_records is the LLM audit log (full request/response bodies for every
+# call); it dwarfs all operational state (conversations/tasks/findings live
+# in ~2GB of other tables) and made quick checkpoints exceed their deadline
+# budget. Usage aggregates live in llm_usage, which is still dumped. Restore
+# applies dumps with pg_restore --clean, so a table absent from the dump is
+# left untouched -- the base snapshot's copy (plus rows appended since)
+# survives. Full and final saves always include every table.
+QUICK_EXCLUDED_TABLES = ("llm_records",)
+
+
+def _quick_excluded_tables(args, published_doc: dict | None) -> tuple[str, ...]:
+    """Tables to omit from this save's pg_dump (quick scope only, and only
+    when a published full base exists to overlay; otherwise the save falls
+    back to full and must dump everything)."""
+    scope = str(getattr(args, "scope", "full") or "full")
+    if getattr(args, "kind", "") == "final":
+        scope = "full"
+    if scope != "quick":
+        return ()
+    if _quick_base_descriptor(published_doc) is None:
+        return ()
+    return QUICK_EXCLUDED_TABLES
+
+
 def _protected_filenames(*docs: dict | None) -> tuple[str, ...]:
     """Snapshot filenames (and quick bases) that prune must never delete."""
     names: list[str] = []
@@ -826,7 +865,8 @@ def save_snapshot(args: argparse.Namespace) -> int:
                 sha_path.write_text(f"{enc_sha}  {encrypted_name}\n")
                 run([*rclone_base(rclone_cfg), "copyto", str(sha_path), f"{snaps_remote}/{sha_path.name}"])
             else:
-                pg_version = dump_postgres(compose_file, args.pg_user, args.pg_db, db_dump)
+                pg_version = dump_postgres(compose_file, args.pg_user, args.pg_db, db_dump,
+                                             exclude_tables=_quick_excluded_tables(args, published_doc))
                 # Broker-only state is deliberately outside data/ (the application
                 # mount). Snapshot a consistent SQLite copy, never runtime secrets.
                 broker_checkpoint = tmp_dir / "lab-broker.db"
