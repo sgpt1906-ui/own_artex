@@ -27,6 +27,7 @@ saves checkpoints every 20 minutes, and stops after ~6 hours.
 
 - ARTEX: http://artex-http.tail892c7b.ts.net — log in with your ARTEX admin password. Your device must have Tailscale connected (ARTEX is exposed **only** over the tailnet now: Tailscale `serve --http=80`. There are no public tunnels and no Funnel).
 - Arena Ops Bridge: no web UI. During a live session Arena reads Drive `control/status.json`, writes `control/arena-ops.json`, and reads `control/arena-ops-result.json` (see [ARENA_OPS_BRIDGE.md](ARENA_OPS_BRIDGE.md)). For persistent whole-environment sessions (configure/repair anything, emergency commands) Arena uses the v2 control daemon — see [ARENA_CONTROL.md](ARENA_CONTROL.md).
+- Rotating egress: target-bound container traffic exits through a local Tor gatekeeper with a fresh IP about every minute (free; account services stay direct) — see [TOR_EGRESS.md](TOR_EGRESS.md). Toggle with the `enable_tor_egress` / `tor_transparent_egress` dispatch inputs.
 - The current ARTEX URL is also stored at `gdrive:own_artex_state/current-url.txt`.
 
 ## Emergency SSH terminal (optional)

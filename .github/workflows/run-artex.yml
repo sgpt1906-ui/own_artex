@@ -60,6 +60,16 @@ on:
         required: false
         default: "false"
         type: boolean
+      enable_tor_egress:
+        description: "Free rotating egress for target-bound container traffic via a local Tor gatekeeper (new exit ~every minute; account services stay direct)"
+        required: false
+        default: "true"
+        type: boolean
+      tor_transparent_egress:
+        description: "Transparently redirect container TCP/DNS through Tor (whole-system for the app container); off = Tor reachable only via explicit proxy env/proxychains"
+        required: false
+        default: "true"
+        type: boolean
       image_tag:
         description: "GHCR image tag to run"
         required: false
@@ -345,6 +355,8 @@ jobs:
           CKPT_MINUTES_CFG: ${{ inputs.checkpoint_interval_minutes }}
           FULL_EVERY_CFG: ${{ inputs.full_checkpoint_every }}
           ENABLE_LABS_CFG: ${{ inputs.enable_labs }}
+          TOR_EGRESS_CFG: ${{ inputs.enable_tor_egress }}
+          TOR_TRANSPARENT_CFG: ${{ inputs.tor_transparent_egress }}
           SMOKE_LABS_CFG: ${{ inputs.smoke_labs }}
           APPLY_NUMES_CFG: ${{ inputs.apply_numes_config }}
           IMAGE_TAG_CFG: ${{ inputs.image_tag }}
@@ -385,6 +397,8 @@ jobs:
               "full_checkpoint_every": os.environ.get("FULL_EVERY_CFG", "6"),
               "auto_continue": os.environ.get("ARTEX_AUTO_CONTINUE", "false"),
               "enable_labs": os.environ.get("ENABLE_LABS_CFG", "true"),
+              "enable_tor_egress": os.environ.get("TOR_EGRESS_CFG", "true"),
+              "tor_transparent_egress": os.environ.get("TOR_TRANSPARENT_CFG", "true"),
               "smoke_labs": os.environ.get("SMOKE_LABS_CFG", "false"),
               "apply_numes_config": os.environ.get("APPLY_NUMES_CFG", "false"),
               "image_tag": os.environ.get("IMAGE_TAG_CFG", "latest"),
@@ -510,6 +524,43 @@ jobs:
           fi
           python3 scripts/session_status.py update --file /tmp/artex-status.json \
             --set phase=running --set artex_ready=true \
+            --upload --rclone-config "$ARTEX_RCLONE_CONFIG" --remote "$ARTEX_DRIVE_REMOTE" || true
+
+      - name: Free rotating egress via Tor (target traffic)
+        # Best-effort + fail-open: any failure here (apt, bootstrap, iptables)
+        # leaves direct egress untouched and must never kill the session.
+        if: inputs.enable_tor_egress == true
+        continue-on-error: true
+        env:
+          TOR_TRANSPARENT: ${{ inputs.tor_transparent_egress }}
+        run: |
+          cd "$ARTEX_DIR"
+          set -uo pipefail
+          tor_state=off
+          if sudo apt-get update -qq && sudo apt-get install -y -qq tor iptables >/tmp/tor-install.log 2>&1; then
+            if sudo python3 scripts/tor-egress.py setup --wait-seconds 180; then
+              tor_state=on
+              rot_args=(rotate --interval 60)
+              if [ "$TOR_TRANSPARENT" = "true" ]; then
+                if sudo python3 scripts/tor-egress.py apply; then
+                  tor_state=transparent
+                else
+                  echo "::warning title=tor-egress::transparent redirect failed; Tor SOCKS still available on the docker gateway"
+                fi
+                rot_args+=(--transparent)
+              fi
+              sudo nohup python3 scripts/tor-egress.py "${rot_args[@]}" >>/tmp/tor-rotate.log 2>&1 &
+              echo $! | sudo tee /tmp/tor-rotate.pid >/dev/null
+            else
+              echo "::warning title=tor-egress::Tor did not bootstrap; direct egress continues"
+            fi
+          else
+            echo "::warning title=tor-egress::apt install of tor/iptables failed; direct egress continues"
+            tail -5 /tmp/tor-install.log || true
+          fi
+          tor_ip="$(python3 -c 'import json; print(json.load(open("/tmp/tor-egress-status.json")).get("ip",""))' 2>/dev/null || true)"
+          python3 scripts/session_status.py update --file /tmp/artex-status.json \
+            --set tor_egress_status="$tor_state" --set tor_egress_ip="$tor_ip" \
             --upload --rclone-config "$ARTEX_RCLONE_CONFIG" --remote "$ARTEX_DRIVE_REMOTE" || true
 
       - name: Smoke check ARTEX readiness
@@ -780,6 +831,12 @@ jobs:
               tc_tail="$(docker compose -f "$ARTEX_COMPOSE_FILE" exec -T artex bash -lc 'tail -1 /app/data/toolchain-bootstrap.log 2>/dev/null' 2>/dev/null | cut -c1-160 || true)"
               [ -n "$tc_tail" ] || tc_tail=installing
               push_status --set toolchain_status="$tc_tail" --set checkpoint_failures="$ckpt_fails"
+              tor_ip="$(python3 -c 'import json; print(json.load(open("/tmp/tor-egress-status.json")).get("ip",""))' 2>/dev/null || true)"
+              tor_rotated="$(python3 -c 'import json; print(json.load(open("/tmp/tor-egress-status.json")).get("rotated_at",""))' 2>/dev/null || true)"
+              tor_state="$(python3 -c 'import json; d=json.load(open("/tmp/tor-egress-status.json")); print("transparent" if d.get("transparent") else d.get("state","on"))' 2>/dev/null || echo on)"
+              if [ -n "$tor_ip" ]; then
+                push_status --set tor_egress_status="$tor_state" --set tor_egress_ip="$tor_ip" --set tor_egress_rotated_at="$tor_rotated"
+              fi
             fi
             if [ "$now" -ge "$end_ts" ]; then
               echo "Reached configured session limit (${{ inputs.session_minutes }}m). Proceeding to clean final save."
