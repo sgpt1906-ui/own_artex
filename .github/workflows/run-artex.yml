@@ -61,7 +61,7 @@ on:
         default: "false"
         type: boolean
       enable_tor_egress:
-        description: "Free rotating egress for target-bound container traffic via a local Tor gatekeeper (new exit ~every minute; account services stay direct)"
+        description: "Free rotating egress for target-bound container traffic via a local Tor gatekeeper (new exit ~every 20 seconds; account services stay direct)"
         required: false
         default: "true"
         type: boolean
@@ -540,7 +540,7 @@ jobs:
           if sudo apt-get update -qq && sudo apt-get install -y -qq tor iptables >/tmp/tor-install.log 2>&1; then
             if sudo python3 scripts/tor-egress.py setup --wait-seconds 180; then
               tor_state=on
-              rot_args=(rotate --interval 60)
+              rot_args=(rotate --interval 20)
               if [ "$TOR_TRANSPARENT" = "true" ]; then
                 if sudo python3 scripts/tor-egress.py apply; then
                   tor_state=transparent

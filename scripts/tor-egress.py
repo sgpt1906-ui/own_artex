@@ -3,7 +3,7 @@
 
 Host-side helper (run by the session workflow / watch loop, never from inside
 the snapshots) that gives target-bound container traffic a fresh public exit
-IP about every minute, for free and with no credentials:
+IP about every 20 seconds, for free and with no credentials:
 
   setup    write a torrc (SOCKS on loopback+docker gateway, transparent
            TransPort/DNSPort, control port on loopback) and start tor
@@ -301,7 +301,7 @@ def main() -> int:
     p_apply = sub.add_parser("apply")
     p_apply.add_argument("--extra-bypass", default="")
     p_rot = sub.add_parser("rotate")
-    p_rot.add_argument("--interval", type=float, default=60)
+    p_rot.add_argument("--interval", type=float, default=20)
     p_rot.add_argument("--loops", type=int, default=0, help="0 = forever")
     p_rot.add_argument("--transparent", action="store_true")
     p_rot.add_argument("--extra-bypass", default="")
