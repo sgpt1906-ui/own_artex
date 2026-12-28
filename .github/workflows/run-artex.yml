@@ -18,9 +18,9 @@ on:
         required: false
         default: "345"
       checkpoint_interval_minutes:
-        description: "Periodic encrypted Google Drive checkpoint interval in minutes"
+        description: "Periodic encrypted Google Drive checkpoint interval in minutes (gap after each completed checkpoint; a checkpoint itself may take longer than the interval on large states)"
         required: false
-        default: "60"
+        default: "20"
       full_checkpoint_every:
         description: "Full file checkpoint every N periodic checkpoints (others are small DB/config quick saves); 1 = full every time"
         required: false
@@ -393,7 +393,7 @@ jobs:
           import json, os
           cfg = {
               "session_minutes": os.environ.get("SESSION_MINUTES_CFG", "345"),
-              "checkpoint_interval_minutes": os.environ.get("CKPT_MINUTES_CFG", "60"),
+              "checkpoint_interval_minutes": os.environ.get("CKPT_MINUTES_CFG", "20"),
               "full_checkpoint_every": os.environ.get("FULL_EVERY_CFG", "6"),
               "auto_continue": os.environ.get("ARTEX_AUTO_CONTINUE", "false"),
               "enable_labs": os.environ.get("ENABLE_LABS_CFG", "true"),
@@ -732,7 +732,7 @@ jobs:
           start_ts=$(date +%s)
           end_ts=$(( start_ts + session_secs ))
           run_start_ts=$(cat /tmp/artex-run-start-ts 2>/dev/null || echo "$start_ts")
-          hard_end_ts=$(( run_start_ts + 280 * 60 ))  # reserve ~76m for the final full snapshot (job limit ~356m)
+          hard_end_ts=$(( run_start_ts + 240 * 60 ))  # reserve ~116m for the final full snapshot (job limit ~356m)
           if [ "$end_ts" -gt "$hard_end_ts" ]; then
             echo "Capping session end to $(date -u -d "@$hard_end_ts" +%Y-%m-%dT%H:%M:%SZ) to reserve time for the final encrypted snapshot before GitHub's 6h job limit."
             end_ts=$hard_end_ts
@@ -958,7 +958,7 @@ jobs:
           job_deadline=$(( $(cat /tmp/artex-run-start-ts 2>/dev/null || date +%s) + 356 * 60 ))
           final_budget=$(( job_deadline - $(date +%s) ))
           if [ "$final_budget" -lt 60 ]; then final_budget=60; fi
-          if [ "$final_budget" -gt 3300 ]; then final_budget=3300; fi
+          if [ "$final_budget" -gt 4200 ]; then final_budget=4200; fi
           echo "Final snapshot budget: ${final_budget}s"
           python3 scripts/session_status.py update --file /tmp/artex-status.json \
             --set phase=saving-final \
@@ -995,7 +995,7 @@ jobs:
                 budget="$final_budget"
               else
                 budget="$remain"
-                if [ "$budget" -gt 3300 ]; then budget=3300; fi
+                if [ "$budget" -gt 4200 ]; then budget=4200; fi
                 if [ "$budget" -lt 60 ]; then budget=60; fi
               fi
               echo "Final save attempt $attempt (budget ${budget}s, remain ${remain}s)"
@@ -1028,6 +1028,37 @@ jobs:
             done
             attempts_rc=$save_rc
             if [ "$save_rc" -ne 0 ]; then
+              # Fallback: if the full archive missed its deadline but time
+              # remains, publish a quick DB+keys snapshot so the important
+              # state (conversation records, findings, reports, keys) is
+              # safe on Drive even when data/ could not be archived. The
+              # honesty gate below then sees the newer published snapshot.
+              fb_remain=$(( job_deadline - $(date +%s) ))
+              if [ "$fb_remain" -gt 3000 ]; then
+                fb_budget=$(( fb_remain - 300 ))
+                if [ "$fb_budget" -gt 2700 ]; then fb_budget=2700; fi
+                echo "Final full save failed; trying quick fallback save (budget ${fb_budget}s, remain ${fb_remain}s)..."
+                ARTEX_SNAPSHOT_DEADLINE_TS="$(( $(date +%s) + fb_budget ))" timeout --kill-after=30 "$fb_budget" \
+                  python3 scripts/snapshot_manager.py save \
+                    --stream-upload \
+                    --kind periodic \
+                    --scope quick \
+                    --remote "$ARTEX_DRIVE_REMOTE" \
+                    --rclone-config "$ARTEX_RCLONE_CONFIG" \
+                    --age-recipient "$ARTEX_SNAPSHOT_AGE_RECIPIENT" \
+                    --compose-file "$ARTEX_COMPOSE_FILE" \
+                    --work-dir "$PWD" \
+                    --retention "$ARTEX_DRIVE_RETENTION" > /tmp/artex-final-fallback.log 2>&1
+                fb_rc=$?
+                tail -40 /tmp/artex-final-fallback.log || true
+                if [ "$fb_rc" -eq 0 ] || grep -q '^UNCHANGED' /tmp/artex-final-fallback.log 2>/dev/null; then
+                  echo "Quick fallback save succeeded; important state (DB + keys) is published on Drive."
+                else
+                  echo "::warning title=final-save::quick fallback save also failed (rc=$fb_rc); continuing to honesty gate."
+                fi
+              else
+                echo "No budget for a quick fallback save ($fb_remain}s remain); continuing to honesty gate."
+              fi
               echo "::error title=final-save::final Drive save failed (rc=$save_rc) after $attempt attempt(s)"
               sv_remote="$(python3 -c 'import os,sys; sys.path.insert(0,"scripts"); import snapshot_manager as sm; print(sm.resolve_remote_dir(sm.Path(os.environ["ARTEX_RCLONE_CONFIG"]), os.environ["ARTEX_DRIVE_REMOTE"]))' 2>/dev/null)"
               {

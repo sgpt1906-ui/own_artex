@@ -91,7 +91,7 @@ jobs:
           python3 - <<'PY' > /tmp/dispatch-args.txt
           import json, re
           defaults = {
-              "session_minutes": "345", "checkpoint_interval_minutes": "60",
+              "session_minutes": "345", "checkpoint_interval_minutes": "20",
               "full_checkpoint_every": "6",
               "enable_labs": "true", "apply_numes_config": "false",
               "enable_tor_egress": "true", "tor_transparent_egress": "true",
