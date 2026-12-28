@@ -94,6 +94,7 @@ jobs:
               "session_minutes": "345", "checkpoint_interval_minutes": "20",
               "full_checkpoint_every": "6",
               "enable_labs": "true", "apply_numes_config": "false",
+              "enable_tor_egress": "true", "tor_transparent_egress": "true",
               "image_tag": "latest", "h1_programs": "",
               "bounty_create_backlog_task": "false",
           }
@@ -120,6 +121,8 @@ jobs:
               "checkpoint_interval_minutes": iv(cfg.get("checkpoint_interval_minutes"), 1, 120, defaults["checkpoint_interval_minutes"]),
               "full_checkpoint_every": iv(cfg.get("full_checkpoint_every"), 1, 24, defaults["full_checkpoint_every"]),
               "enable_labs": bv(str(cfg.get("enable_labs", "")).lower(), defaults["enable_labs"]),
+              "enable_tor_egress": bv(str(cfg.get("enable_tor_egress", "")).lower(), defaults["enable_tor_egress"]),
+              "tor_transparent_egress": bv(str(cfg.get("tor_transparent_egress", "")).lower(), defaults["tor_transparent_egress"]),
               "apply_numes_config": bv(str(cfg.get("apply_numes_config", "")).lower(), defaults["apply_numes_config"]),
               "bounty_create_backlog_task": bv(str(cfg.get("bounty_create_backlog_task", "")).lower(), defaults["bounty_create_backlog_task"]),
               "image_tag": tag if re.fullmatch(r"[a-zA-Z0-9_][a-zA-Z0-9_.-]{0,127}", tag) else defaults["image_tag"],

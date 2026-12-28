@@ -164,6 +164,9 @@ def render_summary(status: dict, *, show_url: bool = False) -> str:
         ("Arena ops last batch", status.get("arena_ops_last_id")),
         ("Arena ops last executed", status.get("arena_ops_last_executed_at")),
         ("Arena control daemon", status.get("arena_control_status")),
+        ("Tor egress", status.get("tor_egress_status")),
+        ("Tor exit IP", status.get("tor_egress_ip")),
+        ("Tor IP rotated", status.get("tor_egress_rotated_at")),
         ("Emergency SSH", status.get("ssh_status")),
         ("SSH command", status.get("ssh_command")),
     ]
