@@ -232,3 +232,32 @@ class MultipartUploadTest(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class QuickExcludedTablesTest(unittest.TestCase):
+    def _args(self, scope="quick", kind="periodic"):
+        return type("A", (), {"scope": scope, "kind": kind})()
+
+    def _full_doc(self):
+        return {"filename": "artex-state-x.tar.gz.age", "scope": "full",
+                "sha256": "0" * 64, "size": 123, "parts": []}
+
+    def test_pg_dump_command_excludes_when_requested(self):
+        cmd = sm._pg_dump_command("dc.yml", "u", "db", ("llm_records",))
+        self.assertIn("--exclude-table=llm_records", cmd)
+        self.assertEqual(cmd[-1], "db")
+
+    def test_pg_dump_command_no_exclude_by_default(self):
+        cmd = sm._pg_dump_command("dc.yml", "u", "db")
+        self.assertFalse(any(a.startswith("--exclude-table") for a in cmd))
+
+    def test_quick_excludes_llm_records_with_base(self):
+        self.assertEqual(sm._quick_excluded_tables(self._args(), self._full_doc()),
+                         ("llm_records",))
+
+    def test_quick_without_base_dumps_everything(self):
+        self.assertEqual(sm._quick_excluded_tables(self._args(), None), ())
+
+    def test_full_and_final_never_exclude(self):
+        self.assertEqual(sm._quick_excluded_tables(self._args(scope="full"), self._full_doc()), ())
+        self.assertEqual(sm._quick_excluded_tables(self._args(kind="final"), self._full_doc()), ())
