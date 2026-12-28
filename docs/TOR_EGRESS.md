@@ -4,7 +4,7 @@ Sessions run on ephemeral GitHub-hosted runners, so the whole session shares
 one Azure-datacenter public IP — and target services that rate-limit or block
 per-IP (for example 100 requests/minute from one address) throttle everything
 behind that single address. This feature gives **target-bound container
-traffic** a fresh public exit IP about every minute, for free, with no
+traffic** a fresh public exit IP about every 20 seconds, for free, with no
 credentials and no extra servers: a local **Tor** gatekeeper on the runner.
 
 ## How it works
@@ -19,7 +19,7 @@ credentials and no extra servers: a local **Tor** gatekeeper on the runner.
    - private/reserved destinations (internal services stay internal),
    - the Tailscale sidecar's own source address (tailnet stays direct),
    - **account-service IPs** resolved at setup/refresh time (see bypass list).
-3. `tor-egress.py rotate` runs forever in the background: every 60 seconds it
+3. `tor-egress.py rotate` runs forever in the background: every 20 seconds it
    sends Tor `SIGNAL NEWNYM` (new exit for *new* connections), refreshes the
    bypass IP rules, and records the current exit IP in
    `/tmp/tor-egress-status.json`. The watch loop surfaces
@@ -36,7 +36,7 @@ Inputs (Run ARTEX Session form, persisted for auto-continue):
 ## Bypass list (never rotated)
 
 Account-authenticated traffic deliberately stays on the stable direct IP —
-rotating it every minute looks like account theft, breaks streaming/long-lived
+rotating it every 20 seconds looks like account theft, breaks streaming/long-lived
 connections, and can lock accounts. Bypassed by resolved IP: LLM providers
 (Numes, OpenAI, Anthropic, Google AI, OpenRouter, DeepSeek, xAI, Mistral),
 GitHub/GHCR, Google Drive/Storage APIs, HackerOne APIs, Slack webhooks,
@@ -61,7 +61,7 @@ target-side restriction, not an account one.
   misbehaves, check `tor_egress_ip` in `status.json` and consider a dispatch
   with `tor_transparent_egress=false` for that session.
 - Tor adds latency and caps per-connection throughput; bulk downloads are
-  slower. Rotation every 60s also drops connections that happen to be
+  slower. Rotation every 20s also drops connections that happen to be
   opening at the switch moment (most clients retry).
 - The lab runners (`Artex-Lab` repo) are separate machines and are **not**
   covered — they keep their own direct egress.
