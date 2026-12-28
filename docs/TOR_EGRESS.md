@@ -12,7 +12,8 @@ credentials and no extra servers: a local **Tor** gatekeeper on the runner.
 1. A workflow step (after ARTEX is up, before the watch loop) installs `tor`
    on the runner host and starts it via `scripts/tor-egress.py setup`:
    SOCKS on loopback + the docker gateway (`172.28.0.1:9050`), a transparent
-   port (`9040`) and DNS port (`5353`), control port on loopback only.
+   port (`9040`) and DNS port (`5353`), control port on loopback only. Setup first stops any distro `tor` service
+(apt auto-starts one binding 9050, which would otherwise block our daemon).
 2. With `tor_transparent_egress` on (default), `tor-egress.py apply` installs
    NAT redirect rules on the compose bridges: TCP from the app/sandbox
    containers — and queries to external DNS servers — enter Tor, **except**:
