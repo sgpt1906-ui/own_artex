@@ -293,6 +293,9 @@ func New(ctx context.Context, m *Manager, skillDir string, dataDir string, keyDi
 		})
 	}
 	s.llmHealth, s.llmHealthSync = newLLMHealthRegistry(ctx, m.pg)
+	if m != nil {
+		startLLMRecordsPruner(ctx, m.pg)
+	}
 	for _, o := range opts {
 		o(s)
 	}
