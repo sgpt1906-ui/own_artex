@@ -76,7 +76,20 @@ class ManagerTest(unittest.TestCase):
         self.assertIn("got:hello", snap["output"])
 
     def test_long_running_then_signal(self):
-        self.frame("s1", 1, {"type": "exec", "target": "host", "command": "sleep 30"})
+        # Synchronize on the job having actually started before signalling.
+        # An INT delivered while the interactive shell is still forking the
+        # command hits only the shell (which tolerates SIGINT), the job then
+        # runs to completion, and the state check below flakes. The marker is
+        # created by the job process itself, after its SIGINT handler is
+        # installed, so once it exists the signal is guaranteed to land.
+        marker = Path(self.tmp.name) / "sleeping.marker"
+        job = ("python3 -c \"import time; open('%s','w').close(); time.sleep(30)\""
+               % marker)
+        self.frame("s1", 1, {"type": "exec", "target": "host", "command": job})
+        deadline = time.time() + 5
+        while time.time() < deadline and not marker.exists():
+            time.sleep(0.05)
+        self.assertTrue(marker.exists(), "signalled job never started")
         r = self.frame("s1", 2, {"type": "signal", "target": "host", "signal": "INT"})
         self.assertTrue(r["ok"], r)
         deadline = time.time() + 5
