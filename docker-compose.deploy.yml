@@ -71,6 +71,9 @@ services:
       # Explicit user-approved opt-out of upstream fail-closed agent isolation self-test:
       # ARTEX runs as root inside this container by design.
       ARTEX_ALLOW_UNISOLATED: "1"
+      # Shared browser (Function -> Browser UI): on for this ephemeral operator
+      # deployment so the operator can take over for CAPTCHAs/interactive logins.
+      ARTEX_SHARED_BROWSER: ${ARTEX_SHARED_BROWSER:-}
       ARTEX_RUNNER_URL: http://artex-runner:8789
       ARTEX_RUNNER_TOKEN: ${ARTEX_RUNNER_TOKEN:?Please set ARTEX_RUNNER_TOKEN in .env}
       # Emergency SSH: opt-in key-only shell; published nowhere on the host,

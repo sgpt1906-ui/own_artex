@@ -224,6 +224,23 @@ jobs:
           owner="${GITHUB_REPOSITORY_OWNER,,}"
           tag="$IMAGE_TAG"
           [[ "$tag" =~ ^[a-zA-Z0-9_][a-zA-Z0-9_.-]{0,127}$ ]] || { echo "Invalid image tag" >&2; exit 1; }
+          # Pin to the image built for this exact commit when one exists. The
+          # moving :latest lags main until the build workflow publishes it, and
+          # pulling it silently ran a two-PR-old binary after the PR #70 merge
+          # (image rev 8dbf35d served a session dispatched from 08e46a7).
+          if [ "$tag" = "latest" ] && [ -n "${GITHUB_SHA:-}" ]; then
+            for cand in "sha-${GITHUB_SHA}" "sha-${GITHUB_SHA:0:7}"; do
+              if docker buildx imagetools inspect "ghcr.io/${owner}/own_artex:${cand}" >/dev/null 2>&1 \
+                 || docker manifest inspect "ghcr.io/${owner}/own_artex:${cand}" >/dev/null 2>&1; then
+                tag="$cand"
+                echo "Pinned ARTEX_IMAGE tag ${tag} (image built for ${GITHUB_SHA}) instead of moving :latest"
+                break
+              fi
+            done
+            if [ "$tag" = "latest" ]; then
+              echo "::warning title=image-tag::No sha-pinned image for ${GITHUB_SHA} yet; falling back to :latest, which may lag this commit"
+            fi
+          fi
           {
             echo "ARTEX_IMAGE=ghcr.io/${owner}/own_artex:${tag}"
             echo "ARTEX_RUNNER_IMAGE=ghcr.io/${owner}/own_artex-runner:${tag}"
@@ -243,6 +260,7 @@ jobs:
             "POSTGRES_PASSWORD=${pg_pw}" \
             "POSTGRES_DB=artex" \
             "ARTEX_RUNNER_TOKEN=${runner_tok}" \
+            "ARTEX_SHARED_BROWSER=true" \
             "ARTEX_HOST_WORKSPACE_ROOT=${PWD}/data/tasks" \
             "ARTEX_HOST_AUDIT_ROOT=${PWD}/data/egress-audit" \
             "TS_HOSTNAME=${TS_HOSTNAME}" \
