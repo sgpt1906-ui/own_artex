@@ -46,7 +46,10 @@ type SignalTarget struct {
 	IncludeSubdomains bool
 }
 
-var errLeadsClosed = errors.New("traffic store is closed")
+var (
+	errLeadsClosed  = errors.New("traffic store is closed")
+	errLeadsEvicted = errors.New("task lead state was evicted")
+)
 
 // leadStore holds the states of all tasks. Its mutex covers the schedule and the
 // sizes, never a query, and is not taken together with that of a state.
@@ -71,9 +74,12 @@ type leadState struct {
 	taskID string
 
 	// Under store.mu. asked counts the reads and wakes, served is the last of them
-	// that a finished run has covered.
+	// that a finished run has covered. active pins the state against eviction while
+	// callers hold it; evicted prevents an evicted state from starting untracked work.
 	readAt        time.Time
 	bytes         int
+	active        int
+	evicted       bool
 	running       bool
 	asked, served uint64
 	read          uint64        // the last of asked that was a read
@@ -156,12 +162,21 @@ func (w *leadWindow) pending() int {
 	return n
 }
 
+func (w *leadWindow) hasStaleStateTwin(sessGen uint64) bool {
+	for _, r := range w.refs {
+		if r.row != nil && r.row.stateTwin != nil && r.row.stateTwin.sessGen != sessGen {
+			return true
+		}
+	}
+	return false
+}
+
 // leadResult is the last complete fold of one target. Nobody writes to it once it is
 // in results.
 type leadResult struct {
-	version, oob     uint64
-	signals          []PassiveSignal
-	flows, ai, speed []PassiveSignal
+	version, oob, sess uint64
+	signals            []PassiveSignal
+	flows, ai, speed   []PassiveSignal
 }
 
 func newLeadStore(t *Traffic) *leadStore {
@@ -205,10 +220,11 @@ func (t *Traffic) TaskLeads(ctx context.Context, taskID int64, targets []SignalT
 	if len(wanted) == 0 {
 		return nil, 0, nil
 	}
-	st, err := t.leads.state(taskID)
+	st, release, err := t.leads.acquire(taskID)
 	if err != nil {
 		return nil, 0, err
 	}
+	defer release()
 	st.setTargets(wanted)
 	ticket, err := st.catchUpWithin(ctx)
 
@@ -298,8 +314,37 @@ func (s *leadStore) state(taskID int64) (*leadState, error) {
 	return st, nil
 }
 
-// evictLocked drops the states read least recently, other than keep, until the rest
-// is within the bounds.
+// acquire pins the task's leadState against eviction until the returned release
+// callback is invoked, preventing pre-start or mid-catchup eviction of live callers.
+func (s *leadStore) acquire(taskID int64) (*leadState, func(), error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.closed {
+		return nil, nil, errLeadsClosed
+	}
+	st := s.states[taskID]
+	if st == nil {
+		st = &leadState{store: s, taskID: strconv.FormatInt(taskID, 10), kick: make(chan struct{}, 1), done: make(chan struct{}),
+			hosts: map[leadWindowKey]*leadWindow{}, shared: map[any]int{}, results: map[leadTarget]*leadResult{}, reindex: true}
+		s.states[taskID] = st
+	}
+	st.active++
+	st.readAt = time.Now()
+	s.evictLocked(st)
+	release := func() {
+		s.mu.Lock()
+		st.active--
+		st.readAt = time.Now()
+		if st.active == 0 {
+			s.evictLocked(st)
+		}
+		s.mu.Unlock()
+	}
+	return st, release, nil
+}
+
+// evictLocked drops the idle states read least recently, other than keep, until
+// the rest is within the bounds. States pinned by active callers are never evicted.
 func (s *leadStore) evictLocked(keep *leadState) {
 	for {
 		total := 0
@@ -307,13 +352,14 @@ func (s *leadStore) evictLocked(keep *leadState) {
 		var oldestID int64
 		for id, st := range s.states {
 			total += st.bytes
-			if st != keep && (oldest == nil || st.readAt.Before(oldest.readAt)) {
+			if st != keep && st.active == 0 && (oldest == nil || st.readAt.Before(oldest.readAt)) {
 				oldest, oldestID = st, id
 			}
 		}
 		if oldest == nil || total <= s.allBytes && len(s.states) <= s.maxStates {
 			return
 		}
+		oldest.evicted = true
 		delete(s.states, oldestID)
 		if oldest.cancel != nil {
 			oldest.cancel()
@@ -338,7 +384,7 @@ func (s *leadStore) wake(taskID string) {
 }
 
 func (s *leadStore) startLocked(st *leadState) {
-	if st.running || s.closed {
+	if st.running || st.evicted || s.closed {
 		return
 	}
 	st.running = true
@@ -355,6 +401,15 @@ func (s *leadStore) startLocked(st *leadState) {
 func (st *leadState) catchUpWithin(ctx context.Context) (ticket uint64, err error) {
 	s := st.store
 	s.mu.Lock()
+	if s.closed {
+		s.mu.Unlock()
+		return 0, errLeadsClosed
+	}
+	if st.evicted {
+		s.mu.Unlock()
+		return 0, errLeadsEvicted
+	}
+	st.active++
 	st.asked++
 	st.read = st.asked
 	ticket = st.asked
@@ -369,12 +424,23 @@ func (st *leadState) catchUpWithin(ctx context.Context) (ticket uint64, err erro
 		select {
 		case <-done:
 		case <-ctx.Done():
+			s.mu.Lock()
+			st.active--
+			if st.active == 0 {
+				s.evictLocked(st)
+			}
+			s.mu.Unlock()
 			return ticket, nil
 		}
 		s.mu.Lock()
 	}
-	defer s.mu.Unlock()
-	return ticket, st.err
+	err = st.err
+	st.active--
+	if st.active == 0 {
+		s.evictLocked(st)
+	}
+	s.mu.Unlock()
+	return ticket, err
 }
 
 // run is the goroutine of a state.
@@ -442,8 +508,10 @@ func (st *leadState) setTargets(targets []leadTarget) {
 
 // catchUp brings the windows up to date with the database and parses their rows,
 // newest first and the hosts with the fewest left before the others. It starts again
-// when traffic is deleted meanwhile. again repeats the rows whose blob was missing.
+// when traffic is deleted meanwhile. again repeats rows whose blob was missing or
+// whose vault-dependent stateTwin parse predates the current SessionVault generation.
 func (st *leadState) catchUp(ctx context.Context, ticket uint64, again bool) error {
+	forRead := again
 	for {
 		if err := st.index(ctx, ticket); err != nil {
 			return err
@@ -465,13 +533,27 @@ func (st *leadState) catchUp(ctx context.Context, ticket uint64, again bool) err
 			}
 			st.keep(rows, len(rows) < len(ids), gen)
 		}
+		curSessGen := st.store.t.Sessions().Generation()
 		st.mu.Lock()
-		current := !st.reindex && st.gen == st.store.t.signalCacheGeneration()
+		staleVault := forRead && st.hasStaleStateTwinLocked(curSessGen)
+		current := !st.reindex && st.gen == st.store.t.signalCacheGeneration() && !staleVault
 		st.mu.Unlock()
+		if staleVault {
+			again = true
+		}
 		if current {
 			return st.readStreams(ctx, ticket)
 		}
 	}
+}
+
+func (st *leadState) hasStaleStateTwinLocked(sessGen uint64) bool {
+	for _, w := range st.hosts {
+		if w.hasStaleStateTwin(sessGen) {
+			return true
+		}
+	}
+	return false
 }
 
 // readStreams reads the messages of the newest streams of each host again when one
@@ -535,16 +617,29 @@ func (st *leadState) readStreams(ctx context.Context, ticket uint64) error {
 	return nil
 }
 
-// refresh parses again the rows of the windows whose exchange can say more now than
-// when it was read.
+// refresh parses again the rows of the windows whose exchange can say more now
+// than when it was read, or whose vault-dependent stateTwin parse predates the
+// current SessionVault generation.
 func (st *leadState) refresh(ctx context.Context) error {
+	sessGen := st.store.t.Sessions().Generation()
 	st.mu.Lock()
 	gen := st.gen
 	var ids []int64
+	var staleVault map[int64]bool
 	for _, w := range st.hosts {
 		for _, r := range w.refs {
-			if r.row != nil && r.row.blobMissing {
+			if r.row == nil {
+				continue
+			}
+			vaultChanged := r.row.stateTwin != nil && r.row.stateTwin.sessGen != sessGen
+			if r.row.blobMissing || vaultChanged {
 				ids = append(ids, r.rowID)
+				if vaultChanged {
+					if staleVault == nil {
+						staleVault = map[int64]bool{}
+					}
+					staleVault[r.rowID] = true
+				}
 			}
 		}
 	}
@@ -554,7 +649,11 @@ func (st *leadState) refresh(ctx context.Context) error {
 		if err != nil {
 			return err
 		}
-		st.keep(slices.DeleteFunc(rows, func(r *signalRow) bool { return r.blobMissing }), false, gen)
+		gone := len(rows) < len(group)
+		kept := slices.DeleteFunc(rows, func(r *signalRow) bool {
+			return r.blobMissing && !staleVault[r.rowID]
+		})
+		st.keep(kept, gone, gen)
 	}
 	return nil
 }
@@ -838,8 +937,10 @@ func (st *leadState) bound() {
 
 	s := st.store
 	s.mu.Lock()
-	st.bytes = size
-	s.evictLocked(st)
+	if !st.evicted {
+		st.bytes = size
+		s.evictLocked(st)
+	}
 	s.mu.Unlock()
 }
 
@@ -898,7 +999,7 @@ func (r *signalRow) ownSize() int {
 	return leadRowBytes + len(r.id) + len(r.host) + len(r.tmpl) + len(d.path) + len(d.authority) + len(d.headers.server) + len(d.headers.powered) + len(x.login) + len(x.unknown) +
 		8*(len(r.signals)+len(r.stream.signals)+len(d.active)+len(d.unrendered)+len(d.mentioned)+len(d.state.keys)+
 			len(x.authTokens)+len(x.apiKeyTokens)+len(x.cookies)+len(x.set)+len(x.cleared)+len(x.revoked)+len(x.handed)+len(r.leads.own)) +
-		24*(len(r.leads.given)+len(r.leads.named))
+		24*(len(r.leads.given)+len(r.leads.named)) + r.stateTwin.approxSize()
 }
 
 // texts yields the texts that rows share, with the memory each takes once.
@@ -933,7 +1034,11 @@ func (st *leadState) result(tgt leadTarget, display string, ticket uint64, oobGe
 	if st.gen != st.store.t.signalCacheGeneration() {
 		return leadResult{signals: oobSignals}, false // the traffic was deleted
 	}
-	res := leadResult{oob: oobGen}
+	sessGen := uint64(0)
+	if v := st.store.t.Sessions(); v != nil {
+		sessGen = v.Generation()
+	}
+	res := leadResult{oob: oobGen, sess: sessGen}
 	ready, heard := !st.reindex && st.covered >= ticket && slices.Contains(st.targets, tgt), true
 	var refs []leadRef
 	for key, w := range st.hosts {
@@ -941,12 +1046,12 @@ func (st *leadState) result(tgt leadTarget, display string, ticket uint64, oobGe
 			continue
 		}
 		res.version = max(res.version, w.version)
-		ready = ready && w.pending() == 0
+		ready = ready && w.pending() == 0 && !w.hasStaleStateTwin(sessGen)
 		heard = heard && (w.heard >= ticket || !w.hasStreams())
 		refs = append(refs, w.refs...)
 	}
 	last := st.results[tgt]
-	if last != nil && (!ready || last.version == res.version && last.oob == oobGen) {
+	if last != nil && last.sess == sessGen && (!ready || last.version == res.version && last.oob == oobGen) {
 		return *last, ready && heard
 	}
 	slices.SortFunc(refs, leadRef.newer)
@@ -959,7 +1064,7 @@ func (st *leadState) result(tgt leadTarget, display string, ticket uint64, oobGe
 			rows = append(rows, r.row)
 		}
 	}
-	fold := foldSignalRows(rows, display, tgt.port, !ready, oobSignals)
+	fold := foldSignalRows(rows, display, tgt.port, !ready, oobSignals, st.store.t.Sessions())
 	res.signals = firstOfEachHost(fold.signals, signalMaxLimit)
 	if ready {
 		res.flows, res.ai, res.speed = objectFlowLeads(rows, fold.access), aiSurfaceLeads(rows, fold.access), twoSpeedLeads(rows, fold.access)

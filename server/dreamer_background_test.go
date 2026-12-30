@@ -1,10 +1,12 @@
 package server
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log"
 	"net/http"
 	"net/http/httptest"
 	"slices"
@@ -24,6 +26,7 @@ type dreamerFixtureProvider struct {
 }
 
 func TestDreamerWorkerStartupContext(t *testing.T) {
+	t.Parallel()
 	for _, canceledAtStart := range []bool{true, false} {
 		t.Run(fmt.Sprintf("canceled_at_start=%t", canceledAtStart), func(t *testing.T) {
 			ctx, cancel := context.WithCancel(context.Background())
@@ -56,7 +59,7 @@ func TestDreamerWorkerStartupContext(t *testing.T) {
 }
 
 func TestDreamerGuardedProviderRequest(t *testing.T) {
-	s, task, profile := dreamerFixture(t)
+	s, task, profile := startedDreamerFixture(t)
 	id := mustTaskID(t, task.ID)
 	var calls atomic.Int32
 	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -103,6 +106,15 @@ func TestDreamerGuardedProviderRequest(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Setenv(LLMPrivateEndpointsEnv, upstream.Listener.Addr().String())
+	s.engine.started.Delete(task.ID)
+	run()
+	if calls.Load() != 0 {
+		t.Fatal("a stopped engine sent a model request")
+	}
+	if _, err := s.m.pg.Exec(`UPDATE task_dreamer_state SET next_at=now() WHERE task_id=$1`, id); err != nil {
+		t.Fatal(err)
+	}
+	s.engine.started.Store(task.ID, true)
 	run()
 	if calls.Load() != 1 {
 		t.Fatalf("expected exactly one allowed completion, got %d", calls.Load())
@@ -114,6 +126,7 @@ func TestDreamerGuardedProviderRequest(t *testing.T) {
 }
 
 func TestDreamerRequestConfig(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name           string
 		cfg            agent.Config
@@ -153,6 +166,36 @@ func TestDreamerRequestConfig(t *testing.T) {
 			4096, "", "", false,
 		},
 		{
+			"deepseek default thinking disabled for reflection",
+			agent.Config{Format: llm.FormatOpenAI, BaseURL: "https://api.deepseek.com", Model: "deepseek-flash"},
+			4096, "disabled", "", true,
+		},
+		{
+			"deepseek larger profile output cap preserved",
+			agent.Config{Format: llm.FormatOpenAI, BaseURL: "https://API.DeepSeek.com/v1", Model: "deepseek-flash", MaxTokens: 8192},
+			8192, "disabled", "", true,
+		},
+		{
+			"deepseek explicit thinking enabled is respected",
+			agent.Config{Format: llm.FormatOpenAI, BaseURL: "https://api.deepseek.com", Model: "deepseek-flash", ThinkingType: "enabled"},
+			4096, "enabled", "", false,
+		},
+		{
+			"deepseek model on another gateway is untouched",
+			agent.Config{Format: llm.FormatOpenAI, BaseURL: "https://gateway.example/v1", Model: "deepseek-flash"},
+			4096, "", "", false,
+		},
+		{
+			"deepseek lookalike host is untouched",
+			agent.Config{Format: llm.FormatOpenAI, BaseURL: "https://api.deepseek.com.gateway.example/v1", Model: "deepseek-flash"},
+			4096, "", "", false,
+		},
+		{
+			"deepseek anthropic format is untouched",
+			agent.Config{Format: llm.FormatAnthropic, BaseURL: "https://api.deepseek.com/anthropic", Model: "deepseek-flash"},
+			4096, "", "", false,
+		},
+		{
 			"anthropic profile settings are untouched",
 			agent.Config{Format: llm.FormatAnthropic, ReasoningEffort: "high"},
 			4096, "", "high", false,
@@ -178,8 +221,16 @@ func TestDreamerRequestConfig(t *testing.T) {
 	}
 }
 
+func TestDreamerRequestConfigResolvesDeepSeekBaseURL(t *testing.T) {
+	t.Setenv("OPENAI_BASE_URL", "https://api.deepseek.com")
+	got, added := dreamerRequestConfig(agent.Config{Format: llm.FormatOpenAI, Model: "deepseek-flash"})
+	if got.ThinkingType != "disabled" || !added {
+		t.Fatalf("thinking = %q added = %v, want the provider's resolved base URL to be used", got.ThinkingType, added)
+	}
+}
+
 func TestDreamerDisablesThinkingForOpenAIReasoningProfile(t *testing.T) {
-	s, task, profile := dreamerFixture(t)
+	s, task, profile := startedDreamerFixture(t)
 	id := mustTaskID(t, task.ID)
 	var calls atomic.Int32
 	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -250,7 +301,7 @@ func TestDreamerStrictGatewayRejectsThinkingField(t *testing.T) {
 		"thinking is not permitted",
 	} {
 		t.Run(rejection, func(t *testing.T) {
-			s, task, profile := dreamerFixture(t)
+			s, task, profile := startedDreamerFixture(t)
 			id := mustTaskID(t, task.ID)
 			var rejected, accepted atomic.Int32
 			upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -295,9 +346,20 @@ func TestDreamerStrictGatewayRejectsThinkingField(t *testing.T) {
 			if err != nil || claim == nil {
 				t.Fatal(claim, err)
 			}
+			var logBuf bytes.Buffer
+			oldLog := log.Writer()
+			log.SetOutput(&logBuf)
+			defer log.SetOutput(oldLog)
 			s.runDreamerPass(ctx, task, *claim, nil)
+			log.SetOutput(oldLog)
 			if rejected.Load() != 1 || accepted.Load() != 1 {
 				t.Fatalf("strict gateway requests: rejected=%d accepted=%d", rejected.Load(), accepted.Load())
+			}
+			summary := logBuf.String()
+			for _, want := range []string{"outcome=published", "failure=none", "fallback=true", "1:provider_rejected/", "2:ok/end_turn/"} {
+				if !strings.Contains(summary, want) {
+					t.Fatalf("strict gateway diagnostic summary missing %q: %s", want, summary)
+				}
 			}
 			batches, _, err := s.m.pg.DreamerBatches(ctx, id, 0, 10)
 			if err != nil || len(batches) != 1 {
@@ -312,7 +374,7 @@ func TestDreamerStrictGatewayRejectsThinkingField(t *testing.T) {
 }
 
 func TestDreamerStrictGatewayFallbackFailure(t *testing.T) {
-	s, task, profile := dreamerFixture(t)
+	s, task, profile := startedDreamerFixture(t)
 	id := mustTaskID(t, task.ID)
 	var rejected, fallback atomic.Int32
 	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -355,9 +417,26 @@ func TestDreamerStrictGatewayFallbackFailure(t *testing.T) {
 	if err != nil || claim == nil {
 		t.Fatal(claim, err)
 	}
+	var logBuf bytes.Buffer
+	oldLog := log.Writer()
+	log.SetOutput(&logBuf)
+	defer log.SetOutput(oldLog)
 	s.runDreamerPass(ctx, task, *claim, nil)
+	log.SetOutput(oldLog)
 	if rejected.Load() != 1 || fallback.Load() != 1 {
 		t.Fatalf("fallback failure requests: rejected=%d fallback=%d", rejected.Load(), fallback.Load())
+	}
+	fallbackLogs := logBuf.String()
+	if !strings.Contains(fallbackLogs, "fallback=true") ||
+		!strings.Contains(fallbackLogs, "provider_rejected") ||
+		!strings.Contains(fallbackLogs, "provider_transport") ||
+		!strings.Contains(fallbackLogs, "outcome=reflection_failed") {
+		t.Fatalf("fallback diagnostic summary missing expected fields: %s", fallbackLogs)
+	}
+	for _, forbidden := range []string{"unknown field", "backend unavailable"} {
+		if strings.Contains(fallbackLogs, forbidden) {
+			t.Fatalf("fallback diagnostic log leaked %q: %s", forbidden, fallbackLogs)
+		}
 	}
 	batches, _, err := s.m.pg.DreamerBatches(ctx, id, 0, 10)
 	if err != nil || len(batches) != 0 {
@@ -370,7 +449,7 @@ func TestDreamerStrictGatewayFallbackFailure(t *testing.T) {
 }
 
 func TestDreamerStrictGatewayFallbackSharesAttemptBudget(t *testing.T) {
-	s, task, profile := dreamerFixture(t)
+	s, task, profile := startedDreamerFixture(t)
 	id := mustTaskID(t, task.ID)
 	var rejected, fallback atomic.Int32
 	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -423,7 +502,7 @@ func TestDreamerStrictGatewayFallbackSharesAttemptBudget(t *testing.T) {
 }
 
 func TestDreamerValidationThinkingFieldDoesNotFallback(t *testing.T) {
-	s, task, profile := dreamerFixture(t)
+	s, task, profile := startedDreamerFixture(t)
 	id := mustTaskID(t, task.ID)
 	var calls atomic.Int32
 	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -466,7 +545,7 @@ func TestDreamerValidationThinkingFieldDoesNotFallback(t *testing.T) {
 }
 
 func TestDreamerRepairProviderThinkingErrorDoesNotFallback(t *testing.T) {
-	s, task, profile := dreamerFixture(t)
+	s, task, profile := startedDreamerFixture(t)
 	id := mustTaskID(t, task.ID)
 	var calls atomic.Int32
 	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -514,6 +593,7 @@ func TestDreamerRepairProviderThinkingErrorDoesNotFallback(t *testing.T) {
 }
 
 func TestDreamerClaimUsageCombinesFallbackAttempts(t *testing.T) {
+	t.Parallel()
 	claim := db.DreamerClaim{}
 	setDreamerClaimUsage(&claim, llm.Usage{InputTokens: 11, OutputTokens: 13}, llm.Usage{InputTokens: 17, OutputTokens: 19})
 	if claim.InputTokens != 28 || claim.OutputTokens != 32 {
@@ -526,6 +606,7 @@ func TestDreamerClaimUsageCombinesFallbackAttempts(t *testing.T) {
 }
 
 func TestDreamerThinkingFieldRejectedClassification(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name string
 		err  error
@@ -555,7 +636,7 @@ func TestDreamerThinkingFieldRejectedClassification(t *testing.T) {
 }
 
 func TestDreamerPreservesMaxCompletionTokensField(t *testing.T) {
-	s, task, profile := dreamerFixture(t)
+	s, task, profile := startedDreamerFixture(t)
 	id := mustTaskID(t, task.ID)
 	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		var body map[string]any
@@ -608,7 +689,7 @@ func TestDreamerPreservesMaxCompletionTokensField(t *testing.T) {
 }
 
 func TestDreamerOllamaRequestShape(t *testing.T) {
-	s, task, profile := dreamerFixture(t)
+	s, task, profile := startedDreamerFixture(t)
 	id := mustTaskID(t, task.ID)
 	var calls atomic.Int32
 	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -684,16 +765,22 @@ func dreamerFixture(t *testing.T) (*Server, *Task, *db.LLMProfile) {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { m.pg.DeleteTask(mustTaskID(t, task.ID)) })
-	if err := m.SetTaskStatus(task.ID, "running"); err != nil {
-		t.Fatal(err)
-	}
 	return s, task, p
 }
 
+// Model a started task without launching background engine loops.
+func startedDreamerFixture(t *testing.T) (*Server, *Task, *db.LLMProfile) {
+	t.Helper()
+	s, task, profile := dreamerFixture(t)
+	s.engine.started.Store(task.ID, true)
+	t.Cleanup(func() { s.engine.started.Delete(task.ID) })
+	return s, task, profile
+}
+
 func TestDreamerBackgroundPublishesOnlyCurrentResults(t *testing.T) {
-	for _, mode := range []string{"success", "provider failure", "disable and reenable", "cancel and resume", "model change", "completed", "engine pause"} {
+	for _, mode := range []string{"success", "provider failure", "disable and reenable", "cancel and resume", "model change", "completed", "engine pause", "timeout edit", "settlement during publish"} {
 		t.Run(mode, func(t *testing.T) {
-			s, task, profile := dreamerFixture(t)
+			s, task, profile := startedDreamerFixture(t)
 			id := mustTaskID(t, task.ID)
 			ctx, cancel := context.WithCancel(context.Background())
 			defer cancel()
@@ -752,8 +839,36 @@ func TestDreamerBackgroundPublishesOnlyCurrentResults(t *testing.T) {
 				}
 			case "engine pause":
 				s.engine.Pause(task.ID, context.Canceled)
+			case "timeout edit":
+				// The editor may be waiting for a row held by publication.
+				mu := s.engine.taskTimeoutMu(task.ID)
+				mu.Lock()
+				defer mu.Unlock()
 			}
-			close(release)
+			if mode == "settlement during publish" {
+				// Pause the insert after the final provider check, then begin
+				// settlement without changing the persisted task status.
+				tx, err := s.m.pg.BeginTx(ctx, nil)
+				if err != nil {
+					t.Fatal(err)
+				}
+				defer tx.Rollback()
+				if _, err := tx.Exec("LOCK TABLE task_dreamer_batches IN ACCESS EXCLUSIVE MODE"); err != nil {
+					t.Fatal(err)
+				}
+				close(release)
+				waitForPGLockWaiter(t, s.m.pg, "%INSERT INTO task_dreamer_batches%")
+				owner, ok := s.engine.markSettling(task.ID)
+				if !ok {
+					t.Fatal("could not start settlement")
+				}
+				defer s.engine.clearSettling(task.ID, owner)
+				if err := tx.Rollback(); err != nil {
+					t.Fatal(err)
+				}
+			} else {
+				close(release)
+			}
 			select {
 			case <-finished:
 			case <-time.After(5 * time.Second):
@@ -781,6 +896,45 @@ func TestDreamerBackgroundPublishesOnlyCurrentResults(t *testing.T) {
 				t.Fatalf("failed/canceled usage lost: %+v", state)
 			}
 		})
+	}
+}
+
+func TestDreamerEligibleCreatedRunningTask(t *testing.T) {
+	s, task, _ := dreamerFixture(t)
+	t.Cleanup(func() { s.engine.started.Delete(task.ID) })
+	checkActive := func(status string) {
+		t.Helper()
+		if got := task.lifecycleSnapshot().Status; got != status {
+			t.Fatalf("fixture status = %q, want %q", got, status)
+		}
+		if s.dreamerTaskEligible(task) {
+			t.Fatalf("%s task without a started engine was Dreamer-eligible", status)
+		}
+		s.engine.started.Store(task.ID, true)
+		if !s.dreamerTaskEligible(task) {
+			t.Fatalf("%s task with a started engine was not Dreamer-eligible", status)
+		}
+		s.engine.Pause(task.ID, context.Canceled)
+		if s.dreamerTaskEligible(task) {
+			t.Fatalf("engine-paused %s task was Dreamer-eligible", status)
+		}
+		s.engine.Resume(task)
+		if !s.dreamerTaskEligible(task) {
+			t.Fatalf("resumed %s task was not Dreamer-eligible", status)
+		}
+	}
+
+	checkActive("created")
+	if err := s.m.SetTaskStatus(task.ID, "running"); err != nil {
+		t.Fatal(err)
+	}
+	s.engine.started.Delete(task.ID)
+	checkActive("running")
+	if err := s.m.SetTaskStatus(task.ID, "failed"); err != nil {
+		t.Fatal(err)
+	}
+	if s.dreamerTaskEligible(task) {
+		t.Fatal("failed task was Dreamer-eligible")
 	}
 }
 
@@ -1287,7 +1441,7 @@ func TestDreamerBlockedReadsHonorDeadline(t *testing.T) {
 }
 
 func TestDreamerBackgroundWritesBackCandidates(t *testing.T) {
-	s, task, _ := dreamerFixture(t)
+	s, task, _ := startedDreamerFixture(t)
 	id := mustTaskID(t, task.ID)
 	ctx := context.Background()
 	if err := s.m.pg.SetDreamerEnabled(ctx, id, true); err != nil {
@@ -1480,7 +1634,7 @@ func TestDreamerLongTextsStayWithinLimits(t *testing.T) {
 }
 
 func TestDreamerWindowKeepsRoomForFacts(t *testing.T) {
-	s, task, _ := dreamerFixture(t)
+	s, task, _ := startedDreamerFixture(t)
 	id := mustTaskID(t, task.ID)
 	var records, facts []int64
 	for i := range 20 {
@@ -1606,6 +1760,7 @@ func TestDreamerCutLeavesNoPartOfASecret(t *testing.T) {
 }
 
 func TestDreamerMaskSecretsBoundaryFragments(t *testing.T) {
+	t.Parallel()
 	multiline := "fixture-first-line\nfixture-second-line"
 	if got := dreamerMaskSecrets("safe\nfixture-first-line\nfixtu", []string{multiline}, true); got != "safe\n[redacted]" {
 		t.Fatalf("truncated multiline secret = %q, want %q", got, "safe\n[redacted]")
@@ -1637,9 +1792,19 @@ func TestDreamerMaskSecretsBoundaryFragments(t *testing.T) {
 	if got := dreamerMaskSecrets("prefix \u6f22\u5b57\n\u79d8", []string{"\u6f22\u5b57\n\u79d8\u5bc6"}, true); got != "prefix [redacted]" {
 		t.Fatalf("UTF-8 multiline truncated secret = %q, want %q", got, "prefix [redacted]")
 	}
+	if got := dreamerMaskSecrets("safe\nsecret\r", []string{"secret\r\n"}, true); got != "safe\n[redacted]" {
+		t.Fatalf("truncated between CR and LF = %q, want %q", got, "safe\n[redacted]")
+	}
+	if got := dreamerMaskSecrets("safe\nsecret\r\r", []string{"secret\r\n"}, true); got != "safe\n[redacted]" {
+		t.Fatalf("truncated after multi-CR before LF = %q, want %q", got, "safe\n[redacted]")
+	}
+	if got := dreamerMaskSecrets("safe\na\na\r", []string{"a\na\r\n"}, true); got != "safe\n[redacted]" {
+		t.Fatalf("truncated full suffix takes precedence over proper prefix = %q, want %q", got, "safe\n[redacted]")
+	}
 }
 
 func TestDreamerProjectActivityTextMultilineSecretBoundary(t *testing.T) {
+	t.Parallel()
 	sqlLeft := func(s string, n int) string {
 		r := []rune(s)
 		if len(r) <= n {
@@ -1904,7 +2069,7 @@ func dreamerNotified(task *Task) bool {
 }
 
 func TestDreamerRelationsAreLinkedToTheirFactsWithoutWakeup(t *testing.T) {
-	s, task, _ := dreamerFixture(t)
+	s, task, _ := startedDreamerFixture(t)
 	id := mustTaskID(t, task.ID)
 	ctx := context.Background()
 	if err := s.m.pg.SetDreamerEnabled(ctx, id, true); err != nil {
@@ -1969,7 +2134,7 @@ func TestDreamerRelationsAreLinkedToTheirFactsWithoutWakeup(t *testing.T) {
 }
 
 func TestDreamerWakesTaskOnlyForAnInsertedIntent(t *testing.T) {
-	s, task, _ := dreamerFixture(t)
+	s, task, _ := startedDreamerFixture(t)
 	id := mustTaskID(t, task.ID)
 	ctx := context.Background()
 	if err := s.m.pg.SetDreamerEnabled(ctx, id, true); err != nil {
