@@ -1299,6 +1299,18 @@ def _finalize_direct_restore(manifest: dict, extract_dir: Path, compose_file: st
         run([*maybe_sudo(), "chmod", "700", str(ROOT / "keys")])
         for k in (ROOT / "keys").glob("*.key"):
             run([*maybe_sudo(), "chmod", "600", str(k)])
+    traffic_index = ROOT / "data" / "traffic" / "_index"
+    if traffic_index.is_dir():
+        # The panel server runs as root and its traffic recorder refuses an
+        # index owned by anyone else (prepareIndex: "_index/. is not owned by
+        # the server"). A non-root tar extract maps every owner to the runner,
+        # which silently disabled capture ("[traffic] disabled") on restored
+        # sessions. Hand the index to root; checkpoints tar via sudo, so they
+        # can still read it.
+        try:
+            run([*maybe_sudo(), "chown", "-R", "0:0", str(traffic_index)])
+        except Exception as exc:  # noqa: BLE001 - restore must not fail over this
+            print(f"WARNING: could not chown traffic index to root: {exc}")
     run([*maybe_sudo(), "rm", "-rf", str(ROOT / ".lab-runtime-state")])
     if 'lab-broker.db' in manifest['files'] and (ROOT / "scripts/lab/ledger.py").is_file():
         run([*maybe_sudo(), sys.executable, str(ROOT / "scripts/lab/ledger.py"),
