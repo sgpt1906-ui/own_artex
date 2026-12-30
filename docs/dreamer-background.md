@@ -19,11 +19,12 @@ candidates, facts and intents in place.
 
 ## Processing and limits
 
-- One sequential worker per server, checking once a minute. Started, running,
-  unpaused and unqueued tasks qualify, as do completed (`done`) tasks with
-  unprocessed activity. A completed task drains its remaining eligible activity
-  and then stops claiming passes. Paused, queued, failed, timeout, settling and
-  deleting tasks do not qualify.
+- One worker per server checks for eligible activity once a minute and processes
+  tasks sequentially. Active tasks stored as `created` (the normal active state)
+  or `running` qualify only while their engine is running. Completed tasks (`done`)
+  can process remaining eligible activity without a running engine and stop
+  claiming passes once that activity is exhausted. Paused, queued, failed,
+  timed-out, settling and deleting tasks do not qualify.
 - A PostgreSQL lease prevents two servers from processing the same task together.
   Each task waits at least five minutes between attempts, with at most 48 attempts
   per database day. Restarting or toggling the switch does not reset this budget.
@@ -64,7 +65,7 @@ candidates, facts and intents in place.
 - Use the current stored task profile, or the stored global profile when the
   task has none. Environment-only model configuration is not used by this prototype. The guarded model client retains the existing destination policy.
   There is no automatic model failover, task pause or task-budget mutation.
-- One completion per pass without provider retries, a two-minute deadline and at least a 4096-token output request; a larger profile output cap is kept. For OpenAI Chat Completions profiles that configure reasoning effort (or disable thinking) without explicitly enabling thinking, the Dreamer pass attempts thinking disabled with reasoning effort cleared for that pass only, so hidden reasoning cannot consume the JSON answer budget. If a gateway rejects the optional `thinking` field, the pass retries once with the profile's original request settings and the same raised output budget. The stored profile and other agents are unchanged.
+- One completion per pass without provider retries, a two-minute deadline and at least a 4096-token output request; a larger profile output cap is kept. For OpenAI Chat Completions profiles that configure reasoning effort (or disable thinking) without explicitly enabling thinking, the Dreamer pass attempts thinking disabled with reasoning effort cleared for that pass only, so hidden reasoning cannot consume the JSON answer budget. The same applies to a `deepseek-*` profile on `api.deepseek.com` that leaves both settings unset, because that API thinks by default. If a gateway rejects the optional `thinking` field, the pass retries once with the profile's original request settings and the same raised output budget. The stored profile and other agents are unchanged.
   An answer that fails validation (a quote that is not in the source, broken JSON) goes back with the exact
   error, for at most three completions within the same deadline; a gateway rejection fallback counts toward that limit. Validation still decides every answer.
   An oversized answer beyond the 32 KiB parser limit is rejected terminally and is not replayed in a repair request.
@@ -73,16 +74,22 @@ candidates, facts and intents in place.
 
 ## Cancellation and publication
 
-Running-task passes inherit the existing task execution context solely for
-cancellation; completed-task passes use the server lifecycle context instead.
-Neither starts task execution. Pausing/stopping a running task or shutting down
+Active-task passes inherit the existing task execution context solely for
+cancellation. Completed-task passes use the server lifecycle context instead.
+Neither starts task execution. Pausing/stopping an active task or shutting down
 the server cancels an in-flight pass. Disabling Dreamer invalidates its lease
-generation. Leaving the `running` or `done` state (including pause, queue,
-revival, archive or deletion) also invalidates the lease through the task
+generation. Leaving the `created`, `running` or `done` state (including pause, queue,
+status change, archive or deletion) also invalidates the lease through the task
 trigger. Changes to the selected model are checked during the call and before publication.
 
+Claim and publication lock the task before checking for a queued or running
+archive, so they see archive requests committed during the lock wait. Publication
+checks expiry again before advancing the cursor. If local settlement has begun,
+the engine has stopped for an active task, or a timeout edit holds the settlement
+lock at commit, the pass rolls back. The original attempt still counts.
+
 The final transaction locks the task and Dreamer state, verifies the live lease,
-enabled generation and task status (`running` or `done`), locks and rechecks the selected model profile, then stores the candidate batch,
+enabled generation and task status (`created`, `running` or `done`), locks and rechecks the selected model profile, then stores the candidate batch,
 promotes each candidate that has a write-back into the task graph (facts, relations, and non-duplicate advice) and marks its input records consumed together. A stale/late response cannot overwrite newer data or skip
 history. Failed passes retry on the normal cadence, subject to the daily limit.
 

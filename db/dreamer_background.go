@@ -55,17 +55,21 @@ type DreamerClaim struct {
 	OutputTokens  int
 	Model         *LLMProfile
 	ModelRevision int64
+
+	// LockPublication, when set, guards COMMIT against local settlement.
+	// It must not block. A nil unlock function vetoes publication.
+	LockPublication func() func() `json:"-"`
 }
 
 const dreamerProfileID = `COALESCE(t.active_llm_profile_id,t.llm_profile_id,(SELECT id FROM llm_profiles WHERE is_default LIMIT 1))`
 
-// DreamerModel reads a concrete stored profile only for a running or completed
-// task. All reads honor the pass deadline; it never starts or repairs a task chain.
+// DreamerModel reads a concrete stored profile only for an active or completed
+// task. All reads honor the pass deadline and never start or repair a task chain.
 func (d *DB) DreamerModel(ctx context.Context, taskID int64) (*LLMProfile, int64, error) {
 	var id sql.NullInt64
 	var revision int64
 	err := d.QueryRowContext(ctx, `SELECT `+dreamerProfileID+`,t.llm_chain_revision FROM tasks t
-WHERE t.id=$1 AND t.status IN ('running','done') AND NOT t.paused AND NOT t.queued
+WHERE t.id=$1 AND t.status IN ('created','running','done') AND NOT t.paused AND NOT t.queued
 AND t.deleted_at IS NULL AND t.archived_at IS NULL
 AND NOT EXISTS(SELECT 1 FROM task_archives ta WHERE ta.task_id=t.id AND ta.state IN ('archive_queued','archiving'))
 AND (NOT EXISTS(SELECT 1 FROM task_llm_profiles c WHERE c.task_id=t.id)
@@ -129,12 +133,13 @@ AND ($3 IS NULL OR task_dreamer_state.revision=$3)`, taskID, enabled, expected)
 	return state, tx.Commit()
 }
 
-// DreamerDueTaskIDs returns enabled running or completed tasks that are due for
-// a pass and still have eligible activity. ClaimDreamerPass rechecks the same
-// conditions under a row lock before charging an attempt.
+// DreamerDueTaskIDs returns enabled active or completed tasks that are due for
+// a pass and still have eligible activity. Active means stored status created
+// or running (ordinary tasks keep created while active). ClaimDreamerPass
+// rechecks the same conditions under a row lock before charging an attempt.
 func (d *DB) DreamerDueTaskIDs(ctx context.Context) ([]int64, error) {
 	rows, err := d.QueryContext(ctx, `SELECT s.task_id FROM task_dreamer_state s JOIN tasks t ON t.id=s.task_id
-WHERE s.enabled AND t.status IN ('running','done') AND NOT t.paused AND NOT t.queued
+WHERE s.enabled AND t.status IN ('created','running','done') AND NOT t.paused AND NOT t.queued
 AND t.deleted_at IS NULL AND t.archived_at IS NULL
 AND NOT EXISTS(SELECT 1 FROM task_archives ta WHERE ta.task_id=t.id AND ta.state IN ('archive_queued','archiving'))
 AND s.next_at<=now() AND (s.lease_until IS NULL OR s.lease_until<=now())
@@ -158,6 +163,29 @@ ORDER BY s.task_id`, DreamerDailyPassLimit)
 	return ids, rows.Err()
 }
 
+// lockDreamerTask returns a transaction holding the eligible task, or nil
+// when the task is ineligible. QueueTaskArchive takes the same lock but
+// writes a separate table. Check that table in the next READ COMMITTED
+// statement so it sees requests committed while we waited for the lock.
+func (d *DB) lockDreamerTask(ctx context.Context, taskID int64) (*sql.Tx, int64, error) {
+	tx, err := d.BeginTx(ctx, &sql.TxOptions{Isolation: sql.LevelReadCommitted})
+	if err != nil {
+		return nil, 0, err
+	}
+	var expID int64
+	err = tx.QueryRowContext(ctx, `SELECT exploration_id FROM tasks
+WHERE id=$1 AND status IN ('created','running','done') AND NOT paused AND NOT queued
+AND deleted_at IS NULL AND archived_at IS NULL FOR UPDATE`, taskID).Scan(&expID)
+	if err != nil {
+		tx.Rollback()
+		if errors.Is(err, sql.ErrNoRows) {
+			return nil, 0, nil
+		}
+		return nil, 0, err
+	}
+	return tx, expID, nil
+}
+
 // ClaimDreamerPass fences concurrent servers, bounds retry cadence and charges
 // the attempt before a model call. A crashed process cannot bypass the budget.
 func (d *DB) ClaimDreamerPass(ctx context.Context, taskID int64) (*DreamerClaim, error) {
@@ -166,21 +194,33 @@ func (d *DB) ClaimDreamerPass(ctx context.Context, taskID int64) (*DreamerClaim,
 		return nil, err
 	}
 	c := &DreamerClaim{TaskID: taskID, Token: hex.EncodeToString(random[:])}
-	err := d.QueryRowContext(ctx, `UPDATE task_dreamer_state s SET lease_token=$2,lease_until=now()+interval '3 minutes',
-next_at=now()+interval '5 minutes',passes_today=CASE WHEN budget_day=CURRENT_DATE THEN passes_today+1 ELSE 1 END,budget_day=CURRENT_DATE
-FROM tasks t WHERE s.task_id=$1 AND t.id=s.task_id AND s.enabled AND t.status IN ('running','done') AND NOT t.paused AND NOT t.queued
-AND t.deleted_at IS NULL AND t.archived_at IS NULL
-AND NOT EXISTS(SELECT 1 FROM task_archives ta WHERE ta.task_id=t.id AND ta.state IN ('archive_queued','archiving'))
-AND s.next_at<=now() AND (s.lease_until IS NULL OR s.lease_until<=now())
-AND (s.budget_day<>CURRENT_DATE OR s.passes_today<$3)
-AND EXISTS(SELECT 1 FROM activity a WHERE a.exploration_id=t.exploration_id
+	tx, expID, err := d.lockDreamerTask(ctx, taskID)
+	if tx == nil {
+		return nil, err
+	}
+	defer tx.Rollback()
+	err = tx.QueryRowContext(ctx, `UPDATE task_dreamer_state s
+SET lease_token=$2,lease_until=tick.ts+interval '3 minutes',next_at=tick.ts+interval '5 minutes',
+passes_today=CASE WHEN budget_day=tick.ts::date THEN passes_today+1 ELSE 1 END,budget_day=tick.ts::date
+FROM (SELECT statement_timestamp() AS ts) tick
+WHERE s.task_id=$1 AND s.enabled
+AND NOT EXISTS(SELECT 1 FROM task_archives ta WHERE ta.task_id=s.task_id AND ta.state IN ('archive_queued','archiving'))
+AND s.next_at<=tick.ts AND (s.lease_until IS NULL OR s.lease_until<=tick.ts)
+AND (s.budget_day<>tick.ts::date OR s.passes_today<$3)
+AND EXISTS(SELECT 1 FROM activity a WHERE a.exploration_id=$4
 AND `+DreamerEligibleActivitySQL("a")+`
-AND NOT EXISTS(SELECT 1 FROM task_dreamer_activity seen WHERE seen.task_id=t.id AND seen.activity_id=a.id))
-RETURNING s.revision,s.cursor_id`, taskID, c.Token, DreamerDailyPassLimit).Scan(&c.Revision, &c.Cursor)
+AND NOT EXISTS(SELECT 1 FROM task_dreamer_activity seen WHERE seen.task_id=s.task_id AND seen.activity_id=a.id))
+RETURNING s.revision,s.cursor_id`, taskID, c.Token, DreamerDailyPassLimit, expID).Scan(&c.Revision, &c.Cursor)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, nil
 	}
-	return c, err
+	if err != nil {
+		return nil, err
+	}
+	if err := tx.Commit(); err != nil {
+		return nil, err
+	}
+	return c, nil
 }
 
 // DreamerWriteback is one published candidate promoted into the task's
@@ -309,92 +349,125 @@ VALUES($1,$2,$3,$4) ON CONFLICT (exploration_id,src_id,rel,dst_id) DO NOTHING`, 
 	return nil
 }
 
+// DreamerPublishResult separates a commit attempt from a confirmed insert.
+type DreamerPublishResult struct {
+	Committed bool // COMMIT was attempted. An error leaves the outcome unknown.
+	Inserted  bool // A new batch was inserted and the commit succeeded.
+}
+
 // PublishDreamerPass atomically stores display artifacts, promotes each
 // candidate of a newly stored batch into the task graph and advances the
 // input cursor. The task and opt-in rows are locked against pause/delete/disable.
 // The boolean indicates that COMMIT was attempted. A commit error may leave
 // the outcome unknown, so accounting must check the lease before charging.
 func (d *DB) PublishDreamerPass(ctx context.Context, c DreamerClaim, next int64, hash string, payload json.RawMessage, writebacks []DreamerWriteback) (bool, error) {
+	res, err := d.PublishDreamerPassResult(ctx, c, next, hash, payload, writebacks)
+	return res.Committed, err
+}
+
+// PublishDreamerPassResult is PublishDreamerPass plus whether this call
+// inserted a new candidate batch (false for a deduplicated input window).
+func (d *DB) PublishDreamerPassResult(ctx context.Context, c DreamerClaim, next int64, hash string, payload json.RawMessage, writebacks []DreamerWriteback) (DreamerPublishResult, error) {
+	var result DreamerPublishResult
 	if len(payload) > 0 || len(writebacks) > 0 {
 		if err := validateDreamerBatch(c.TaskID, hash, payload); err != nil {
-			return false, err
+			return result, err
 		}
 		if err := validateDreamerWritebacks(payload, writebacks); err != nil {
-			return false, err
+			return result, err
 		}
 	}
-	tx, err := d.BeginTx(ctx, nil)
-	if err != nil {
-		return false, err
+	tx, expID, err := d.lockDreamerTask(ctx, c.TaskID)
+	if tx == nil {
+		return result, err
 	}
 	defer tx.Rollback()
-	var id, expID int64
-	err = tx.QueryRowContext(ctx, `SELECT s.task_id,t.exploration_id FROM tasks t JOIN task_dreamer_state s ON s.task_id=t.id
-WHERE t.id=$1 AND s.enabled AND s.revision=$2 AND s.lease_token=$3 AND s.lease_until>now()
-AND t.status IN ('running','done') AND NOT t.paused AND NOT t.queued AND t.deleted_at IS NULL AND t.archived_at IS NULL
-AND NOT EXISTS(SELECT 1 FROM task_archives ta WHERE ta.task_id=t.id AND ta.state IN ('archive_queued','archiving'))
-FOR UPDATE OF t,s`, c.TaskID, c.Revision, c.Token).Scan(&id, &expID)
+	var id int64
+	err = tx.QueryRowContext(ctx, `SELECT s.task_id FROM task_dreamer_state s
+WHERE s.task_id=$1 AND s.enabled AND s.revision=$2 AND s.lease_token=$3 AND s.lease_until>clock_timestamp()
+AND NOT EXISTS(SELECT 1 FROM task_archives ta WHERE ta.task_id=s.task_id AND ta.state IN ('archive_queued','archiving'))
+FOR UPDATE`, c.TaskID, c.Revision, c.Token).Scan(&id)
 	if errors.Is(err, sql.ErrNoRows) {
-		return false, nil
+		return result, nil
 	}
 	if err != nil {
-		return false, err
+		return result, err
 	}
 	if c.Model != nil {
 		var profileID sql.NullInt64
 		var revision int64
 		if err := tx.QueryRowContext(ctx, `SELECT `+dreamerProfileID+`,t.llm_chain_revision FROM tasks t WHERE t.id=$1`, c.TaskID).Scan(&profileID, &revision); err != nil {
-			return false, err
+			return result, err
 		}
 		if !profileID.Valid || profileID.Int64 != c.Model.ID || revision != c.ModelRevision {
-			return false, nil
+			return result, nil
 		}
 		var current LLMProfile
 		if err := scanProfile(tx.QueryRowContext(ctx, `SELECT `+profileColsKey+` FROM llm_profiles WHERE id=$1 FOR SHARE`, profileID.Int64), &current.APIKey, &current); err != nil {
-			return false, err
+			return result, err
 		}
 		if current != *c.Model {
-			return false, nil
+			return result, nil
 		}
 	}
+	var inserted bool
 	if len(payload) > 0 {
 		res, err := tx.ExecContext(ctx, `INSERT INTO task_dreamer_batches(task_id,input_hash,payload) VALUES($1,$2,$3)
 ON CONFLICT(task_id,input_hash) DO NOTHING`, c.TaskID, hash, string(payload))
 		if err != nil {
-			return false, err
+			return result, err
 		}
 		// A repeated input window keeps the nodes written with its first
 		// publication: write back only when this batch row was newly inserted.
 		n, err := res.RowsAffected()
 		if err != nil {
-			return false, err
+			return result, err
 		}
-		if n == 1 && len(writebacks) > 0 {
+		inserted = n == 1
+		if inserted && len(writebacks) > 0 {
 			// Keep the audit trail on the immutable batch in proposal order.
 			// Never infer the source of a record by matching free text.
 			ids := make([]int64, len(writebacks))
 			if err := insertDreamerWritebacks(ctx, tx, expID, writebacks, ids); err != nil {
-				return false, err
+				return result, err
 			}
 			if _, err := tx.ExecContext(ctx, `UPDATE task_dreamer_batches SET record_ids=$3
 WHERE task_id=$1 AND input_hash=$2`, c.TaskID, hash, ids); err != nil {
-				return false, err
+				return result, err
 			}
 		}
 	}
 	if _, err = tx.ExecContext(ctx, `INSERT INTO task_dreamer_activity(task_id,activity_id)
 SELECT $1,unnest($2::bigint[]) ON CONFLICT DO NOTHING`, c.TaskID, c.ActivityIDs); err != nil {
-		return false, err
+		return result, err
 	}
-	if _, err = tx.ExecContext(ctx, `UPDATE task_dreamer_state SET cursor_id=GREATEST(cursor_id,$2),
+	// Profile and artifact locks can also take us past the deadline.
+	err = tx.QueryRowContext(ctx, `UPDATE task_dreamer_state SET cursor_id=GREATEST(cursor_id,$2),
 input_tokens=input_tokens+$3,output_tokens=output_tokens+$4,
-lease_token='',lease_until=NULL,last_error='',last_run_at=now() WHERE task_id=$1`, c.TaskID, next, max(c.InputTokens, 0), max(c.OutputTokens, 0)); err != nil {
-		return false, err
+lease_token='',lease_until=NULL,last_error='',last_run_at=clock_timestamp()
+WHERE task_id=$1 AND lease_until>clock_timestamp() RETURNING task_id`, c.TaskID, next, max(c.InputTokens, 0), max(c.OutputTokens, 0)).Scan(&id)
+	if errors.Is(err, sql.ErrNoRows) {
+		return result, nil
+	}
+	if err != nil {
+		return result, err
 	}
 	if err = ctx.Err(); err != nil {
-		return false, err
+		return result, err
 	}
-	return true, tx.Commit()
+	if c.LockPublication != nil {
+		unlock := c.LockPublication()
+		if unlock == nil {
+			return result, nil
+		}
+		defer unlock()
+	}
+	result.Committed = true
+	if err := tx.Commit(); err != nil {
+		return result, err
+	}
+	result.Inserted = inserted
+	return result, nil
 }
 
 // FinishDreamerAttempt accounts for rejected or canceled completions only.
