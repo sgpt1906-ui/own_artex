@@ -732,7 +732,7 @@ jobs:
           start_ts=$(date +%s)
           end_ts=$(( start_ts + session_secs ))
           run_start_ts=$(cat /tmp/artex-run-start-ts 2>/dev/null || echo "$start_ts")
-          hard_end_ts=$(( run_start_ts + 240 * 60 ))  # reserve ~116m for the final full snapshot (job limit ~356m)
+          hard_end_ts=$(( run_start_ts + 270 * 60 ))  # reserve ~86m for the final full snapshot (job limit ~356m)
           if [ "$end_ts" -gt "$hard_end_ts" ]; then
             echo "Capping session end to $(date -u -d "@$hard_end_ts" +%Y-%m-%dT%H:%M:%SZ) to reserve time for the final encrypted snapshot before GitHub's 6h job limit."
             end_ts=$hard_end_ts
