@@ -261,6 +261,7 @@ jobs:
             "POSTGRES_DB=artex" \
             "ARTEX_RUNNER_TOKEN=${runner_tok}" \
             "ARTEX_SHARED_BROWSER=true" \
+            "ARTEX_LLM_MAX_IN_FLIGHT_PER_PROFILE=16" \
             "ARTEX_HOST_WORKSPACE_ROOT=${PWD}/data/tasks" \
             "ARTEX_HOST_AUDIT_ROOT=${PWD}/data/egress-audit" \
             "TS_HOSTNAME=${TS_HOSTNAME}" \

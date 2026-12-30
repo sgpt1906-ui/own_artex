@@ -74,6 +74,9 @@ services:
       # Shared browser (Function -> Browser UI): on for this ephemeral operator
       # deployment so the operator can take over for CAPTCHAs/interactive logins.
       ARTEX_SHARED_BROWSER: ${ARTEX_SHARED_BROWSER:-}
+      # Per-profile LLM in-flight cap (blocking semaphore, llmpool.ProfileLimits):
+      # paces bursts per upstream endpoint so free-tier 429/breaker churn drops.
+      ARTEX_LLM_MAX_IN_FLIGHT_PER_PROFILE: ${ARTEX_LLM_MAX_IN_FLIGHT_PER_PROFILE:-}
       ARTEX_RUNNER_URL: http://artex-runner:8789
       ARTEX_RUNNER_TOKEN: ${ARTEX_RUNNER_TOKEN:?Please set ARTEX_RUNNER_TOKEN in .env}
       # Emergency SSH: opt-in key-only shell; published nowhere on the host,
