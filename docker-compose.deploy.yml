@@ -64,6 +64,10 @@ services:
       ARTEX_SECRET_KEY: ""
       # Trust ONLY the Tailscale proxy sidecar IP on artex_front.
       ARTEX_TRUSTED_PROXIES: 172.28.0.10/32,172.28.0.1/32
+      # The arena-bridge sidecar resolves to a private-network address; the
+      # model URL SSRF guard refuses private endpoints unless the exact
+      # host:port is allowlisted here.
+      ARTEX_LLM_PRIVATE_ENDPOINTS: ${ARTEX_LLM_PRIVATE_ENDPOINTS:-arena-bridge:8799}
       ARTEX_UPDATE_CHECK: "0"
       # Sandbox off + -exec-uid -1: ARTEX tools run as root in this container and can
       # download/install/use any tool. Analysis labs run remotely in Artex-Lab.
