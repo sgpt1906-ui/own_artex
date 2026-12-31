@@ -1394,6 +1394,11 @@ def _supports_on_event(fn):
 
 CONTINUE_THREAD = os.environ.get("ARENA_CONTINUE_THREAD", "1") not in ("0", "false", "False", "no")
 
+try:
+    RL_COOLDOWN_S = max(0, int(os.environ.get("ARENA_RL_COOLDOWN_S", "1800")))
+except ValueError:
+    RL_COOLDOWN_S = 1800
+
 
 def _supports_kw(fn, name):
     try:
@@ -1576,6 +1581,7 @@ class BrowserPool:
         self.n = max(1, min(MAX_SLOTS, n))
         self._factory = slot_factory or (lambda i: ArenaBrowser(self.chromium))
         self._idle = _IdlePool()
+        self._rl_until = 0.0  # account resting until this epoch (rate limit)
         self._slots = []
         self._init_lock = threading.Lock()
         self._ready = False
@@ -1596,9 +1602,34 @@ class BrowserPool:
                 self._idle.put(slot)
             self._ready = True
 
+    def _rl_remaining(self):
+        return max(0.0, getattr(self, "_rl_until", 0.0) - time.time())
+
+    def _note_rate_limit(self, exc):
+        """Rest this account after an Arena rate-limit response.
+
+        Retrying into a rate limit burns quota and raises the risk
+        score (more Security Verification walls). Ignoring the account
+        for a cooldown window lets the limit reset; ARTEX fails over
+        to other accounts meanwhile. 0 disables.
+        """
+        if RL_COOLDOWN_S <= 0:
+            return
+        msg = str(exc).lower()
+        if "rate limit" in msg or "too many requests" in msg:
+            self._rl_until = time.time() + RL_COOLDOWN_S
+            print(f"[pool] account rate-limited; ignoring account for "
+                  f"{RL_COOLDOWN_S}s", flush=True)
+
     def chat(self, prompt, model, wait_timeout=None, on_event=None,
              messages=None, tools_flow=False):
         self._ensure_slots()
+        remaining = self._rl_remaining()
+        if remaining > 0:
+            raise BrowserError(
+                f"arena rate limit: account resting after rate limit "
+                f"({remaining:.0f}s left); ignoring this account until "
+                f"cooldown ends")
         wt = SLOT_WAIT_TIMEOUT if wait_timeout is None else wait_timeout
         prefer = None
         if messages is not None:
@@ -1620,7 +1651,8 @@ class BrowserPool:
             if tools_flow and _supports_kw(slot.chat, "tools_flow"):
                 kwargs["tools_flow"] = tools_flow
             return slot.chat(prompt, model, **kwargs)
-        except Exception:
+        except Exception as e:
+            self._note_rate_limit(e)
             # A failed chat can leave the tab mid-generation / on an error
             # page / with a dead websocket. Recycle it before reuse; the
             # next chat lazily creates a fresh target on this slot.
@@ -1650,6 +1682,7 @@ class BrowserPool:
             "ready": self._ready,
             "chat_timeout_s": CHAT_TIMEOUT,
             "slot_wait_timeout_s": SLOT_WAIT_TIMEOUT,
+            "rate_limit_cooldown_s": int(self._rl_remaining()),
         }
 
     def _slot_at(self, idx):

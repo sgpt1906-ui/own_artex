@@ -440,6 +440,44 @@ class BrowserPoolTest(unittest.TestCase):
             "P2", "Max", messages=[{"role": "user", "content": "new"}])
         self.assertEqual(ans, "ans0")
 
+    def test_rate_limit_cooldown_ignores_account(self):
+        from unittest import mock
+
+        class _RLSlot:
+            def __init__(self):
+                self.calls = 0
+                self.fail_rl = True
+
+            def chat(self, prompt, model, timeout=600, on_event=None, **kw):
+                self.calls += 1
+                if self.fail_rl:
+                    raise srv.BrowserError(
+                        "arena rate limit: rate limit. Please try again "
+                        "in a moment.")
+                return ("ok", "https://arena.ai/c/x")
+
+        slot = _RLSlot()
+        pool = srv.BrowserPool(slots=1, slot_factory=lambda i: slot)
+        with mock.patch.object(srv, "RL_COOLDOWN_S", 1800):
+            with self.assertRaises(srv.BrowserError):
+                pool.chat("p1", "Max")
+            self.assertEqual(slot.calls, 1)
+            self.assertGreater(pool.stats()["rate_limit_cooldown_s"], 0)
+            # During cooldown the pool fails fast WITHOUT touching the
+            # slot (i.e. without sending anything to Arena).
+            with self.assertRaises(srv.BrowserError) as cm:
+                pool.chat("p2", "Max")
+            self.assertIn("rate limit", str(cm.exception))
+            self.assertIn("resting", str(cm.exception))
+            self.assertEqual(slot.calls, 1)
+            # Cooldown disabled + cleared -> traffic resumes.
+            with mock.patch.object(srv, "RL_COOLDOWN_S", 0):
+                pool._rl_until = 0.0
+                slot.fail_rl = False
+                ans, _url = pool.chat("p3", "Max")
+                self.assertEqual(ans, "ok")
+                self.assertEqual(slot.calls, 2)
+
 
 class SlotStatesTest(unittest.TestCase):
     """slot_states()/captcha_states() feed the operator panel."""
