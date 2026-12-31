@@ -500,6 +500,7 @@ class ArenaBrowser:
         while time.time() - start < timeout:
             time.sleep(0.4)
             state = self._transcript_state()
+            self._dismiss_overlays()
             if state.get("agree"):
                 self.eval("""(() => { const b=[...document.querySelectorAll('button')].find(x=>(x.textContent||'').trim()==='Agree'); if(b){b.click(); return true;} return false; })()""")
                 time.sleep(0.4)
