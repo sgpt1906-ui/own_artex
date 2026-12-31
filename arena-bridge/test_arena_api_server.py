@@ -404,6 +404,80 @@ class BrowserPoolTest(unittest.TestCase):
         self.assertEqual(slot.reset_calls, 1)
         self.assertEqual(pool.stats()["idle"], 1)
 
+    def test_pool_prefers_continuation_owner(self):
+        class _AffinitySlot:
+            def __init__(self, idx):
+                self.slot_index = idx
+                self._cont = None
+                self.calls = []
+
+            def chat(self, prompt, model, timeout=600, on_event=None,
+                     messages=None, tools_flow=False):
+                self.calls.append(messages)
+                return (f"ans{self.slot_index}", "https://arena.ai/c/x")
+
+        made = {}
+
+        def factory(i):
+            s = _AffinitySlot(i)
+            made[i] = s
+            return s
+
+        pool = srv.BrowserPool(slots=2, slot_factory=factory)
+        pool._ensure_slots()
+        prev = [{"role": "user", "content": "hello"}]
+        made[1]._cont = {"messages": prev, "assistant": "ans1",
+                         "url": "https://arena.ai/c/x", "tools_flow": False}
+        msgs = prev + [{"role": "assistant", "content": "ans1"},
+                       {"role": "user", "content": "more"}]
+        ans, _url = pool.chat("PROMPT", "Max", messages=msgs)
+        # Routed to the continuation owner (slot1), not FIFO slot0.
+        self.assertEqual(ans, "ans1")
+        self.assertEqual(made[1].calls, [msgs])
+        self.assertEqual(made[0].calls, [])
+        # No matching continuation -> any idle slot (FIFO: slot0).
+        ans, _url = pool.chat(
+            "P2", "Max", messages=[{"role": "user", "content": "new"}])
+        self.assertEqual(ans, "ans0")
+
+    def test_rate_limit_cooldown_ignores_account(self):
+        from unittest import mock
+
+        class _RLSlot:
+            def __init__(self):
+                self.calls = 0
+                self.fail_rl = True
+
+            def chat(self, prompt, model, timeout=600, on_event=None, **kw):
+                self.calls += 1
+                if self.fail_rl:
+                    raise srv.BrowserError(
+                        "arena rate limit: rate limit. Please try again "
+                        "in a moment.")
+                return ("ok", "https://arena.ai/c/x")
+
+        slot = _RLSlot()
+        pool = srv.BrowserPool(slots=1, slot_factory=lambda i: slot)
+        with mock.patch.object(srv, "RL_COOLDOWN_S", 1800):
+            with self.assertRaises(srv.BrowserError):
+                pool.chat("p1", "Max")
+            self.assertEqual(slot.calls, 1)
+            self.assertGreater(pool.stats()["rate_limit_cooldown_s"], 0)
+            # During cooldown the pool fails fast WITHOUT touching the
+            # slot (i.e. without sending anything to Arena).
+            with self.assertRaises(srv.BrowserError) as cm:
+                pool.chat("p2", "Max")
+            self.assertIn("rate limit", str(cm.exception))
+            self.assertIn("resting", str(cm.exception))
+            self.assertEqual(slot.calls, 1)
+            # Cooldown disabled + cleared -> traffic resumes.
+            with mock.patch.object(srv, "RL_COOLDOWN_S", 0):
+                pool._rl_until = 0.0
+                slot.fail_rl = False
+                ans, _url = pool.chat("p3", "Max")
+                self.assertEqual(ans, "ok")
+                self.assertEqual(slot.calls, 2)
+
 
 class SlotStatesTest(unittest.TestCase):
     """slot_states()/captcha_states() feed the operator panel."""
@@ -494,6 +568,75 @@ class SlotStatesTest(unittest.TestCase):
         self.assertIsNone(browser.activity_since)
 
 
+class ContinuationTest(unittest.TestCase):
+    """Same-thread continuation: suffix detection + delta rendering."""
+
+    def _cont(self, messages):
+        return {"messages": messages, "assistant": "OK42",
+                "url": "https://arena.ai/c/abc", "tools_flow": True}
+
+    def test_suffix_match_tool_result(self):
+        prev = [{"role": "system", "content": "sys"},
+                {"role": "user", "content": "do it"}]
+        msgs = prev + [{"role": "assistant", "content": "OK42"},
+                       {"role": "tool", "content": "result-1"}]
+        suffix = srv._continuation_suffix(self._cont(prev), msgs)
+        self.assertEqual(suffix, [{"role": "tool", "content": "result-1"}])
+
+    def test_suffix_match_user_followup(self):
+        prev = [{"role": "user", "content": "hello"}]
+        msgs = prev + [{"role": "assistant", "content": "OK42"},
+                       {"role": "user", "content": "again"}]
+        suffix = srv._continuation_suffix(self._cont(prev), msgs)
+        self.assertEqual(suffix, [{"role": "user", "content": "again"}])
+
+    def test_suffix_prefix_mismatch(self):
+        prev = [{"role": "user", "content": "hello"}]
+        msgs = [{"role": "user", "content": "different"},
+                {"role": "assistant", "content": "OK42"},
+                {"role": "user", "content": "again"}]
+        self.assertIsNone(srv._continuation_suffix(self._cont(prev), msgs))
+
+    def test_suffix_no_new_message(self):
+        prev = [{"role": "user", "content": "hello"}]
+        msgs = prev + [{"role": "assistant", "content": "OK42"}]
+        self.assertIsNone(srv._continuation_suffix(self._cont(prev), msgs))
+
+    def test_suffix_wrong_next_role(self):
+        prev = [{"role": "user", "content": "hello"}]
+        msgs = prev + [{"role": "user", "content": "skip"},
+                       {"role": "user", "content": "again"}]
+        self.assertIsNone(srv._continuation_suffix(self._cont(prev), msgs))
+
+    def test_suffix_no_cont(self):
+        self.assertIsNone(srv._continuation_suffix(None, [{"role": "user", "content": "x"}]))
+        self.assertIsNone(srv._continuation_suffix(self._cont([]), [{"role": "user", "content": "x"}]))
+
+    def test_render_delta_tool_with_reminder(self):
+        text = srv._render_delta([{"role": "tool", "content": "result-1"}], True)
+        self.assertIn("TOOL RESULT:", text)
+        self.assertIn("result-1", text)
+        self.assertIn("exactly one JSON object", text)
+
+    def test_render_delta_user_raw_no_reminder(self):
+        text = srv._render_delta([{"role": "user", "content": "just this"}], False)
+        self.assertEqual(text, "just this")
+
+    def test_supports_kw(self):
+        def with_messages(prompt, messages=None):
+            pass
+
+        def without(prompt):
+            pass
+
+        def varkw(prompt, **kw):
+            pass
+
+        self.assertTrue(srv._supports_kw(with_messages, "messages"))
+        self.assertFalse(srv._supports_kw(without, "messages"))
+        self.assertTrue(srv._supports_kw(varkw, "messages"))
+
+
 class LiveCaptureTest(unittest.TestCase):
     """capture_frame_bytes + per-slot CDP send serialization."""
 
@@ -520,6 +663,56 @@ class LiveCaptureTest(unittest.TestCase):
         browser.send = lambda *a, **k: {}
         with self.assertRaises(srv.BrowserError):
             browser.capture_frame_bytes()
+
+    def test_capture_frame_bytes_scaled_clip_when_viewport_known(self):
+        import base64 as _b64
+        browser = self._bare_browser()
+        browser.captcha_viewport = {"w": 1279, "h": 756}
+        seen = {}
+
+        def fake_send(method, **params):
+            seen["params"] = params
+            return {"data": _b64.b64encode(b"jpeg-bytes").decode()}
+
+        browser.send = fake_send
+        self.assertEqual(browser.capture_frame_bytes(), b"jpeg-bytes")
+        self.assertEqual(seen["params"].get("quality"), 88)
+        self.assertEqual(seen["params"].get("clip"),
+                         {"x": 0, "y": 0, "width": 1279, "height": 756, "scale": 2})
+
+    def test_capture_frame_bytes_clip_fallback(self):
+        import base64 as _b64
+        browser = self._bare_browser()
+        browser.captcha_viewport = {"w": 1279, "h": 756}
+        calls = []
+
+        def fake_send(method, **params):
+            calls.append(params)
+            if "clip" in params:
+                raise RuntimeError("clip not supported")
+            return {"data": _b64.b64encode(b"plain-jpeg").decode()}
+
+        browser.send = fake_send
+        self.assertEqual(browser.capture_frame_bytes(), b"plain-jpeg")
+        self.assertEqual(len(calls), 2)
+        self.assertNotIn("clip", calls[1])
+
+    def test_dispatch_click_moves_then_presses(self):
+        browser = self._bare_browser()
+        events = []
+
+        def fake_send(method, **params):
+            events.append((method, params))
+            return {}
+
+        browser.send = fake_send
+        browser.dispatch_click(120, 45)
+        kinds = [p.get("type") for _, p in events]
+        self.assertEqual(kinds, ["mouseMoved", "mousePressed", "mouseReleased"])
+        self.assertEqual(events[1][1].get("buttons"), 1)
+        self.assertEqual(events[2][1].get("buttons"), 0)
+        self.assertEqual(events[0][1].get("x"), 120.0)
+        self.assertEqual(events[0][1].get("y"), 45.0)
 
     def test_send_serializes_concurrent_calls(self):
         import json as _json
