@@ -521,6 +521,56 @@ class LiveCaptureTest(unittest.TestCase):
         with self.assertRaises(srv.BrowserError):
             browser.capture_frame_bytes()
 
+    def test_capture_frame_bytes_scaled_clip_when_viewport_known(self):
+        import base64 as _b64
+        browser = self._bare_browser()
+        browser.captcha_viewport = {"w": 1279, "h": 756}
+        seen = {}
+
+        def fake_send(method, **params):
+            seen["params"] = params
+            return {"data": _b64.b64encode(b"jpeg-bytes").decode()}
+
+        browser.send = fake_send
+        self.assertEqual(browser.capture_frame_bytes(), b"jpeg-bytes")
+        self.assertEqual(seen["params"].get("quality"), 88)
+        self.assertEqual(seen["params"].get("clip"),
+                         {"x": 0, "y": 0, "width": 1279, "height": 756, "scale": 2})
+
+    def test_capture_frame_bytes_clip_fallback(self):
+        import base64 as _b64
+        browser = self._bare_browser()
+        browser.captcha_viewport = {"w": 1279, "h": 756}
+        calls = []
+
+        def fake_send(method, **params):
+            calls.append(params)
+            if "clip" in params:
+                raise RuntimeError("clip not supported")
+            return {"data": _b64.b64encode(b"plain-jpeg").decode()}
+
+        browser.send = fake_send
+        self.assertEqual(browser.capture_frame_bytes(), b"plain-jpeg")
+        self.assertEqual(len(calls), 2)
+        self.assertNotIn("clip", calls[1])
+
+    def test_dispatch_click_moves_then_presses(self):
+        browser = self._bare_browser()
+        events = []
+
+        def fake_send(method, **params):
+            events.append((method, params))
+            return {}
+
+        browser.send = fake_send
+        browser.dispatch_click(120, 45)
+        kinds = [p.get("type") for _, p in events]
+        self.assertEqual(kinds, ["mouseMoved", "mousePressed", "mouseReleased"])
+        self.assertEqual(events[1][1].get("buttons"), 1)
+        self.assertEqual(events[2][1].get("buttons"), 0)
+        self.assertEqual(events[0][1].get("x"), 120.0)
+        self.assertEqual(events[0][1].get("y"), 45.0)
+
     def test_send_serializes_concurrent_calls(self):
         import json as _json
         import threading as _t

@@ -526,7 +526,7 @@ class ArenaBrowser:
 
     def capture_screenshot_bytes(self):
         """JPEG screenshot of this slot's tab; also saved under <profile>/captcha/."""
-        r = self.send("Page.captureScreenshot", format="jpeg", quality=70)
+        r = self.send("Page.captureScreenshot", format="jpeg", quality=90)
         data = r.get("data") if isinstance(r, dict) else None
         if not data:
             raise BrowserError("captureScreenshot returned no data")
@@ -550,18 +550,45 @@ class ArenaBrowser:
         return raw
 
     def capture_frame_bytes(self):
-        """JPEG of this slot's tab for the live stream (no disk/eval)."""
-        r = self.send("Page.captureScreenshot", format="jpeg", quality=55)
+        """JPEG of this slot's tab for the live stream (no disk/eval).
+
+        Captcha tiles are tiny and mushy at 1x/q55. When the slot
+        viewport is known (refreshed by capture_screenshot_bytes),
+        capture a 2x-scaled clip at q88 so tiles stay readable in
+        the panel. Panel click mapping is ratio-based against the
+        CSS viewport, so scaled frames do not affect coordinates.
+        """
+        params = {"format": "jpeg", "quality": 88}
+        vp = getattr(self, "captcha_viewport", None) or {}
+        vw, vh = vp.get("w"), vp.get("h")
+        if vw and vh:
+            params["clip"] = {"x": 0, "y": 0, "width": vw, "height": vh, "scale": 2}
+        try:
+            r = self.send("Page.captureScreenshot", **params)
+        except Exception:
+            if "clip" not in params:
+                raise
+            r = self.send("Page.captureScreenshot", format="jpeg", quality=88)
         data = r.get("data") if isinstance(r, dict) else None
         if not data:
             raise BrowserError("captureScreenshot returned no data")
         return base64.b64decode(data)
 
     def dispatch_click(self, x, y):
-        """Trusted CDP mouse click at CSS pixels in this tab's viewport."""
-        for t in ("mousePressed", "mouseReleased"):
-            self.send("Input.dispatchMouseEvent", type=t, x=float(x), y=float(y),
-                      button="left", clickCount=1)
+        """Trusted CDP mouse click at CSS pixels in this tab's viewport.
+
+        A bare pressed/released pair with no prior movement reads as
+        synthetic to risk-scored challenges (reCAPTCHA Enterprise):
+        move first and dwell briefly like a real pointer.
+        """
+        fx, fy = float(x), float(y)
+        self.send("Input.dispatchMouseEvent", type="mouseMoved", x=fx, y=fy)
+        time.sleep(0.05)
+        self.send("Input.dispatchMouseEvent", type="mousePressed", x=fx, y=fy,
+                  button="left", clickCount=1, buttons=1)
+        time.sleep(0.08)
+        self.send("Input.dispatchMouseEvent", type="mouseReleased", x=fx, y=fy,
+                  button="left", clickCount=1, buttons=0)
 
     def _captcha_refresh(self):
         """Screenshot the held tab (+ optional vision-LLM solver click)."""

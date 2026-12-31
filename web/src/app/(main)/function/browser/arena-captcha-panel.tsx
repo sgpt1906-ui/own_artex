@@ -2,7 +2,7 @@
 
 import * as React from "react";
 
-import { Loader2Icon, RotateCwIcon, ShieldAlertIcon } from "lucide-react";
+import { Loader2Icon, RotateCwIcon, ShieldAlertIcon, ZoomInIcon } from "lucide-react";
 
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -130,15 +130,27 @@ function LiveView({
   bridge,
   slot,
   interactive,
+  zoomed = false,
   onCanvasClick,
 }: {
   bridge: number;
   slot: number;
   interactive: boolean;
+  zoomed?: boolean;
   onCanvasClick?: (e: React.MouseEvent<HTMLCanvasElement>) => void;
 }) {
   const canvasRef = React.useRef<HTMLCanvasElement>(null);
   const [status, setStatus] = React.useState<"loading" | "live" | "error">("loading");
+  const wrapRef = React.useRef<HTMLDivElement>(null);
+
+  // Zoomed to natural pixels the view scrolls; center it on the page
+  // middle where the captcha modal lives.
+  React.useEffect(() => {
+    const el = wrapRef.current;
+    if (el && zoomed && status === "live") {
+      el.scrollLeft = Math.max(0, (el.scrollWidth - el.clientWidth) / 2);
+    }
+  }, [zoomed, status]);
 
   React.useEffect(() => {
     const ctrl = new AbortController();
@@ -194,12 +206,12 @@ function LiveView({
   }, [bridge, slot]);
 
   return (
-    <div>
+    <div ref={wrapRef} className={zoomed ? "overflow-x-auto" : ""}>
       <canvas
         ref={canvasRef}
         onClick={onCanvasClick}
         className={cn(
-          "max-w-full rounded border",
+          zoomed ? "max-w-none rounded border" : "max-w-full rounded border",
           interactive ? "cursor-crosshair" : "cursor-default",
           status !== "live" && "hidden",
         )}
@@ -226,6 +238,7 @@ export function ArenaCaptchaPanel() {
   const [bridge, setBridge] = React.useState<number>(1);
   const [viewSlot, setViewSlot] = React.useState<number | null>(null);
   const [liveNonce, setLiveNonce] = React.useState<Record<string, number>>({});
+  const [zoomSlots, setZoomSlots] = React.useState<Record<string, boolean>>({});
   const [busy, setBusy] = React.useState<Record<string, boolean>>({});
   const lastAutoKey = React.useRef("");
 
@@ -319,10 +332,10 @@ export function ArenaCaptchaPanel() {
     setBusy((p) => ({ ...p, [key]: true }));
     void api
       .arenaCaptchaClick(bridge, s.slot, x, y)
-      .then(() => {
-        // Give the page a moment to react, then show the new view.
-        setTimeout(() => refreshSlot(s.slot), 900);
-      })
+      // No stream remount after a click: reconnecting blanks the view
+      // for ~1-2s right when the user is checking whether a tile
+      // registered (and invites a re-click that toggles it back off).
+      // The 3s state poll still updates badges and hold state.
       .catch(() => {
         // The 3s state poll surfaces persistent problems.
       })
@@ -369,12 +382,24 @@ export function ArenaCaptchaPanel() {
             {isBusy ? <Loader2Icon className="size-3.5 animate-spin" /> : <RotateCwIcon className="size-3.5" />}
             {t("Refresh")}
           </Button>
+          {isCaptcha ? (
+            <Button
+              size="sm"
+              variant="outline"
+              className="h-7"
+              onClick={() => setZoomSlots((p) => ({ ...p, [key]: !p[key] }))}
+            >
+              <ZoomInIcon className="size-3.5" />
+              {zoomSlots[key] ? t("Fit width") : t("Zoom 1:1")}
+            </Button>
+          ) : null}
         </div>
         <LiveView
           key={`${bridge}:${s.slot}:${liveNonce[key] ?? 0}`}
           bridge={bridge}
           slot={s.slot}
           interactive={isCaptcha}
+          zoomed={!!zoomSlots[key]}
           onCanvasClick={isCaptcha ? (e) => onViewClick(e, s) : undefined}
         />
         <p className="mt-2 text-muted-foreground text-xs">{caption}</p>
