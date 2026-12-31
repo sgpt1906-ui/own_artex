@@ -8,7 +8,32 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
 )
+
+// The connection-test deadline keeps a 30s floor for ordinary endpoints but
+// rises toward a legitimately long configured request timeout (capped), so
+// slow-but-working endpoints (e.g. browser-backed gateways) are not reported
+// as deadline failures.
+func TestConnTestTimeout(t *testing.T) {
+	t.Parallel()
+	cases := []struct {
+		in   time.Duration
+		want time.Duration
+	}{
+		{0, 30 * time.Second},
+		{10 * time.Second, 30 * time.Second},
+		{30 * time.Second, 30 * time.Second},
+		{90 * time.Second, 90 * time.Second},
+		{600 * time.Second, 180 * time.Second},
+		{-time.Second, 30 * time.Second},
+	}
+	for _, tc := range cases {
+		if got := connTestTimeout(Config{RequestTimeout: tc.in}); got != tc.want {
+			t.Errorf("RequestTimeout=%v: got %v, want %v", tc.in, got, tc.want)
+		}
+	}
+}
 
 // The connection test must send a bare chat request. Models given the SDK's
 // background-task tools answered the test by calling TaskOutput instead of OK (#526).
