@@ -706,8 +706,9 @@ class ArenaBrowser:
             const agree = [...document.querySelectorAll('button')].some(b => (b.textContent || '').trim() === 'Agree');
             const body = document.body ? document.body.innerText : '';
             const err = (body.match(/(?:something went wrong|too many requests|rate limit|an error occurred)[^\\n]{0,140}/i) || [null])[0];
-            const lock = (body.match(/(?:security verification|security check|verify (?:you are|that you're) human|are you a robot|captcha)[^\\n]{0,120}/i) || [null])[0];
-            return JSON.stringify({items, stop, agree, err, lock, url: location.href, href: location.pathname});
+            const lock = (body.match(/(?:security verification|security check|verify (?:you are|that you're) human|are you a robot)[^\\n]{0,120}/i) || [null])[0];
+            const login = /Continue with Google/.test(body) || /Log in|Sign in|Sign up for free/.test(body.slice(0, 3000));
+            return JSON.stringify({items, stop, agree, err, lock, login, url: location.href, href: location.pathname});
         })()""")
         return json.loads(raw)
 
@@ -762,7 +763,7 @@ class ArenaBrowser:
         self._dismiss_overlays()
         # logged-in check
         body_txt = self.eval("document.body.innerText.slice(0, 2000)") or ""
-        if "Continue with Google" in body_txt and "Log in" in body_txt[:200]:
+        if "Continue with Google" in body_txt or "Sign up for free" in body_txt:
             raise BrowserError("Arena session not logged in (login dialog/landing shown)")
         self.select_model(model)
         if not self._clear_editor():
@@ -794,13 +795,24 @@ class ArenaBrowser:
         progress_deadline = (start + NO_PROGRESS_TIMEOUT) if NO_PROGRESS_TIMEOUT > 0 else None
         stable = 0
         last_sig = None
+        last_ans_len = 0
+        agree_count = 0
+        login_streak = 0
         answer = None
         state = None
         while time.time() - start < timeout:
             time.sleep(0.4)
             state = self._transcript_state()
             self._dismiss_overlays()
-            if state.get("agree"):
+            if state.get("agree") and not state.get("lock"):
+                # Lock takes precedence: a Security Verification modal
+                # also shows an Agree button, and consuming polls here
+                # would starve the captcha hold below forever.
+                agree_count += 1
+                if agree_count > 10:
+                    raise BrowserError(
+                        f"arena no progress for {NO_PROGRESS_TIMEOUT}s "
+                        f"(consent/Agree loop x{agree_count}); giving up instead of waiting {timeout}s")
                 self.eval("""(() => { const b=[...document.querySelectorAll('button')].find(x=>(x.textContent||'').trim()==='Agree'); if(b){b.click(); return true;} return false; })()""")
                 time.sleep(0.4)
                 # re-send if the prompt is still sitting in the editor
@@ -892,17 +904,32 @@ class ArenaBrowser:
             ans, item = self._assistant_answer(state)
             if state.get("stop"):
                 saw_stop = True
-            # Stuck watchdog (see NO_PROGRESS_TIMEOUT): any sign of life
-            # (generating Stop button or assistant text) feeds it; a full
-            # no-progress window means Arena silently dropped the send,
-            # so fail fast instead of holding the slot for `timeout`.
-            if state.get("stop") or ans:
+            if state.get("login") and not saw_stop and not ans:
+                login_streak += 1
+                if login_streak >= 2:
+                    raise BrowserError("Arena session not logged in (login wall shown)")
+            else:
+                login_streak = 0
+            # Stuck watchdog (see NO_PROGRESS_TIMEOUT): feed only on real
+            # progress — assistant text growth. A Stop button still up
+            # with static text means the generation froze (dropped
+            # stream / half-generated page), and no text at all means
+            # the send was silently dropped: either way fail fast so
+            # the caller can fail over instead of holding the slot for
+            # `timeout`. The raise runs *after* the completion check
+            # below so a finished (static, Stop-gone) answer always
+            # wins over the watchdog.
+            cur_len = len(ans) if ans else 0
+            if cur_len > last_ans_len:
+                last_ans_len = cur_len
                 if NO_PROGRESS_TIMEOUT > 0:
                     progress_deadline = time.time() + NO_PROGRESS_TIMEOUT
-            elif progress_deadline is not None and time.time() > progress_deadline:
-                raise BrowserError(
-                    f"arena no progress for {NO_PROGRESS_TIMEOUT}s after send "
-                    f"(no generating/answer state); giving up instead of waiting {timeout}s")
+            elif ans and not state.get("stop"):
+                # Generation finished; the stability check below
+                # confirms the final answer within a few polls. That
+                # is completion progress, not a stall.
+                if NO_PROGRESS_TIMEOUT > 0:
+                    progress_deadline = time.time() + NO_PROGRESS_TIMEOUT
             sig = (ans, state.get("stop"))
             if ans and not state.get("stop") and (saw_stop or ans):
                 if sig == last_sig:
@@ -916,6 +943,12 @@ class ArenaBrowser:
             else:
                 stable = 0
                 last_sig = sig
+            if (progress_deadline is not None and NO_PROGRESS_TIMEOUT > 0
+                    and time.time() > progress_deadline):
+                raise BrowserError(
+                    f"arena no progress for {NO_PROGRESS_TIMEOUT}s "
+                    f"(no new assistant text; stop={bool(state.get('stop'))} "
+                    f"ans_len={cur_len}); giving up instead of waiting {timeout}s")
             if on_event:
                 on_event(state)
         if answer is None:
