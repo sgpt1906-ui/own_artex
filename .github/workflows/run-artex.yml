@@ -529,8 +529,21 @@ jobs:
           cd "$ARTEX_DIR"
           set -euo pipefail
           bridge_services=()
-          if [ "$ARENA_PLANNER" = "true" ]; then bridge_services+=(arena-bridge); fi
+          # Start the Arena bridge sidecar when the planner is pinned to
+          # it OR when restored state already carries bridge data (the
+          # persisted LLM pool profiles reference bridges 1-3, so the
+          # sidecars must come up with the stack; fresh installs without
+          # bridge data skip them instead of idling extra Chromiums).
+          if [ "$ARENA_PLANNER" = "true" ] || [ -d data/arena-bridge ]; then bridge_services+=(arena-bridge); fi
           docker compose -f "$ARTEX_COMPOSE_FILE" up -d artex-runner artex "${bridge_services[@]}"
+          # Fleet bridges 2-3 (extra Arena accounts), same data-driven gate.
+          fleet_services=()
+          if [ -d data/arena-bridge-2 ]; then fleet_services+=(arena-bridge-2); fi
+          if [ -d data/arena-bridge-3 ]; then fleet_services+=(arena-bridge-3); fi
+          if [ "${#fleet_services[@]}" -gt 0 ]; then
+            docker compose -f "$ARTEX_COMPOSE_FILE" -f docker-compose.arena-fleet.yml --profile arena-bridge --profile arena-fleet up -d "${fleet_services[@]}" \
+              || echo "::warning title=arena-fleet::fleet bridge start failed; pool falls back to bridge 1 profiles"
+          fi
           if [ "$ARENA_PLANNER" = "true" ]; then
             # Pin the planner agent to the Arena bridge profile (idempotent
             # SQL upsert; failure only warns — planning falls back to the
