@@ -34,7 +34,10 @@ Endpoints:
 import argparse, hmac, json, os, re, secrets, subprocess, sys, threading, time, urllib.request, uuid
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
-from websockets.sync.client import connect
+# websockets is imported lazily inside ArenaBrowser.ensure: the HTTP layer
+# and the pure prompt/tool-protocol functions must stay importable (and
+# testable) in environments without the package; only real browser driving
+# needs it. The ARTEX image ships websockets==15.0.1 from the hashed lock.
 
 def _find_chrome_bin():
     """Locate a headed-capable Chromium: env override, system browsers, then
@@ -184,6 +187,7 @@ class ArenaBrowser:
             time.sleep(0.5)
         if not target:
             raise BrowserError("no page target in Chrome")
+        from websockets.sync.client import connect
         self.ws = connect(target["webSocketDebuggerUrl"], max_size=50_000_000,
                           ping_timeout=None, close_timeout=3)
         self.ws.send(json.dumps({"id": 0, "method": "Page.enable", "params": {}}))

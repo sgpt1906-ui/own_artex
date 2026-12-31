@@ -31,7 +31,9 @@ from urllib.parse import urlparse
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import arena_api_server as srv  # noqa: E402
-from websockets.sync.client import connect as ws_connect  # noqa: E402
+
+# websockets is imported lazily in CdpClient.connect so the cookie parsers
+# (and their tests) work in environments without the package installed.
 
 
 def parse_cookies_txt(text):
@@ -130,6 +132,7 @@ class CdpClient:
         # the host the operator actually used so cross-container seeding works.
         parsed = urlparse(url)
         url = parsed._replace(netloc=f"{self.host}:{parsed.port}").geturl()
+        from websockets.sync.client import connect as ws_connect
         self.ws = ws_connect(url, max_size=50_000_000, ping_timeout=None, close_timeout=3)
         self.send("Page.enable")
         self.send("Network.enable")
