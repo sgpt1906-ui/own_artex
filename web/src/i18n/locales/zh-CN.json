@@ -8,6 +8,7 @@
   "Captured from": "捕获开始时间",
   "Captured until": "捕获结束时间",
   "Downloading and verifying": "正在下载并校验",
+  "Exclusive binding — use only this profile, never fall back to others": "独占绑定 — 仅使用此配置文件，绝不回退到其他配置文件",
   "Local storage": "本地存储",
   "Object storage": "对象存储",
   "Storage type": "存储类型",
