@@ -155,7 +155,7 @@ services:
     profiles: ["arena-bridge"]
     entrypoint: ["/bin/sh", "-ec"]
     command:
-      - Xvfb :99 -screen 0 1280x900x24 -nolisten tcp >/tmp/xvfb.log 2>&1 & python3 /opt/arena-bridge/arena_seed_cookies.py --seed-if-present /app/data/arena-bridge/cookies.txt || true; exec python3 /opt/arena-bridge/arena_api_server.py --port 8799 --chrome-port 9340
+      - rm -f /tmp/.X99-lock; Xvfb :99 -screen 0 1280x900x24 -nolisten tcp >/tmp/xvfb.log 2>&1 & python3 /opt/arena-bridge/arena_seed_cookies.py --seed-if-present /app/data/arena-bridge/cookies.txt || true; exec python3 /opt/arena-bridge/arena_api_server.py --port 8799 --chrome-port 9340
     environment:
       DISPLAY: ":99"
       ARENA_BRIDGE_BIND: "0.0.0.0"
