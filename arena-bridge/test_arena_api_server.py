@@ -232,6 +232,82 @@ class CookieParserTest(unittest.TestCase):
         self.assertNotIn("expires", cookies[1])
 
 
+class _FakeSlot:
+    def __init__(self, idx, delay, counter):
+        self.idx = idx
+        self.delay = delay
+        self.counter = counter
+
+    def chat(self, prompt, model, timeout=240):
+        c = self.counter
+        with c["lock"]:
+            c["cur"] += 1
+            c["max"] = max(c["max"], c["cur"])
+        try:
+            import time as _t
+            _t.sleep(self.delay)
+            return (f"answer-{self.idx}", "https://arena.ai/c/x")
+        finally:
+            with c["lock"]:
+                c["cur"] -= 1
+
+
+class BrowserPoolTest(unittest.TestCase):
+    def _pool(self, n, delay):
+        counter = {"lock": threading.Lock(), "cur": 0, "max": 0}
+        pool = srv.BrowserPool(slots=n,
+                               slot_factory=lambda i: _FakeSlot(i, delay, counter))
+        return pool, counter
+
+    def test_parallel_up_to_slot_count(self):
+        import time as _t
+        pool, counter = self._pool(5, 0.35)
+        results, errors = [], []
+
+        def work(k):
+            try:
+                results.append(pool.chat(f"p{k}", "Max"))
+            except Exception as e:  # noqa: BLE001
+                errors.append(e)
+
+        threads = [threading.Thread(target=work, args=(k,)) for k in range(10)]
+        t0 = _t.time()
+        for t in threads:
+            t.start()
+        for t in threads:
+            t.join(timeout=20)
+        dt = _t.time() - t0
+        self.assertEqual(errors, [])
+        self.assertEqual(len(results), 10)
+        # ...and never above the slot count, but concurrency must be real:
+        # 10 x 0.35s fully serialized would take 3.5s; two waves of 5 ~0.7s.
+        self.assertEqual(counter["max"], 5)
+        self.assertLess(dt, 1.6)
+
+    def test_busy_slots_timeout(self):
+        pool, _ = self._pool(1, 0.8)
+        done = threading.Event()
+
+        def hold():
+            pool.chat("first", "Max")
+            done.set()
+
+        t = threading.Thread(target=hold)
+        t.start()
+        import time as _t
+        _t.sleep(0.15)  # let the single slot get checked out
+        with self.assertRaises(srv.BrowserError) as cm:
+            pool.chat("second", "Max", wait_timeout=0.15)
+        self.assertIn("busy", str(cm.exception))
+        t.join(timeout=10)
+        self.assertTrue(done.is_set())
+
+    def test_slot_count_clamp(self):
+        self.assertEqual(srv.BrowserPool(slots=0).n, 1)
+        self.assertEqual(srv.BrowserPool(slots=99).n, 16)
+        self.assertEqual(srv.BrowserPool(slots="bogus").n, 5)
+
+
 class ChromeDiscoveryTest(unittest.TestCase):
     def test_find_chrome_bin_returns_path(self):
         # In CI/dev the binary may not exist; the function must still return
