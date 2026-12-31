@@ -592,6 +592,7 @@ export const api = {
       ...s,
       captcha_required: s.captcha_required ?? 0,
       slots: arr(s.slots),
+      all_slots: Array.isArray(s.all_slots) ? s.all_slots : undefined,
     })),
   arenaCaptchaClick: (bridge: number, slot: number, x: number, y: number) =>
     post<{ ok: boolean }>("/arena-captcha/click", { bridge, slot, x, y }),

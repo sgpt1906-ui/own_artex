@@ -405,6 +405,95 @@ class BrowserPoolTest(unittest.TestCase):
         self.assertEqual(pool.stats()["idle"], 1)
 
 
+class SlotStatesTest(unittest.TestCase):
+    """slot_states()/captcha_states() feed the operator panel."""
+
+    def _pool_with_slots(self, specs):
+        def factory(i):
+            slot = _FakeSlotStream()
+            for k, v in specs[i].items():
+                setattr(slot, k, v)
+            return slot
+        return srv.BrowserPool(slots=len(specs), slot_factory=factory)
+
+    def test_slot_states_reports_all_phases(self):
+        pool = self._pool_with_slots([
+            {},  # idle defaults (no activity attr -> idle)
+            {"activity": "generating", "activity_since": 100.0,
+             "current_model": "Max", "current_url": "https://arena.ai/chat/abc"},
+            {"activity": "generating", "captcha_required": True,
+             "captcha_since": 90.0, "captcha_screenshot_path": "/tmp/x.jpg",
+             "captcha_viewport": {"w": 1280, "h": 900}},
+        ])
+        states = pool.slot_states()
+        self.assertEqual([s["activity"] for s in states],
+                         ["idle", "generating", "captcha"])
+        self.assertEqual([s["busy"] for s in states], [False, True, True])
+        self.assertEqual(states[1]["since"], 100.0)
+        # captcha_since wins while the slot is held.
+        self.assertEqual(states[2]["since"], 90.0)
+        self.assertTrue(states[2]["captcha_required"])
+        self.assertFalse(states[0]["captcha_required"])
+        self.assertEqual(states[1]["model"], "Max")
+        self.assertEqual(states[1]["url"], "https://arena.ai/chat/abc")
+
+    def test_captcha_states_shape_compat_and_all_slots(self):
+        pool = self._pool_with_slots([
+            {"captcha_required": True, "captcha_since": 5.0},
+            {"activity": "answering"},
+            {},
+        ])
+        st = pool.captcha_states()
+        self.assertEqual(st["captcha_required"], 1)
+        self.assertEqual(len(st["slots"]), 1)
+        self.assertEqual(st["slots"][0]["slot"], 0)
+        self.assertEqual(len(st["all_slots"]), 3)
+        self.assertEqual(st["busy"], 2)
+        self.assertIn("wait_s", st)
+
+    def test_chat_sets_activity_and_clears_on_success(self):
+        def gen(text):
+            return {"items": ([{"is_user": False, "pros": [text]}] if text else []),
+                    "stop": True, "agree": False, "err": None, "lock": None,
+                    "url": "https://arena.ai/direct"}
+        answered = {"items": [{"is_user": False, "pros": ["done-answer"]}],
+                    "stop": False, "agree": False, "err": None, "lock": None,
+                    "url": "https://arena.ai/direct"}
+        browser = srv.ArenaBrowser.__new__(srv.ArenaBrowser)
+        browser.ensure = lambda: None
+        browser.goto = lambda *a, **k: None
+        browser._dismiss_overlays = lambda: None
+        browser.select_model = lambda model="Max": None
+        browser._clear_editor = lambda: True
+        browser.send = lambda *a, **k: None
+
+        def fake_eval(expr, await_promise=True):
+            if "document.body.innerText.slice(0, 2000)" in expr:
+                return "logged in home"
+            if "slice(-400)" in expr:
+                return ""
+            return True
+
+        browser.eval = fake_eval
+        seq = [gen(""), gen("par"), gen("partial"), answered]
+        seen = []
+
+        def fake_state():
+            seen.append(getattr(browser, "activity", None))
+            if len(seq) > 1:
+                return seq.pop(0)
+            return seq[0]
+
+        browser._transcript_state = fake_state
+        answer, _url = browser.chat("hi", model="Max", timeout=30)
+        self.assertEqual(answer, "done-answer")
+        self.assertIn("sending", seen)
+        self.assertIn("generating", seen)
+        self.assertEqual(browser.activity, "idle")
+        self.assertEqual(browser.current_model, "Max")
+        self.assertIsNone(browser.activity_since)
+
+
 class ChatFailFastTest(unittest.TestCase):
     """chat() must fail fast on Arena-side blocks, not burn the full timeout."""
 
@@ -559,7 +648,9 @@ class ChatFailFastTest(unittest.TestCase):
         req, _timeout = calls[0]
         body = _json.loads(req.data.decode("utf-8"))
         self.assertEqual(body["topic"], "artex-cap-test")
-        self.assertEqual(body["priority"], "high")
+        # ntfy JSON API: numeric priority (4 = high); the string form
+        # is rejected by ntfy.sh as invalid JSON (400/40024).
+        self.assertEqual(body["priority"], 4)
         self.assertIn("captcha needed", body["title"])
 
     def test_parse_solver_coords(self):

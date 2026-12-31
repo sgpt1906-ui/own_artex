@@ -2263,15 +2263,27 @@ export interface SharedBrowserInput {
 // for the operator to solve through ARTEX. See server/arenacaptcha_api.go.
 export interface ArenaCaptchaSlot {
   slot: number;
-  // Epoch seconds when the hold started.
+  // Epoch seconds when the hold started (captcha) or the chat began
+  // (busy slots); null when idle/unknown.
   since: number | null;
   screenshot?: string | null;
   viewport?: { w: number; h: number } | null;
+  // Live activity from newer bridges: idle | sending | waiting |
+  // generating | answering | consent | captcha | login.
+  activity?: string;
+  busy?: boolean;
+  captcha_required?: boolean;
+  model?: string | null;
+  url?: string | null;
 }
 
 export interface ArenaCaptchaState {
   captcha_required: number;
+  // Slots parked on a captcha hold (compat shape, oldest first).
   slots: ArenaCaptchaSlot[];
+  // Every slot on the bridge with live activity (newer bridges).
+  all_slots?: ArenaCaptchaSlot[];
+  busy?: number;
   // Bridge ARENA_CAPTCHA_WAIT: 0 = holding until solved, >0 = seconds bound.
   wait_s?: number;
   solver_configured?: boolean;
