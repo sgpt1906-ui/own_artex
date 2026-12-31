@@ -15,11 +15,12 @@ import { cn } from "@/lib/utils";
 // Arena bridge panel (Function → Browser): every chat slot on bridges
 // 1–3 behind the LLM pool, live. A chat parked on a Security
 // Verification check pins to the top with a red "!"; solve it HERE by
-// clicking the tab screenshot (each click lands in the real bridge
-// tab, and the parked chat then resumes by itself). Working chats show
-// their activity phase plus a live screenshot on demand. The bridge
-// also pings ntfy on every new hold. See server/arenacaptcha_api.go
-// and BrowserPool.slot_states in arena-bridge/arena_api_server.py.
+// clicking the check in the tab's live view (each click lands in the
+// real bridge tab, and the parked chat then resumes by itself).
+// Working chats show their activity phase plus a live view of the tab.
+// The bridge also pings ntfy on every new hold. See
+// server/arenacaptcha_api.go (live.mjpg stream) and
+// BrowserPool.slot_states in arena-bridge/arena_api_server.py.
 
 const BRIDGES = [1, 2, 3] as const;
 
@@ -110,16 +111,122 @@ function ExclaimBadge({ size = "md" }: { size?: "sm" | "md" }) {
   );
 }
 
+function findSeq(buf: Uint8Array, seq: number[]): number {
+  outer: for (let i = 0; i + seq.length <= buf.length; i++) {
+    for (let j = 0; j < seq.length; j++) {
+      if (buf[i + j] !== seq[j]) continue outer;
+    }
+    return i;
+  }
+  return -1;
+}
+
+// Live view of one bridge tab: fetches the MJPEG stream (multipart
+// JPEG frames) with the API token and paints frames to a canvas.
+// interactive renders clicks through to the caller (captcha tabs
+// only); working tabs are view-only so a misclick can never disturb
+// a running answer. Remount (key change) reconnects the stream.
+function LiveView({
+  bridge,
+  slot,
+  interactive,
+  onCanvasClick,
+}: {
+  bridge: number;
+  slot: number;
+  interactive: boolean;
+  onCanvasClick?: (e: React.MouseEvent<HTMLCanvasElement>) => void;
+}) {
+  const canvasRef = React.useRef<HTMLCanvasElement>(null);
+  const [status, setStatus] = React.useState<"loading" | "live" | "error">("loading");
+
+  React.useEffect(() => {
+    const ctrl = new AbortController();
+    let cancelled = false;
+    void (async () => {
+      try {
+        const resp = await api.arenaCaptchaLive(bridge, slot, ctrl.signal);
+        if (!resp.ok || !resp.body) throw new Error(`live status ${resp.status}`);
+        const reader = resp.body.getReader();
+        const decoder = new TextDecoder();
+        let buf = new Uint8Array(0);
+        for (;;) {
+          const { done, value } = await reader.read();
+          if (done) break;
+          const merged = new Uint8Array(buf.length + value.length);
+          merged.set(buf);
+          merged.set(value, buf.length);
+          buf = merged;
+          for (;;) {
+            const hEnd = findSeq(buf, [13, 10, 13, 10]);
+            if (hEnd < 0) break;
+            const header = decoder.decode(buf.slice(0, hEnd));
+            const m = /Content-Length:\s*(\d+)/i.exec(header);
+            if (!m) {
+              buf = buf.slice(hEnd + 4);
+              continue;
+            }
+            const len = Number(m[1]);
+            const start = hEnd + 4;
+            if (buf.length < start + len) break;
+            const frame = buf.slice(start, start + len);
+            buf = buf.slice(start + len);
+            const canvas = canvasRef.current;
+            if (!canvas || cancelled) continue;
+            const bmp = await createImageBitmap(new Blob([frame], { type: "image/jpeg" }));
+            canvas.width = bmp.width;
+            canvas.height = bmp.height;
+            const ctx = canvas.getContext("2d");
+            if (ctx) ctx.drawImage(bmp, 0, 0);
+            bmp.close();
+            if (!cancelled) setStatus("live");
+          }
+        }
+        if (!cancelled) setStatus((prev) => (prev === "live" ? prev : "error"));
+      } catch {
+        if (!cancelled) setStatus("error");
+      }
+    })();
+    return () => {
+      cancelled = true;
+      ctrl.abort();
+    };
+  }, [bridge, slot]);
+
+  return (
+    <div>
+      <canvas
+        ref={canvasRef}
+        onClick={onCanvasClick}
+        className={cn(
+          "max-w-full rounded border",
+          interactive ? "cursor-crosshair" : "cursor-default",
+          status !== "live" && "hidden",
+        )}
+      />
+      {status !== "live" && (
+        <div className="flex items-center gap-2 rounded border p-6 text-muted-foreground text-sm">
+          {status === "loading" ? (
+            <>
+              <Loader2Icon className="size-4 animate-spin" />
+              {t("Loading live view…")}
+            </>
+          ) : (
+            <span>{t("Live view unavailable — press Refresh to reconnect.")}</span>
+          )}
+        </div>
+      )}
+    </div>
+  );
+}
+
 export function ArenaCaptchaPanel() {
   const [states, setStates] = React.useState<Partial<Record<number, ArenaCaptchaState>>>({});
   const [down, setDown] = React.useState<Record<number, boolean>>({});
   const [bridge, setBridge] = React.useState<number>(1);
   const [viewSlot, setViewSlot] = React.useState<number | null>(null);
-  const [shots, setShots] = React.useState<Record<string, string>>({});
-  const [shotTick, setShotTick] = React.useState<Record<string, number>>({});
+  const [liveNonce, setLiveNonce] = React.useState<Record<string, number>>({});
   const [busy, setBusy] = React.useState<Record<string, boolean>>({});
-  const shotsRef = React.useRef(shots);
-  shotsRef.current = shots;
   const lastAutoKey = React.useRef("");
 
   const slots = normalizeSlots(states[bridge]);
@@ -133,12 +240,6 @@ export function ArenaCaptchaPanel() {
   );
   const selected = states[bridge];
   const viewTarget = busySlots.find((s) => s.slot === viewSlot) ?? busySlots[0] ?? null;
-  // Screenshots to maintain: every captcha slot plus the viewed
-  // working slot. Held in a ref (read by the fetch/refresh effects)
-  // so a fresh array identity per render does not reset the effects.
-  const shotTargetsRef = React.useRef<PanelSlot[]>([]);
-  shotTargetsRef.current = [...captchaSlots, ...(viewTarget ? [viewTarget] : [])];
-  const _shotKey = shotTargetsRef.current.map((s) => `${bridge}:${s.slot}`).join(",");
 
   // Poll bridge state on all bridges.
   React.useEffect(() => {
@@ -183,76 +284,10 @@ export function ArenaCaptchaPanel() {
     }
   }, [states, bridge]);
 
-  // Signature of the last screenshot fetched per slot: a state poll
-  // re-runs the fetch effect every 3s, but only a changed signature
-  // (new chat/hold, manual refresh, click) actually refetches.
-  const shotSigs = React.useRef<Record<string, string>>({});
-
-  // (Re)fetch screenshots for captcha slots + the viewed working slot
-  // whenever the target set or a slot's refresh tick changes.
-  React.useEffect(() => {
-    if (MOCK) return;
-    let live = true;
-    for (const s of shotTargetsRef.current) {
-      const key = `${bridge}:${s.slot}`;
-      const sig = `${s.since ?? 0}:${shotTick[key] ?? 0}`;
-      if (shotSigs.current[key] === sig) continue;
-      shotSigs.current[key] = sig;
-      void api
-        .arenaCaptchaScreenshot(bridge, s.slot)
-        .then((blob) => {
-          const url = URL.createObjectURL(blob);
-          if (!live) {
-            URL.revokeObjectURL(url);
-            return;
-          }
-          setShots((prev) => {
-            const old = prev[key];
-            if (old) URL.revokeObjectURL(old);
-            return { ...prev, [key]: url };
-          });
-        })
-        .catch(() => {
-          // Keep the previous screenshot; the next refresh retries.
-          delete shotSigs.current[key];
-        });
-    }
-    return () => {
-      live = false;
-    };
-  }, [bridge, shotTick]);
-
-  // Periodically refresh visible screenshots so page changes show
-  // through. The slot list is read via ref so the interval is not
-  // reset by every 3s state poll.
-  React.useEffect(() => {
-    if (MOCK) return;
-    const iv = setInterval(() => {
-      const list = shotTargetsRef.current.map((s) => s.slot);
-      if (list.length === 0) return;
-      setShotTick((prev) => {
-        const next = { ...prev };
-        for (const slot of list) {
-          const key = `${bridge}:${slot}`;
-          next[key] = (next[key] ?? 0) + 1;
-        }
-        return next;
-      });
-    }, 10000);
-    return () => clearInterval(iv);
-  }, [bridge]);
-
-  // Release object URLs on unmount.
-  React.useEffect(
-    () => () => {
-      for (const url of Object.values(shotsRef.current)) URL.revokeObjectURL(url);
-    },
-    [],
-  );
-
+  // Reconnect a slot's live stream (Refresh button, post-click).
   const refreshSlot = (slot: number) => {
     const key = `${bridge}:${slot}`;
-    setShotTick((p) => ({ ...p, [key]: (p[key] ?? 0) + 1 }));
+    setLiveNonce((p) => ({ ...p, [key]: (p[key] ?? 0) + 1 }));
   };
 
   const switchBridge = (b: number) => {
@@ -269,28 +304,24 @@ export function ArenaCaptchaPanel() {
     }
   };
 
-  const onShotClick = (
-    e: React.MouseEvent<HTMLImageElement>,
-    slot: number,
-    viewport: { w: number; h: number } | null | undefined,
-  ) => {
-    // Clicks only ever land on captcha tabs — never disturb a chat
-    // that is mid-generation.
-    if (!slots.find((s) => s.slot === slot)?.captcha) return;
-    const img = e.currentTarget;
-    const rect = img.getBoundingClientRect();
+  // Clicks only ever land on captcha tabs — never disturb a chat
+  // that is mid-generation.
+  const onViewClick = (e: React.MouseEvent<HTMLCanvasElement>, s: PanelSlot) => {
+    if (!s.captcha) return;
+    const canvas = e.currentTarget;
+    const rect = canvas.getBoundingClientRect();
     if (!rect.width || !rect.height) return;
-    const key = `${bridge}:${slot}`;
-    const w = viewport?.w || img.naturalWidth || 1280;
-    const h = viewport?.h || img.naturalHeight || 900;
+    const key = `${bridge}:${s.slot}`;
+    const w = s.viewport?.w || canvas.width || 1280;
+    const h = s.viewport?.h || canvas.height || 900;
     const x = Math.round(((e.clientX - rect.left) / rect.width) * w);
     const y = Math.round(((e.clientY - rect.top) / rect.height) * h);
     setBusy((p) => ({ ...p, [key]: true }));
     void api
-      .arenaCaptchaClick(bridge, slot, x, y)
+      .arenaCaptchaClick(bridge, s.slot, x, y)
       .then(() => {
-        // Give the page a moment to react, then show the new screenshot.
-        setTimeout(() => refreshSlot(slot), 900);
+        // Give the page a moment to react, then show the new view.
+        setTimeout(() => refreshSlot(s.slot), 900);
       })
       .catch(() => {
         // The 3s state poll surfaces persistent problems.
@@ -300,7 +331,6 @@ export function ArenaCaptchaPanel() {
 
   const slotCard = (s: PanelSlot, mode: "captcha" | "live") => {
     const key = `${bridge}:${s.slot}`;
-    const src = shots[key];
     const isBusy = busy[key];
     const isCaptcha = mode === "captcha";
     let sinceText: string | null = null;
@@ -311,41 +341,12 @@ export function ArenaCaptchaPanel() {
     }
     const caption = isCaptcha
       ? t(
-          "Click the checkbox or challenge tiles in the screenshot — each click lands in the real bridge tab. Use Refresh if the page changed.",
+          "Click the checkbox or challenge tiles in the live view — each click lands in the real bridge tab. Use Refresh if the page changed.",
         )
       : t(
           "Live view of the working tab (bridge {bridge} · slot {slot}). Clicks are only sent on captcha tabs so a running answer is not disturbed.",
           { bridge, slot: s.slot },
         );
-    let shot: React.ReactNode;
-    if (!src) {
-      shot = (
-        <div className="flex items-center gap-2 rounded border p-6 text-muted-foreground text-sm">
-          <Loader2Icon className="size-4 animate-spin" />
-          {t("Loading screenshot…")}
-        </div>
-      );
-    } else if (isCaptcha) {
-      shot = (
-        <>
-          {/* biome-ignore lint/performance/noImgElement: a live bridge-tab screenshot served from an object URL, not a static asset. */}
-          {/* biome-ignore lint/a11y/useKeyWithClickEvents: mouse coordinates are the input surface for the remote tab; there is no keyboard equivalent. */}
-          <img
-            src={src}
-            alt={t("Held Arena tab screenshot")}
-            className="max-w-full cursor-crosshair rounded border"
-            onClick={(e) => onShotClick(e, s.slot, s.viewport)}
-          />
-        </>
-      );
-    } else {
-      shot = (
-        <>
-          {/* biome-ignore lint/performance/noImgElement: a live bridge-tab screenshot served from an object URL, not a static asset. */}
-          <img src={src} alt={t("Live working tab screenshot")} className="max-w-full rounded border" />
-        </>
-      );
-    }
     return (
       <div key={s.slot} className={cn("rounded-md border p-3", isCaptcha && "border-red-500/60")}>
         <div className="mb-2 flex flex-wrap items-center gap-2">
@@ -369,7 +370,13 @@ export function ArenaCaptchaPanel() {
             {t("Refresh")}
           </Button>
         </div>
-        {shot}
+        <LiveView
+          key={`${bridge}:${s.slot}:${liveNonce[key] ?? 0}`}
+          bridge={bridge}
+          slot={s.slot}
+          interactive={isCaptcha}
+          onCanvasClick={isCaptcha ? (e) => onViewClick(e, s) : undefined}
+        />
         <p className="mt-2 text-muted-foreground text-xs">{caption}</p>
       </div>
     );
