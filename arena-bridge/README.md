@@ -78,11 +78,16 @@ planning falls back to the pool — just re-seed.
 | `GET /health` | liveness (no auth) |
 | `GET /health/deep` | browser alive + current page (auth required) |
 | `GET /metrics` | request/error counters by code + pool snapshot (auth required) |
+| `GET /captcha/state` | slots parked on a Security Verification hold (auth required) |
+| `GET /captcha/screenshot.jpg?slot=N` | live JPEG of a held tab (auth required) |
+| `POST /captcha/click` | `{"slot", "x", "y"}` trusted click in a held tab (auth required) |
 
 Upstream failures are mapped to typed OpenAI-style errors so ARTEX's
 pool/breaker can react correctly: `503 slots_busy`, `504 upstream_timeout`,
 `429 rate_limit_exceeded`, `401 session_expired`, `502
-arena_navigation_failed` / `arena_ui_changed`, `503 browser_unavailable`
+arena_navigation_failed` / `arena_ui_changed`, `503 browser_unavailable`,
+`503 security_check_required` (after the captcha hold expires), `502
+arena_generation_error`, `504 arena_no_progress`
 (retryable ones carry `Retry-After`).
 | `GET /ui` | web playground (paste the API key in the sidebar) |
 
@@ -131,6 +136,8 @@ list is `GET /v1/models`.
 | `ARENA_BRIDGE_PORT` | `8799` | HTTP port when `--port` absent |
 | `ARENA_CHAT_TIMEOUT` | `600` | seconds to wait for one Arena answer |
 | `ARENA_NO_PROGRESS_TIMEOUT` | `60` | abort a send with no generating/answer progress for this long (0 = off); actively generating answers still get `ARENA_CHAT_TIMEOUT` |
+| `ARENA_CAPTCHA_WAIT` | `180` | park a chat that hits Arena's Security Verification check for in-tab solving (0 = fail fast); the screenshot/click surface above is proxied by ARTEX at `/api/arena-captcha/*` (bridges 1–3) so the operator can solve it from the panel; generation resumes when the check clears |
+| `ARENA_CAPTCHA_SOLVER_URL` / `_MODEL` / `_KEY` | — | optional OpenAI-compatible vision endpoint asked for captcha click points from screenshots (e.g. a leftover SandBase/TokenHarbor profile); unset = manual solving only |
 | `ARENA_SLOT_WAIT_TIMEOUT` | `ARENA_CHAT_TIMEOUT+120` | seconds to wait for a free slot before `503 slots_busy` |
 | `ARENA_BROWSER_SLOTS` | `5` | parallel Arena tabs in the one Chromium (1–32) |
 | `DISPLAY` | `:99` | X display for headed Chromium |

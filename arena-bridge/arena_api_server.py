@@ -26,6 +26,12 @@ Configuration via environment (all optional):
     ARENA_NO_PROGRESS_TIMEOUT  abort when no generating/answer progress is
                          seen for this many seconds (default 60; 0 = off).
                          Actively-generating long answers are unaffected.
+    ARENA_CAPTCHA_WAIT   seconds to park a request on a Security
+                         Verification check for in-tab solving before
+                         failing (default 180; 0 = fail fast)
+    ARENA_CAPTCHA_SOLVER_URL/_MODEL/_KEY  optional OpenAI-compatible
+                         vision endpoint that suggests captcha click
+                         points from screenshots (unset = manual only)
     ARENA_SLOT_WAIT_TIMEOUT seconds to wait for a free browser slot
                          (default: ARENA_CHAT_TIMEOUT + 120)
     ARENA_BROWSER_SLOTS  parallel tabs in the one Chromium (default 5)
@@ -37,7 +43,7 @@ Endpoints:
     GET  /v1/models             model ids exposed by the Arena model picker
     GET  /health                {"ok": true, ...}
 """
-import argparse, hmac, inspect, json, os, queue, re, secrets, subprocess, sys, threading, time, urllib.request, uuid
+import argparse, base64, hmac, inspect, json, os, queue, re, secrets, subprocess, sys, threading, time, urllib.error, urllib.parse, urllib.request, uuid
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 # websockets is imported lazily inside ArenaBrowser.ensure: the HTTP layer
@@ -101,6 +107,13 @@ CHAT_TIMEOUT = _int_env("ARENA_CHAT_TIMEOUT", "600")
 # genuinely generating answer keeps the watchdog fed via the Stop
 # button / growing text, so long answers still get CHAT_TIMEOUT.
 NO_PROGRESS_TIMEOUT = _int_env("ARENA_NO_PROGRESS_TIMEOUT", "60")
+# CAPTCHA hold: when Arena shows a Security Verification check, park the
+# request (tab stays open) for up to this many seconds so the check can
+# be solved in the tab itself — by the operator through ARTEX's browser
+# captcha surface (GET /captcha/state, GET /captcha/screenshot.jpg,
+# POST /captcha/click; proxied by ARTEX at /api/arena-captcha/*) or by
+# the optional vision-LLM solver below. 0 disables the hold (fail fast).
+CAPTCHA_WAIT = _int_env("ARENA_CAPTCHA_WAIT", "180")
 SLOT_WAIT_TIMEOUT = _int_env("ARENA_SLOT_WAIT_TIMEOUT", str(CHAT_TIMEOUT + 120))
 # Hard ceiling for tabs in ONE Chromium process. The compose default of 20
 # is honored; beyond ~32 tabs a single Chromium becomes the fragile part,
@@ -117,6 +130,9 @@ _METRICS = {
     "streaming_requests": 0,
     "tool_requests": 0,
     "errors": 0,
+    "captcha_holds": 0,
+    "captcha_solver_attempts": 0,
+    "captcha_solver_clicks": 0,
     "by_error_code": {},
 }
 _METRICS_LOCK = threading.Lock()
@@ -299,6 +315,62 @@ class Chromium:
         return None
 
 
+def _parse_solver_coords(text):
+    """Parse {"x":..,"y":..} fractions (or 0..1000) from a solver reply."""
+    m = re.search(r'"x"\s*:\s*(-?[0-9]*\.?[0-9]+)\s*,\s*"y"\s*:\s*(-?[0-9]*\.?[0-9]+)', text or "")
+    if not m:
+        return None
+    x, y = float(m.group(1)), float(m.group(2))
+    if 0 <= x <= 1 and 0 <= y <= 1:
+        return x, y
+    if 1 < x <= 1000 and 1 < y <= 1000:
+        return x / 1000.0, y / 1000.0
+    return None
+
+
+def _solver_click_point(jpeg_bytes):
+    """Ask the configured vision LLM where to click for the captcha.
+
+    ARENA_CAPTCHA_SOLVER_URL is an OpenAI-compatible chat-completions
+    endpoint (e.g. a leftover SandBase/TokenHarbor profile's /v1/chat/
+    completions URL); ARENA_CAPTCHA_SOLVER_MODEL/_KEY authenticate it.
+    Unset URL (the default) disables the solver — holds still work for
+    manual operator solving. Returns (fx, fy) fractions or None.
+    """
+    url = (os.environ.get("ARENA_CAPTCHA_SOLVER_URL") or "").strip()
+    if not url or not jpeg_bytes:
+        return None
+    model = (os.environ.get("ARENA_CAPTCHA_SOLVER_MODEL") or "").strip()
+    key = (os.environ.get("ARENA_CAPTCHA_SOLVER_KEY") or "").strip()
+    payload = {
+        "model": model or "default",
+        "messages": [{"role": "user", "content": [
+            {"type": "text", "text": (
+                "This screenshot shows a web page with a CAPTCHA/security check "
+                "(for example an 'I'm not a robot' checkbox or an image challenge). "
+                "Reply with JSON only, no other text: {\"x\": <0..1>, \"y\": <0..1>} "
+                "giving the center of the element a human should click first "
+                "(the checkbox if present), as fractions of the image width/height.")},
+            {"type": "image_url", "image_url": {
+                "url": "data:image/jpeg;base64," + base64.b64encode(jpeg_bytes).decode()}},
+        ]}],
+        "stream": False,
+    }
+    headers = {"Content-Type": "application/json"}
+    if key:
+        headers["Authorization"] = "Bearer " + key
+    req = urllib.request.Request(url, data=json.dumps(payload).encode(),
+                                 headers=headers, method="POST")
+    try:
+        with urllib.request.urlopen(req, timeout=25) as r:
+            body = json.loads(r.read().decode(errors="replace"))
+        text = body["choices"][0]["message"]["content"]
+        return _parse_solver_coords(text if isinstance(text, str) else json.dumps(text))
+    except Exception as e:
+        print(f"[captcha-solver] failed: {type(e).__name__}: {str(e)[:160]}", flush=True)
+        return None
+
+
 class ArenaBrowser:
     """One pool slot: a single Arena tab driven over its own CDP websocket.
 
@@ -313,6 +385,15 @@ class ArenaBrowser:
         self.target_id = None
         self.ws = None
         self._id = 0
+        self.slot_index = None
+        # CAPTCHA-hold state (surfaced via GET /captcha/state).
+        self.captcha_required = False
+        self.captcha_since = None
+        self.captcha_screenshot_path = None
+        self.captcha_viewport = None
+        self._captcha_last_shot = 0.0
+        self._captcha_last_solver = 0.0
+        self._captcha_solver_tries = 0
 
     def ensure(self):
         if self.ws is not None:
@@ -353,12 +434,74 @@ class ArenaBrowser:
                 pass
         target_id, self.target_id = self.target_id, None
         self._id = 0
+        self.captcha_required = False
+        self.captcha_since = None
+        self.captcha_screenshot_path = None
+        self.captcha_viewport = None
+        self._captcha_last_shot = 0.0
+        self._captcha_last_solver = 0.0
+        self._captcha_solver_tries = 0
         close = getattr(getattr(self, "chromium", None), "close_target", None)
         if callable(close):
             try:
                 close(target_id)
             except Exception:
                 pass
+
+    def capture_screenshot_bytes(self):
+        """JPEG screenshot of this slot's tab; also saved under <profile>/captcha/."""
+        r = self.send("Page.captureScreenshot", format="jpeg", quality=70)
+        data = r.get("data") if isinstance(r, dict) else None
+        if not data:
+            raise BrowserError("captureScreenshot returned no data")
+        raw = base64.b64decode(data)
+        try:
+            vp = json.loads(self.eval(
+                "JSON.stringify({w: window.innerWidth, h: window.innerHeight})") or "{}")
+            if vp.get("w") and vp.get("h"):
+                self.captcha_viewport = {"w": int(vp["w"]), "h": int(vp["h"])}
+        except Exception:
+            pass
+        try:
+            d = os.path.join(PROFILE_PARENT, "captcha")
+            os.makedirs(d, exist_ok=True)
+            name = f"slot-{self.slot_index if self.slot_index is not None else 'x'}-{int(time.time())}.jpg"
+            with open(os.path.join(d, name), "wb") as f:
+                f.write(raw)
+            self.captcha_screenshot_path = os.path.join(d, name)
+        except Exception:
+            pass
+        return raw
+
+    def dispatch_click(self, x, y):
+        """Trusted CDP mouse click at CSS pixels in this tab's viewport."""
+        for t in ("mousePressed", "mouseReleased"):
+            self.send("Input.dispatchMouseEvent", type=t, x=float(x), y=float(y),
+                      button="left", clickCount=1)
+
+    def _captcha_refresh(self):
+        """Screenshot the held tab (+ optional vision-LLM solver click)."""
+        self._captcha_last_shot = time.time()
+        try:
+            raw = self.capture_screenshot_bytes()
+        except Exception as e:
+            print(f"[captcha] screenshot failed: {type(e).__name__}: {str(e)[:160]}", flush=True)
+            return
+        now = time.time()
+        if now - self._captcha_last_solver >= 20 and self._captcha_solver_tries < 4:
+            self._captcha_last_solver = now
+            self._captcha_solver_tries += 1
+            _metric_inc("captcha_solver_attempts")
+            pt = _solver_click_point(raw)
+            if pt:
+                vp = self.captcha_viewport or {"w": 1280, "h": 900}
+                x, y = pt[0] * vp["w"], pt[1] * vp["h"]
+                try:
+                    self.dispatch_click(x, y)
+                    _metric_inc("captcha_solver_clicks")
+                    print(f"[captcha-solver] clicked ({x:.0f}, {y:.0f}) on slot {getattr(self, 'slot_index', None)}", flush=True)
+                except Exception as e:
+                    print(f"[captcha-solver] click failed: {type(e).__name__}: {str(e)[:160]}", flush=True)
 
     def send(self, method, **params):
         self._id += 1
@@ -586,6 +729,7 @@ class ArenaBrowser:
         saw_stop = False
         err_streak = 0
         lock_streak = 0
+        captcha_until = None
         progress_deadline = (start + NO_PROGRESS_TIMEOUT) if NO_PROGRESS_TIMEOUT > 0 else None
         stable = 0
         last_sig = None
@@ -610,15 +754,66 @@ class ArenaBrowser:
                 if NO_PROGRESS_TIMEOUT > 0:
                     progress_deadline = start + NO_PROGRESS_TIMEOUT
                 continue
-            # Fail fast on Arena-side blocks instead of burning the whole
-            # answer timeout: a Security Verification (captcha) modal or a
-            # generation-error/rate-limit notice means no answer is coming.
+            # Arena-side blocks: a Security Verification (captcha) modal
+            # parks the request in a hold (tab stays open) so the check
+            # can be solved in-tab — by the operator via ARTEX's browser
+            # captcha surface or the vision-LLM solver — instead of
+            # discarding the tab; generation-error/rate-limit notices
+            # fail fast below (no answer is coming for those).
             if state.get("lock"):
                 lock_streak += 1
                 if lock_streak >= 2:
-                    raise BrowserError(f"arena security verification required: {state.get('lock')}")
+                    if CAPTCHA_WAIT <= 0:
+                        raise BrowserError(f"arena security verification required: {state.get('lock')}")
+                    now = time.time()
+                    if captcha_until is None:
+                        captcha_until = now + CAPTCHA_WAIT
+                        self.captcha_required = True
+                        self.captcha_since = now
+                        self._captcha_solver_tries = 0
+                        self._captcha_last_solver = 0.0
+                        _metric_inc("captcha_holds")
+                        print(f"[captcha] hold slot={getattr(self, 'slot_index', None)} up to {CAPTCHA_WAIT}s; lock={state.get('lock')!r}", flush=True)
+                        self._captcha_refresh()
+                    if now > captcha_until:
+                        shot = getattr(self, "captcha_screenshot_path", None) or ""
+                        self.captcha_required = False
+                        self.captcha_since = None
+                        raise BrowserError(
+                            f"arena security verification required: {state.get('lock')} "
+                            f"(captcha hold expired after {CAPTCHA_WAIT}s; screenshot={shot})")
+                    if now - getattr(self, "_captcha_last_shot", 0.0) >= 15:
+                        self._captcha_refresh()
+                    # A human/solver may be working on the check: feed the
+                    # watchdog so only the hold expiry bounds this wait.
+                    if NO_PROGRESS_TIMEOUT > 0:
+                        progress_deadline = now + NO_PROGRESS_TIMEOUT
+                    time.sleep(1.0)
+                    continue
             else:
                 lock_streak = 0
+                if captcha_until is not None:
+                    captcha_until = None
+                    self.captcha_required = False
+                    self.captcha_since = None
+                    print(f"[captcha] cleared on slot={getattr(self, 'slot_index', None)}", flush=True)
+                    # Generation gets its own full window after the solve.
+                    start = time.time()
+                    if NO_PROGRESS_TIMEOUT > 0:
+                        progress_deadline = start + NO_PROGRESS_TIMEOUT
+                    err_streak = 0
+                    # If the prompt is still sitting in the editor (Arena
+                    # did not auto-submit after the check), resend it once.
+                    try:
+                        self.eval("""(() => {
+                            const ed = document.querySelector('[contenteditable=true]');
+                            if (ed && (ed.innerText||'').trim()) {
+                                const b = document.querySelector('button[aria-label="Send message"]');
+                                if (b && !b.disabled) b.click();
+                            }
+                        })()""")
+                    except Exception:
+                        pass
             err_txt = state.get("err") or ""
             if err_txt and not self._assistant_answer(state)[0]:
                 err_streak += 1
@@ -1028,6 +1223,10 @@ class BrowserPool:
                 return
             for i in range(self.n):
                 slot = self._factory(i)
+                try:
+                    slot.slot_index = i
+                except Exception:
+                    pass
                 self._slots.append(slot)
                 self._idle.put(slot)
             self._ready = True
@@ -1071,6 +1270,43 @@ class BrowserPool:
             "chat_timeout_s": CHAT_TIMEOUT,
             "slot_wait_timeout_s": SLOT_WAIT_TIMEOUT,
         }
+
+    def _slot_at(self, idx):
+        self._ensure_slots()
+        try:
+            idx = int(idx)
+        except (TypeError, ValueError):
+            raise BrowserError(f"invalid slot {idx!r}")
+        if idx < 0 or idx >= len(self._slots):
+            raise BrowserError(f"slot {idx} out of range (0..{len(self._slots) - 1})")
+        return self._slots[idx]
+
+    def captcha_states(self):
+        """Snapshot of slots currently parked on a Security Verification hold."""
+        self._ensure_slots()
+        out = []
+        for i, slot in enumerate(self._slots):
+            if getattr(slot, "captcha_required", False):
+                out.append({
+                    "slot": i,
+                    "since": getattr(slot, "captcha_since", None),
+                    "screenshot": getattr(slot, "captcha_screenshot_path", None),
+                    "viewport": getattr(slot, "captcha_viewport", None),
+                })
+        return {
+            "captcha_required": len(out),
+            "slots": out,
+            "wait_s": CAPTCHA_WAIT,
+            "solver_configured": bool(os.environ.get("ARENA_CAPTCHA_SOLVER_URL")),
+        }
+
+    def captcha_screenshot(self, idx):
+        return self._slot_at(idx).capture_screenshot_bytes()
+
+    def captcha_click(self, idx, x, y):
+        slot = self._slot_at(idx)
+        slot.dispatch_click(float(x), float(y))
+        return {"slot": int(idx), "x": float(x), "y": float(y)}
 
     def health(self):
         self._ensure_slots()
@@ -1313,6 +1549,36 @@ def make_handler(browser: BrowserPool, api_key: str):
                         snap["pool_error"] = str(e)
                 self._send(200, snap)
                 return
+            if path == "/captcha/state":
+                if not self._require_auth():
+                    return
+                try:
+                    self._send(200, browser.captcha_states())
+                except AttributeError:
+                    self._send(501, {"error": {"message": "captcha endpoints not available on this browser object"}})
+                except Exception as e:
+                    self._send(500, {"error": {"message": str(e)}})
+                return
+            if path == "/captcha/screenshot.jpg":
+                if not self._require_auth():
+                    return
+                qs = urllib.parse.parse_qs(urllib.parse.urlsplit(self.path).query)
+                try:
+                    slot = int((qs.get("slot") or ["0"])[0])
+                except Exception:
+                    slot = 0
+                try:
+                    data = browser.captcha_screenshot(slot)
+                except Exception as e:
+                    self._send(500, {"error": {"message": str(e)}})
+                    return
+                self.send_response(200)
+                self.send_header("Content-Type", "image/jpeg")
+                self.send_header("Content-Length", str(len(data)))
+                self.send_header("Cache-Control", "no-store")
+                self.end_headers()
+                self.wfile.write(data)
+                return
             if path in ("/v1/models", "/models"):
                 if not self._require_auth():
                     return
@@ -1338,6 +1604,15 @@ def make_handler(browser: BrowserPool, api_key: str):
                 body = self._read_json()
             except Exception as e:
                 self._send(400, {"error": {"message": str(e)}})
+                return
+            if path == "/captcha/click":
+                try:
+                    res = browser.captcha_click(body.get("slot", 0),
+                                                  float(body.get("x", 0)),
+                                                  float(body.get("y", 0)))
+                    self._send(200, {"ok": True, **res})
+                except Exception as e:
+                    self._send(500, {"error": {"message": str(e)}})
                 return
             if path == "/ask":
                 prompt = body.get("prompt")
