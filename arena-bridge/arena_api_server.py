@@ -131,6 +131,7 @@ class Chromium:
         self.proc = None
         self._bws = None
         self._bid = 0
+        self._call_lock = threading.RLock()
 
     # ---------- CDP plumbing (browser level) ----------
     def _http_json(self, path):
@@ -172,6 +173,10 @@ class Chromium:
         ], env=env, stdout=open(LOG, "ab"), stderr=subprocess.STDOUT, start_new_session=True)
 
     def _browser_call(self, method, **params):
+        with self._call_lock:
+            return self._browser_call_locked(method, **params)
+
+    def _browser_call_locked(self, method, **params):
         self._bid += 1
         mid = self._bid
         self._bws.send(json.dumps({"id": mid, "method": method, "params": params}))
@@ -186,6 +191,10 @@ class Chromium:
         raise BrowserError(f"{method}: timeout")
 
     def ensure_browser(self):
+        with self._call_lock:
+            return self._ensure_browser_locked()
+
+    def _ensure_browser_locked(self):
         """Launch Chromium if needed and connect the browser-level websocket."""
         if not self._chrome_alive():
             self.launch()
@@ -286,7 +295,7 @@ class ArenaBrowser:
     def js(self, expr):
         return self.eval(expr)
 
-    def goto(self, url, wait_ready_js, timeout=30):
+    def goto(self, url, wait_ready_js, timeout=90):
         self.send("Page.navigate", url=url)
         end = time.time() + timeout
         time.sleep(1.0)

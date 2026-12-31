@@ -163,8 +163,8 @@ services:
       ARENA_API_KEY_FILE: /app/data/arena-bridge/arena_api_key.txt
       ARENA_API_KEY: ${ARENA_API_KEY:-}
       # Parallel Arena tabs in the sidecar's single Chromium (default 5;
-      # 10 matches the ten Arena Worker profiles).
-      ARENA_BROWSER_SLOTS: "10"
+      # 20 matches the twenty Arena Worker profiles).
+      ARENA_BROWSER_SLOTS: "20"
       # Seconds to wait for one Arena answer. Agent turns carry large
       # system/tool prompts and routinely need longer than the old 240s
       # (observed live: answer still generating at 240s -> 502 timeout);
