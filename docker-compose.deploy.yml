@@ -165,6 +165,11 @@ services:
       # Parallel Arena tabs in the sidecar's single Chromium (default 5;
       # 10 matches the ten Arena Worker profiles).
       ARENA_BROWSER_SLOTS: "10"
+      # Seconds to wait for one Arena answer. Agent turns carry large
+      # system/tool prompts and routinely need longer than the old 240s
+      # (observed live: answer still generating at 240s -> 502 timeout);
+      # 600 matches the Arena profiles' request_timeout_seconds.
+      ARENA_CHAT_TIMEOUT: "600"
     volumes:
       - ./data/arena-chrome-profile:/app/data/arena-chrome-profile
       - ./data/arena-bridge:/app/data/arena-bridge
