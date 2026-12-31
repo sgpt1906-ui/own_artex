@@ -31,6 +31,7 @@ import (
 func (s *Server) registerArenaCaptchaRoutes(mux *apiMux) {
 	s.handle(mux, "GET /api/arena-captcha/state", perm.Authenticated, s.arenaCaptchaState)
 	s.handle(mux, "GET /api/arena-captcha/screenshot.jpg", perm.Authenticated, s.arenaCaptchaScreenshot)
+	s.handle(mux, "GET /api/arena-captcha/live.mjpg", perm.Authenticated, s.arenaCaptchaLive)
 	s.handle(mux, "POST /api/arena-captcha/click", perm.Authenticated, s.arenaCaptchaClick)
 }
 
@@ -157,6 +158,66 @@ func (s *Server) arenaCaptchaScreenshot(w http.ResponseWriter, r *http.Request) 
 	w.Header().Set("Cache-Control", "no-store")
 	w.WriteHeader(http.StatusOK)
 	_, _ = w.Write(data)
+}
+
+// arenaCaptchaLive streams one bridge tab as MJPEG (multipart JPEG
+// frames) for the panel's live view. Long-lived: frames are copied
+// through (flushed per chunk) until the client disconnects or the
+// bridge ends the stream — deliberately no request deadline.
+func (s *Server) arenaCaptchaLive(w http.ResponseWriter, r *http.Request) {
+	n := arenaBridgeIndex(r)
+	if n < 1 || n > 3 {
+		writeErr(w, 400, "bridge must be 1, 2 or 3")
+		return
+	}
+	slot := 0
+	if v := strings.TrimSpace(r.URL.Query().Get("slot")); v != "" {
+		if parsed, err := strconv.Atoi(v); err == nil {
+			slot = parsed
+		}
+	}
+	base := arenaBridgeBase(n)
+	ctx, cancel := context.WithCancel(r.Context())
+	defer cancel()
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, base+"/captcha/live.mjpg?slot="+strconv.Itoa(slot), nil)
+	if err != nil {
+		writeErr(w, 502, "arena bridge unreachable: "+err.Error())
+		return
+	}
+	if key := s.arenaBridgeKey(n, base); key != "" {
+		req.Header.Set("Authorization", "Bearer "+key)
+	}
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		writeErr(w, 502, "arena bridge unreachable: "+err.Error())
+		return
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		data, _ := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
+		writeErr(w, 502, "arena bridge live status "+strconv.Itoa(resp.StatusCode)+": "+string(data))
+		return
+	}
+	w.Header().Set("Content-Type", resp.Header.Get("Content-Type"))
+	w.Header().Set("Cache-Control", "no-store")
+	w.Header().Set("X-Accel-Buffering", "no")
+	w.WriteHeader(http.StatusOK)
+	flusher, _ := w.(http.Flusher)
+	buf := make([]byte, 32*1024)
+	for {
+		nr, er := resp.Body.Read(buf)
+		if nr > 0 {
+			if _, ew := w.Write(buf[:nr]); ew != nil {
+				return
+			}
+			if flusher != nil {
+				flusher.Flush()
+			}
+		}
+		if er != nil {
+			return
+		}
+	}
 }
 
 func (s *Server) arenaCaptchaClick(w http.ResponseWriter, r *http.Request) {

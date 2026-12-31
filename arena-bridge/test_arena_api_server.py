@@ -494,6 +494,77 @@ class SlotStatesTest(unittest.TestCase):
         self.assertIsNone(browser.activity_since)
 
 
+class LiveCaptureTest(unittest.TestCase):
+    """capture_frame_bytes + per-slot CDP send serialization."""
+
+    def _bare_browser(self):
+        return srv.ArenaBrowser.__new__(srv.ArenaBrowser)
+
+    def test_capture_frame_bytes_decodes(self):
+        import base64 as _b64
+        browser = self._bare_browser()
+        seen = {}
+
+        def fake_send(method, **params):
+            seen["method"] = method
+            seen["params"] = params
+            return {"data": _b64.b64encode(b"jpeg-bytes").decode()}
+
+        browser.send = fake_send
+        self.assertEqual(browser.capture_frame_bytes(), b"jpeg-bytes")
+        self.assertEqual(seen["method"], "Page.captureScreenshot")
+        self.assertEqual(seen["params"].get("format"), "jpeg")
+
+    def test_capture_frame_bytes_no_data_raises(self):
+        browser = self._bare_browser()
+        browser.send = lambda *a, **k: {}
+        with self.assertRaises(srv.BrowserError):
+            browser.capture_frame_bytes()
+
+    def test_send_serializes_concurrent_calls(self):
+        import json as _json
+        import threading as _t
+        import time as _time
+        browser = self._bare_browser()
+        browser._id = 0
+        release = _t.Event()
+        sent = []
+
+        class _WS:
+            def __init__(self):
+                self.first = True
+
+            def send(self, payload):
+                sent.append(_json.loads(payload))
+
+            def recv(self, timeout=None):
+                if self.first:
+                    self.first = False
+                    release.wait(5)
+                return _json.dumps({"id": sent[-1]["id"], "result": {"ok": True}})
+
+        browser.ws = _WS()
+        results = []
+
+        def call():
+            results.append(browser.send("Page.captureScreenshot"))
+
+        t1 = _t.Thread(target=call)
+        t1.start()
+        _time.sleep(0.3)
+        t2 = _t.Thread(target=call)
+        t2.start()
+        _time.sleep(0.3)
+        # The second call must be blocked on the CDP lock: its payload
+        # has not been written to the shared websocket yet.
+        self.assertEqual(len(sent), 1, sent)
+        release.set()
+        t1.join(5)
+        t2.join(5)
+        self.assertEqual(len(sent), 2)
+        self.assertEqual(results, [{"ok": True}, {"ok": True}])
+
+
 class ChatFailFastTest(unittest.TestCase):
     """chat() must fail fast on Arena-side blocks, not burn the full timeout."""
 

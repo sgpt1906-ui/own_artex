@@ -594,6 +594,10 @@ export const api = {
       slots: arr(s.slots),
       all_slots: Array.isArray(s.all_slots) ? s.all_slots : undefined,
     })),
+  // Live MJPEG stream of one bridge tab (long-lived response; the
+  // panel renders frames to a canvas). Caller owns the AbortSignal.
+  arenaCaptchaLive: (bridge: number, slot: number, signal?: AbortSignal) =>
+    apiFetch(`/arena-captcha/live.mjpg?bridge=${bridge}&slot=${slot}`, { signal }),
   arenaCaptchaClick: (bridge: number, slot: number, x: number, y: number) =>
     post<{ ok: boolean }>("/arena-captcha/click", { bridge, slot, x, y }),
   arenaCaptchaScreenshot: async (bridge: number, slot: number): Promise<Blob> => {

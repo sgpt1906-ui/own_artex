@@ -449,6 +449,7 @@ class ArenaBrowser:
         self.target_id = None
         self.ws = None
         self._id = 0
+        self._cdp_lock = threading.Lock()
         self.slot_index = None
         # CAPTCHA-hold state (surfaced via GET /captcha/state).
         self.captcha_required = False
@@ -548,6 +549,14 @@ class ArenaBrowser:
             pass
         return raw
 
+    def capture_frame_bytes(self):
+        """JPEG of this slot's tab for the live stream (no disk/eval)."""
+        r = self.send("Page.captureScreenshot", format="jpeg", quality=55)
+        data = r.get("data") if isinstance(r, dict) else None
+        if not data:
+            raise BrowserError("captureScreenshot returned no data")
+        return base64.b64decode(data)
+
     def dispatch_click(self, x, y):
         """Trusted CDP mouse click at CSS pixels in this tab's viewport."""
         for t in ("mousePressed", "mouseReleased"):
@@ -579,18 +588,26 @@ class ArenaBrowser:
                     print(f"[captcha-solver] click failed: {type(e).__name__}: {str(e)[:160]}", flush=True)
 
     def send(self, method, **params):
-        self._id += 1
-        mid = self._id
-        self.ws.send(json.dumps({"id": mid, "method": method, "params": params}))
-        deadline = time.time() + 120
-        while time.time() < deadline:
-            raw = self.ws.recv(timeout=max(1, deadline - time.time()))
-            m = json.loads(raw)
-            if m.get("id") == mid:
-                if "error" in m:
-                    raise BrowserError(f"{method}: {m['error']}")
-                return m.get("result", {})
-        raise BrowserError(f"{method}: timeout")
+        # Serialize the request/response cycle: the chat loop and the
+        # live-view/screenshot paths share this one websocket from
+        # different threads, and interleaved send/recv pairs steal
+        # each other's responses (the busy-slot screenshot hang).
+        lock = getattr(self, "_cdp_lock", None)
+        if lock is None:
+            lock = self._cdp_lock = threading.Lock()
+        with lock:
+            self._id += 1
+            mid = self._id
+            self.ws.send(json.dumps({"id": mid, "method": method, "params": params}))
+            deadline = time.time() + 120
+            while time.time() < deadline:
+                raw = self.ws.recv(timeout=max(1, deadline - time.time()))
+                m = json.loads(raw)
+                if m.get("id") == mid:
+                    if "error" in m:
+                        raise BrowserError(f"{method}: {m['error']}")
+                    return m.get("result", {})
+            raise BrowserError(f"{method}: timeout")
 
     def eval(self, expr, await_promise=True):
         r = self.send("Runtime.evaluate", expression=expr, awaitPromise=await_promise,
@@ -1679,6 +1696,7 @@ def make_handler(browser: BrowserPool, api_key: str):
                         "GET /health": "Liveness (no auth)",
                         "GET /health/deep": "Pool/browser health (auth)",
                         "GET /metrics": "Request/error counters + pool snapshot (auth)",
+                        "GET /captcha/live.mjpg": "Live MJPEG view of a slot tab (auth)",
                     },
                 })
                 return
@@ -1734,6 +1752,46 @@ def make_handler(browser: BrowserPool, api_key: str):
                 self.send_header("Cache-Control", "no-store")
                 self.end_headers()
                 self.wfile.write(data)
+                return
+            if path == "/captcha/live.mjpg":
+                if not self._require_auth():
+                    return
+                qs = urllib.parse.parse_qs(urllib.parse.urlsplit(self.path).query)
+                try:
+                    slot = int((qs.get("slot") or ["0"])[0])
+                except Exception:
+                    slot = 0
+                try:
+                    target = browser._slot_at(slot)
+                except Exception as e:
+                    self._send(500, {"error": {"message": str(e)}})
+                    return
+                self.send_response(200)
+                self.send_header("Content-Type", "multipart/x-mixed-replace; boundary=frameboundary")
+                self.send_header("Cache-Control", "no-store")
+                self.end_headers()
+                boundary = b"--frameboundary\r\n"
+                fails = 0
+                while True:
+                    try:
+                        jpeg = target.capture_frame_bytes()
+                        fails = 0
+                    except Exception:
+                        fails += 1
+                        if fails >= 5:
+                            break
+                        time.sleep(0.3)
+                        continue
+                    try:
+                        self.wfile.write(boundary)
+                        self.wfile.write(b"Content-Type: image/jpeg\r\n")
+                        self.wfile.write(b"Content-Length: " + str(len(jpeg)).encode() + b"\r\n\r\n")
+                        self.wfile.write(jpeg)
+                        self.wfile.write(b"\r\n")
+                        self.wfile.flush()
+                    except (BrokenPipeError, ConnectionResetError, OSError):
+                        break
+                    time.sleep(0.3)
                 return
             if path in ("/v1/models", "/models"):
                 if not self._require_auth():
