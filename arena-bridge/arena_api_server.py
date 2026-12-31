@@ -452,6 +452,13 @@ class ArenaBrowser:
         self.captcha_since = None
         self.captcha_screenshot_path = None
         self.captcha_viewport = None
+        # Live activity for the operator panel (GET /captcha/state):
+        # idle | sending | waiting | generating | answering | consent |
+        # captcha | login. Updated during chat(), cleared by reset().
+        self.activity = "idle"
+        self.activity_since = None
+        self.current_model = None
+        self.current_url = None
         self._captcha_last_shot = 0.0
         self._captcha_last_solver = 0.0
         self._captcha_solver_tries = 0
@@ -499,6 +506,10 @@ class ArenaBrowser:
         self.captcha_since = None
         self.captcha_screenshot_path = None
         self.captcha_viewport = None
+        self.activity = "idle"
+        self.activity_since = None
+        self.current_model = None
+        self.current_url = None
         self._captcha_last_shot = 0.0
         self._captcha_last_solver = 0.0
         self._captcha_solver_tries = 0
@@ -751,6 +762,10 @@ class ArenaBrowser:
     def chat(self, prompt, model="Max", timeout=600, on_event=None):
         """Open a fresh Direct chat, select model, send prompt, return (answer, chat_url)."""
         self.ensure()
+        self.activity = "sending"
+        self.activity_since = time.time()
+        self.current_model = model
+        self.current_url = None
         ready_js = "!!document.querySelector('[contenteditable=true]')"
         try:
             self.goto("https://arena.ai/direct", ready_js, timeout=30)
@@ -804,6 +819,20 @@ class ArenaBrowser:
             time.sleep(0.4)
             state = self._transcript_state()
             self._dismiss_overlays()
+            # Operator-panel activity (see BrowserPool.slot_states).
+            if state.get("lock"):
+                self.activity = "captcha"
+            elif state.get("login") and not saw_stop:
+                self.activity = "login"
+            elif state.get("agree"):
+                self.activity = "consent"
+            elif state.get("stop"):
+                self.activity = "generating"
+            elif self._assistant_answer(state)[0]:
+                self.activity = "answering"
+            elif self.activity != "sending":
+                self.activity = "waiting"
+            self.current_url = state.get("url") or self.current_url
             if state.get("agree") and not state.get("lock"):
                 # Lock takes precedence: a Security Verification modal
                 # also shows an Agree button, and consuming polls here
@@ -960,7 +989,11 @@ class ArenaBrowser:
             except Exception:
                 pass
             raise BrowserError(f"timed out waiting for answer after {timeout}s; stop={state.get('stop') if state else '?'} tail={tail[:200]!r}")
+        self.activity = "idle"
+        self.activity_since = None
         chat_url = state.get("url") or ""
+        if chat_url:
+            self.current_url = chat_url
         return answer.strip(), chat_url
 
 
@@ -1354,6 +1387,11 @@ class BrowserPool:
                     pass
             raise
         finally:
+            try:
+                slot.activity = "idle"
+                slot.activity_since = None
+            except Exception:
+                pass
             self._idle.put(slot)
 
     def stats(self):
@@ -1379,21 +1417,38 @@ class BrowserPool:
             raise BrowserError(f"slot {idx} out of range (0..{len(self._slots) - 1})")
         return self._slots[idx]
 
-    def captcha_states(self):
-        """Snapshot of slots currently parked on a Security Verification hold."""
+    def slot_states(self):
+        """Every slot with its live activity, for the operator panel."""
         self._ensure_slots()
         out = []
         for i, slot in enumerate(self._slots):
-            if getattr(slot, "captcha_required", False):
-                out.append({
-                    "slot": i,
-                    "since": getattr(slot, "captcha_since", None),
-                    "screenshot": getattr(slot, "captcha_screenshot_path", None),
-                    "viewport": getattr(slot, "captcha_viewport", None),
-                })
+            cap = bool(getattr(slot, "captcha_required", False))
+            act = getattr(slot, "activity", "idle") or "idle"
+            if cap:
+                act = "captcha"
+            out.append({
+                "slot": i,
+                "activity": act,
+                "busy": act != "idle",
+                "since": (getattr(slot, "captcha_since", None) if cap
+                          else getattr(slot, "activity_since", None)),
+                "captcha_required": cap,
+                "model": getattr(slot, "current_model", None),
+                "url": getattr(slot, "current_url", None),
+                "screenshot": getattr(slot, "captcha_screenshot_path", None),
+                "viewport": getattr(slot, "captcha_viewport", None),
+            })
+        return out
+
+    def captcha_states(self):
+        """Captcha holds (compat shape) + every slot's live activity."""
+        all_slots = self.slot_states()
+        held = [s for s in all_slots if s["captcha_required"]]
         return {
-            "captcha_required": len(out),
-            "slots": out,
+            "captcha_required": len(held),
+            "slots": held,
+            "all_slots": all_slots,
+            "busy": sum(1 for s in all_slots if s["busy"]),
             "wait_s": CAPTCHA_WAIT,
             "solver_configured": bool(os.environ.get("ARENA_CAPTCHA_SOLVER_URL")),
         }
