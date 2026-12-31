@@ -455,8 +455,14 @@ class ArenaBrowser:
     def chat(self, prompt, model="Max", timeout=600, on_event=None):
         """Open a fresh Direct chat, select model, send prompt, return (answer, chat_url)."""
         self.ensure()
-        self.goto("https://arena.ai/direct",
-                  "!!document.querySelector('[contenteditable=true]')")
+        ready_js = "!!document.querySelector('[contenteditable=true]')"
+        try:
+            self.goto("https://arena.ai/direct", ready_js, timeout=30)
+        except BrowserError:
+            # The onboarding/promo overlay can keep the composer from
+            # mounting at all; dismiss it and navigate once more.
+            self._dismiss_overlays()
+            self.goto("https://arena.ai/direct", ready_js)
         time.sleep(0.6)
         self._dismiss_overlays()
         # logged-in check
