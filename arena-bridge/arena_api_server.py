@@ -466,6 +466,9 @@ class ArenaBrowser:
         self._captcha_last_shot = 0.0
         self._captcha_last_solver = 0.0
         self._captcha_solver_tries = 0
+        # Last completed turn {messages, assistant, url, tools_flow} for
+        # same-thread continuation; cleared by reset().
+        self._cont = None
 
     def ensure(self):
         if self.ws is not None:
@@ -517,6 +520,7 @@ class ArenaBrowser:
         self._captcha_last_shot = 0.0
         self._captcha_last_solver = 0.0
         self._captcha_solver_tries = 0
+        self._cont = None
         close = getattr(getattr(self, "chromium", None), "close_target", None)
         if callable(close):
             try:
@@ -806,21 +810,44 @@ class ArenaBrowser:
                 return
             time.sleep(0.7)
 
-    def chat(self, prompt, model="Max", timeout=600, on_event=None):
-        """Open a fresh Direct chat, select model, send prompt, return (answer, chat_url)."""
+    def chat(self, prompt, model="Max", timeout=600, on_event=None,
+             messages=None, tools_flow=False):
+        """Send one turn and return (answer, chat_url).
+
+        Fresh Direct chat normally; but when `messages` continues this
+        slot's last completed turn (ARTEX resends the full transcript
+        each call), keep the same Arena thread and send only the new
+        turn — a new conversation per call is what trips Arena's rate
+        limits / Security Verification.
+        """
         self.ensure()
         self.activity = "sending"
         self.activity_since = time.time()
         self.current_model = model
         self.current_url = None
         ready_js = "!!document.querySelector('[contenteditable=true]')"
+        cont = getattr(self, "_cont", None)
+        suffix = _continuation_suffix(cont, messages) if cont else None
+        cont_url = (cont or {}).get("url") or ""
+        use_cont = bool(suffix is not None and cont_url)
+        send_text = prompt
+        if use_cont:
+            send_text = _render_delta(
+                suffix, bool(tools_flow or (cont or {}).get("tools_flow")))
+            if not send_text.strip():
+                use_cont = False
+                send_text = prompt
+        print(f"[chat] {'continuing' if use_cont else 'fresh'} thread "
+              f"slot={getattr(self, 'slot_index', None)} "
+              f"delta_chars={len(send_text) if use_cont else 0}", flush=True)
+        target_url = cont_url if use_cont else "https://arena.ai/direct"
         try:
-            self.goto("https://arena.ai/direct", ready_js, timeout=30)
+            self.goto(target_url, ready_js, timeout=30)
         except BrowserError:
             # The onboarding/promo overlay can keep the composer from
             # mounting at all; dismiss it and navigate once more.
             self._dismiss_overlays()
-            self.goto("https://arena.ai/direct", ready_js)
+            self.goto(target_url, ready_js)
         time.sleep(0.6)
         self._dismiss_overlays()
         # logged-in check
@@ -830,7 +857,24 @@ class ArenaBrowser:
         self.select_model(model)
         if not self._clear_editor():
             raise BrowserError("chat editor not found")
-        self.send("Input.insertText", text=prompt)
+        base_n = 0
+        if use_cont:
+            # Snapshot how many transcript items the thread already has
+            # (wait for the reload to settle) so polling below only sees
+            # THIS turn's answer, not earlier ones in the same thread.
+            _deadline = time.time() + 10
+            _last = -1
+            while time.time() < _deadline:
+                try:
+                    _n = len(self._transcript_state().get("items") or [])
+                except Exception:
+                    _n = 0
+                if _n == _last and _n > 0:
+                    break
+                _last = _n
+                time.sleep(0.7)
+            base_n = max(_last, 0)
+        self.send("Input.insertText", text=send_text)
         time.sleep(0.25)
         # submit
         clicked = self.eval("""(() => {
@@ -865,6 +909,11 @@ class ArenaBrowser:
         while time.time() - start < timeout:
             time.sleep(0.4)
             state = self._transcript_state()
+            if base_n:
+                # Continued thread: expose only this turn's items so
+                # answer extraction / streaming deltas see the new
+                # reply, not earlier answers in the same conversation.
+                state = {**state, "items": (state.get("items") or [])[base_n:]}
             self._dismiss_overlays()
             # Operator-panel activity (see BrowserPool.slot_states).
             if state.get("lock"):
@@ -1041,6 +1090,19 @@ class ArenaBrowser:
         chat_url = state.get("url") or ""
         if chat_url:
             self.current_url = chat_url
+        if isinstance(messages, list) and messages:
+            # Remember this turn so the next call for the same ARTEX
+            # conversation can continue THIS Arena thread (delta only)
+            # instead of opening a new chat.
+            try:
+                self._cont = {
+                    "messages": _copy_messages(messages),
+                    "assistant": answer.strip(),
+                    "url": chat_url,
+                    "tools_flow": bool(tools_flow),
+                }
+            except Exception:
+                self._cont = None
         return answer.strip(), chat_url
 
 
@@ -1330,11 +1392,91 @@ def _supports_on_event(fn):
     return any(p.kind == inspect.Parameter.VAR_KEYWORD for p in params.values())
 
 
-def _call_browser_chat(browser, prompt, model, on_event=None):
-    """Call browser.chat, passing the streaming callback only if supported."""
+CONTINUE_THREAD = os.environ.get("ARENA_CONTINUE_THREAD", "1") not in ("0", "false", "False", "no")
+
+
+def _supports_kw(fn, name):
+    try:
+        params = inspect.signature(fn).parameters
+    except (TypeError, ValueError):
+        return False
+    if name in params:
+        return True
+    return any(p.kind == inspect.Parameter.VAR_KEYWORD for p in params.values())
+
+
+def _copy_messages(messages):
+    return json.loads(json.dumps(messages, ensure_ascii=False))
+
+
+def _continuation_suffix(cont, messages):
+    """New-turn messages if `messages` continues the completed turn `cont`.
+
+    cont = {"messages": <previous incoming messages>, "url": <arena url>}.
+    ARTEX resends the full transcript on every call; a continuation is an
+    exact prefix match followed by the assistant reply for that turn
+    (positionally OUR reply — ARTEX appends exactly what we returned)
+    plus at least one new message. Returns the suffix (new messages after
+    that assistant reply) or None.
+    """
+    if not CONTINUE_THREAD or not isinstance(cont, dict):
+        return None
+    prev = cont.get("messages")
+    if not isinstance(prev, list) or not prev or not isinstance(messages, list):
+        return None
+    if len(messages) < len(prev) + 2:
+        return None
+    if messages[:len(prev)] != prev:
+        return None
+    nxt = messages[len(prev)]
+    if not isinstance(nxt, dict) or nxt.get("role") != "assistant":
+        return None
+    return messages[len(prev) + 1:]
+
+
+def _render_delta(suffix, tools_flow):
+    """Render just the new turn(s) for appending to a continued Arena thread.
+
+    The thread already contains the protocol/system/transcript from the
+    first turn; resending it on every call is what made each call look
+    like a brand-new chat. Send only the new message(s), plus a one-line
+    protocol reminder for tool-mode flows.
+    """
+    parts = []
+    for m in suffix or []:
+        if not isinstance(m, dict):
+            continue
+        role = m.get("role", "user")
+        content = _content_text(m.get("content"))
+        if role == "tool":
+            parts.append("TOOL RESULT:\n" + content)
+        elif role == "assistant":
+            if content.strip():
+                parts.append("ASSISTANT:\n" + content)
+        elif role in ("system", "developer"):
+            if content.strip():
+                parts.append(content)
+        else:
+            parts.append(content)
+    text = "\n\n".join(p for p in parts if p.strip()).strip()
+    if tools_flow and text:
+        text += ("\n\nContinue the task. Reply with exactly one JSON object "
+                 "({\"tool_calls\":[...]} or {\"content\":...}) and nothing else "
+                 "— no markdown fences.")
+    return text
+
+
+def _call_browser_chat(browser, prompt, model, on_event=None,
+                       messages=None, tools_flow=False):
+    """Call browser.chat, passing optional callbacks/context only if supported."""
+    kwargs = {}
     if on_event is not None and _supports_on_event(browser.chat):
-        return browser.chat(prompt, model, on_event=on_event)
-    return browser.chat(prompt, model)
+        kwargs["on_event"] = on_event
+    if messages is not None and _supports_kw(browser.chat, "messages"):
+        kwargs["messages"] = messages
+    if tools_flow and _supports_kw(browser.chat, "tools_flow"):
+        kwargs["tools_flow"] = tools_flow
+    return browser.chat(prompt, model, **kwargs)
 
 
 def finalise_answer(answer, specs):
@@ -1369,6 +1511,51 @@ def _slot_count():
     return max(1, min(MAX_SLOTS, n))
 
 
+class _IdlePool:
+    """Idle-slot deque with condition waits and optional preference.
+
+    FIFO by default. get(prefer=fn) returns an idle slot matching fn
+    when one is available — BrowserPool.chat uses this to route a
+    continuing conversation back to the slot that owns its Arena
+    thread, so follow-up turns stay in the same conversation instead
+    of opening a new chat on whichever slot frees first.
+    """
+
+    def __init__(self):
+        self._cond = threading.Condition()
+        self._items = []  # left = idle longest
+
+    def put(self, item):
+        with self._cond:
+            self._items.append(item)
+            self._cond.notify_all()
+
+    def qsize(self):
+        with self._cond:
+            return len(self._items)
+
+    def get(self, timeout=None, prefer=None):
+        with self._cond:
+            deadline = None if timeout is None else time.time() + timeout
+            while True:
+                if self._items:
+                    if prefer is not None:
+                        for i, it in enumerate(self._items):
+                            try:
+                                if prefer(it):
+                                    return self._items.pop(i)
+                            except Exception:
+                                continue
+                    return self._items.pop(0)
+                if deadline is not None:
+                    remaining = deadline - time.time()
+                    if remaining <= 0:
+                        raise queue.Empty
+                    self._cond.wait(remaining)
+                else:
+                    self._cond.wait()
+
+
 class BrowserPool:
     """Fixed pool of Arena tab slots over one Chromium process.
 
@@ -1388,7 +1575,7 @@ class BrowserPool:
             n = 5
         self.n = max(1, min(MAX_SLOTS, n))
         self._factory = slot_factory or (lambda i: ArenaBrowser(self.chromium))
-        self._idle = queue.Queue()
+        self._idle = _IdlePool()
         self._slots = []
         self._init_lock = threading.Lock()
         self._ready = False
@@ -1409,19 +1596,30 @@ class BrowserPool:
                 self._idle.put(slot)
             self._ready = True
 
-    def chat(self, prompt, model, wait_timeout=None, on_event=None):
+    def chat(self, prompt, model, wait_timeout=None, on_event=None,
+             messages=None, tools_flow=False):
         self._ensure_slots()
         wt = SLOT_WAIT_TIMEOUT if wait_timeout is None else wait_timeout
+        prefer = None
+        if messages is not None:
+            def prefer(s):
+                return _continuation_suffix(
+                    getattr(s, "_cont", None), messages) is not None
         try:
-            slot = self._idle.get(timeout=wt)
+            slot = self._idle.get(timeout=wt, prefer=prefer)
         except queue.Empty:
             raise BrowserError(
                 f"all {self.n} arena browser slots busy (waited {wt:.0f}s); "
                 "raise ARENA_BROWSER_SLOTS or reduce planner concurrency")
         try:
+            kwargs = {"timeout": CHAT_TIMEOUT}
             if on_event is not None and _supports_on_event(slot.chat):
-                return slot.chat(prompt, model, timeout=CHAT_TIMEOUT, on_event=on_event)
-            return slot.chat(prompt, model, timeout=CHAT_TIMEOUT)
+                kwargs["on_event"] = on_event
+            if messages is not None and _supports_kw(slot.chat, "messages"):
+                kwargs["messages"] = messages
+            if tools_flow and _supports_kw(slot.chat, "tools_flow"):
+                kwargs["tools_flow"] = tools_flow
+            return slot.chat(prompt, model, **kwargs)
         except Exception:
             # A failed chat can leave the tab mid-generation / on an error
             # page / with a dead websocket. Recycle it before reuse; the
@@ -1601,7 +1799,8 @@ def make_handler(browser: BrowserPool, api_key: str):
             self.wfile.write((":" + text + "\n\n").encode())
             self.wfile.flush()
 
-        def _handle_streaming_chat(self, prompt, specs, model, include_usage):
+        def _handle_streaming_chat(self, prompt, specs, model, include_usage,
+                                     messages=None, tools_flow=False):
             """Stream DOM deltas as they appear instead of buffering the answer.
 
             Non-tool replies stream text increments from transcript polls.
@@ -1649,7 +1848,8 @@ def make_handler(browser: BrowserPool, api_key: str):
                     pass
 
             try:
-                answer, _chat_url = _call_browser_chat(browser, prompt, model, on_event)
+                answer, _chat_url = _call_browser_chat(browser, prompt, model, on_event,
+                                                       messages=messages, tools_flow=tools_flow)
             except Exception as e:
                 api_err = classify_browser_error(e)
                 _metric_error(api_err.code)
@@ -1889,10 +2089,15 @@ def make_handler(browser: BrowserPool, api_key: str):
                 if body.get("stream"):
                     so = body.get("stream_options")
                     include_usage = bool(isinstance(so, dict) and so.get("include_usage"))
-                    self._handle_streaming_chat(prompt, specs, str(model), include_usage)
+                    self._handle_streaming_chat(prompt, specs, str(model), include_usage,
+                                                messages=(body.get("messages") if isinstance(body.get("messages"), list) else None),
+                                                tools_flow=bool(specs))
                     return
                 try:
-                    answer, chat_url = _call_browser_chat(browser, prompt, str(model), None)
+                    answer, chat_url = _call_browser_chat(
+                        browser, prompt, str(model), None,
+                        messages=(body.get("messages") if isinstance(body.get("messages"), list) else None),
+                        tools_flow=bool(specs))
                 except Exception as e:
                     self._send_error(classify_browser_error(e))
                     return

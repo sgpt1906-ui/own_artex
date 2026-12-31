@@ -404,6 +404,42 @@ class BrowserPoolTest(unittest.TestCase):
         self.assertEqual(slot.reset_calls, 1)
         self.assertEqual(pool.stats()["idle"], 1)
 
+    def test_pool_prefers_continuation_owner(self):
+        class _AffinitySlot:
+            def __init__(self, idx):
+                self.slot_index = idx
+                self._cont = None
+                self.calls = []
+
+            def chat(self, prompt, model, timeout=600, on_event=None,
+                     messages=None, tools_flow=False):
+                self.calls.append(messages)
+                return (f"ans{self.slot_index}", "https://arena.ai/c/x")
+
+        made = {}
+
+        def factory(i):
+            s = _AffinitySlot(i)
+            made[i] = s
+            return s
+
+        pool = srv.BrowserPool(slots=2, slot_factory=factory)
+        pool._ensure_slots()
+        prev = [{"role": "user", "content": "hello"}]
+        made[1]._cont = {"messages": prev, "assistant": "ans1",
+                         "url": "https://arena.ai/c/x", "tools_flow": False}
+        msgs = prev + [{"role": "assistant", "content": "ans1"},
+                       {"role": "user", "content": "more"}]
+        ans, _url = pool.chat("PROMPT", "Max", messages=msgs)
+        # Routed to the continuation owner (slot1), not FIFO slot0.
+        self.assertEqual(ans, "ans1")
+        self.assertEqual(made[1].calls, [msgs])
+        self.assertEqual(made[0].calls, [])
+        # No matching continuation -> any idle slot (FIFO: slot0).
+        ans, _url = pool.chat(
+            "P2", "Max", messages=[{"role": "user", "content": "new"}])
+        self.assertEqual(ans, "ans0")
+
 
 class SlotStatesTest(unittest.TestCase):
     """slot_states()/captcha_states() feed the operator panel."""
@@ -492,6 +528,75 @@ class SlotStatesTest(unittest.TestCase):
         self.assertEqual(browser.activity, "idle")
         self.assertEqual(browser.current_model, "Max")
         self.assertIsNone(browser.activity_since)
+
+
+class ContinuationTest(unittest.TestCase):
+    """Same-thread continuation: suffix detection + delta rendering."""
+
+    def _cont(self, messages):
+        return {"messages": messages, "assistant": "OK42",
+                "url": "https://arena.ai/c/abc", "tools_flow": True}
+
+    def test_suffix_match_tool_result(self):
+        prev = [{"role": "system", "content": "sys"},
+                {"role": "user", "content": "do it"}]
+        msgs = prev + [{"role": "assistant", "content": "OK42"},
+                       {"role": "tool", "content": "result-1"}]
+        suffix = srv._continuation_suffix(self._cont(prev), msgs)
+        self.assertEqual(suffix, [{"role": "tool", "content": "result-1"}])
+
+    def test_suffix_match_user_followup(self):
+        prev = [{"role": "user", "content": "hello"}]
+        msgs = prev + [{"role": "assistant", "content": "OK42"},
+                       {"role": "user", "content": "again"}]
+        suffix = srv._continuation_suffix(self._cont(prev), msgs)
+        self.assertEqual(suffix, [{"role": "user", "content": "again"}])
+
+    def test_suffix_prefix_mismatch(self):
+        prev = [{"role": "user", "content": "hello"}]
+        msgs = [{"role": "user", "content": "different"},
+                {"role": "assistant", "content": "OK42"},
+                {"role": "user", "content": "again"}]
+        self.assertIsNone(srv._continuation_suffix(self._cont(prev), msgs))
+
+    def test_suffix_no_new_message(self):
+        prev = [{"role": "user", "content": "hello"}]
+        msgs = prev + [{"role": "assistant", "content": "OK42"}]
+        self.assertIsNone(srv._continuation_suffix(self._cont(prev), msgs))
+
+    def test_suffix_wrong_next_role(self):
+        prev = [{"role": "user", "content": "hello"}]
+        msgs = prev + [{"role": "user", "content": "skip"},
+                       {"role": "user", "content": "again"}]
+        self.assertIsNone(srv._continuation_suffix(self._cont(prev), msgs))
+
+    def test_suffix_no_cont(self):
+        self.assertIsNone(srv._continuation_suffix(None, [{"role": "user", "content": "x"}]))
+        self.assertIsNone(srv._continuation_suffix(self._cont([]), [{"role": "user", "content": "x"}]))
+
+    def test_render_delta_tool_with_reminder(self):
+        text = srv._render_delta([{"role": "tool", "content": "result-1"}], True)
+        self.assertIn("TOOL RESULT:", text)
+        self.assertIn("result-1", text)
+        self.assertIn("exactly one JSON object", text)
+
+    def test_render_delta_user_raw_no_reminder(self):
+        text = srv._render_delta([{"role": "user", "content": "just this"}], False)
+        self.assertEqual(text, "just this")
+
+    def test_supports_kw(self):
+        def with_messages(prompt, messages=None):
+            pass
+
+        def without(prompt):
+            pass
+
+        def varkw(prompt, **kw):
+            pass
+
+        self.assertTrue(srv._supports_kw(with_messages, "messages"))
+        self.assertFalse(srv._supports_kw(without, "messages"))
+        self.assertTrue(srv._supports_kw(varkw, "messages"))
 
 
 class LiveCaptureTest(unittest.TestCase):
