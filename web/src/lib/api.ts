@@ -1680,6 +1680,7 @@ export const api = {
     key: string,
     patch: {
       llm_profile_id?: number | null; // number = bound; null = unbound (follow task/global); omitted = untouched
+      llm_exclusive?: boolean; // exclusive binding (bound profile only, no pool fallback); omitted = untouched
       max_turns?: number;
       run_seconds?: number;
       web_search?: boolean;

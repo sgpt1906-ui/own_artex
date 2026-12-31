@@ -385,12 +385,22 @@ func (s *Server) poolForActive(active *db.LLMProfile, prov llm.Provider, cfg age
 	return pool
 }
 
+// bindingPoolWraps decides whether a bound profile's provider gets wrapped in
+// the failover pool. Wrapping requires the failover master switch AND the
+// bound-fallback switch, and is always vetoed by an exclusive binding
+// (agents.llm_exclusive): an exclusive binding uses its profile alone and
+// fails hard, whatever the global switches say.
+func bindingPoolWraps(poolEnabled, bindFallback, exclusive bool) bool {
+	return poolEnabled && bindFallback && !exclusive
+}
+
 // poolForBinding wraps a BOUND profile's provider so it falls back to the chain.
 // Only active when both the failover master switch and the bound-fallback switch
-// are on; otherwise a bound profile stays exclusive (fails hard), which is the
-// default and the documented precedence.
-func (s *Server) poolForBinding(id int64, prov llm.Provider, cfg agent.Config) llm.Provider {
-	if s.m == nil || !s.m.LLMPoolEnabled() || !s.m.LLMPoolBindFallback() {
+// are on — and never for an exclusive binding (exclusive=true), which stays on
+// its bound profile alone (fails hard). Otherwise a bound profile stays
+// exclusive (fails hard), which is the default and the documented precedence.
+func (s *Server) poolForBinding(id int64, prov llm.Provider, cfg agent.Config, exclusive bool) llm.Provider {
+	if s.m == nil || !bindingPoolWraps(s.m.LLMPoolEnabled(), s.m.LLMPoolBindFallback(), exclusive) {
 		return prov
 	}
 	if pool := s.poolChain(id, prov, cfg); pool != nil {

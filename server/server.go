@@ -211,7 +211,7 @@ type Server struct {
 
 	// Both caches share provCacheMu and provCacheGen so a profile edit
 	// invalidates the provider and its chat instance together.
-	profChatAgents map[int64]*agent.ChatAgent // per-profile ChatAgent cache (chat page)
+	profChatAgents map[profileChatKey]*agent.ChatAgent // per-profile ChatAgent cache (chat page; the key splits exclusive bindings, whose provider must not be pool-wrapped)
 
 	// provByProfile caches ONE provider per LLM profile id so every agent bound or
 	// pinned to the same profile shares a single provider instance — hence one rate
@@ -283,7 +283,7 @@ func New(ctx context.Context, m *Manager, skillDir string, dataDir string, keyDi
 	s := &Server{m: m, engine: NewEngine(m), ctx: ctx, skillDir: skillDir, jwtKey: key, chatBusy: map[string]bool{},
 		chatCancel: map[string]context.CancelCauseFunc{}, chatTurn: map[string]uint64{}, triggerQ: map[string][]triggeredRun{},
 		triggerActive: map[string]int{}, triggerCfg: map[string]triggerBehavior{},
-		profChatAgents: map[int64]*agent.ChatAgent{},
+		profChatAgents: map[profileChatKey]*agent.ChatAgent{},
 		provByProfile:  map[int64]*provEntry{},
 		taskAgents:     map[string]*taskAgentBundle{}, archiveWake: make(chan struct{}, 1),
 		loginLimit: newLoginLimiter(time.Now), pwdLimit: newLoginLimiter(time.Now)}
@@ -1082,6 +1082,20 @@ func (s *Server) effectiveProfileForAgent(agentKey string, pinID *int64) *int64 
 	return pinID
 }
 
+// agentLLMExclusive reports whether agentKey's binding to boundID is exclusive
+// (agents.llm_exclusive): the agent must use that profile alone — the failover
+// pool never substitutes another profile even when llm_pool_bind_fallback is on.
+func (s *Server) agentLLMExclusive(agentKey string, boundID int64) bool {
+	if s.m == nil || s.m.pg == nil || agentKey == "" {
+		return false
+	}
+	a, err := s.m.pg.GetAgentByKey(agentKey)
+	if err != nil || a == nil || !a.LLMExclusive || a.LLMProfileID == nil {
+		return false
+	}
+	return *a.LLMProfileID == boundID
+}
+
 // resolveChatAgent picks the ChatAgent for one conversation: the agent's own
 // binding or this conversation's chosen profile first, the global active config
 // only as a fallback. Both the send precheck and the background runner MUST use
@@ -1091,7 +1105,7 @@ func (s *Server) effectiveProfileForAgent(agentKey string, pinID *int64) *int64 
 func (s *Server) resolveChatAgent(c *db.Conversation) *agent.ChatAgent {
 	ca := s.chatAgentRef()
 	if eff := s.effectiveProfileForAgent(c.AgentKey, c.LLMProfileID); eff != nil {
-		if pa := s.chatAgentForProfile(*eff); pa != nil {
+		if pa := s.chatAgentForProfileEx(*eff, s.agentLLMExclusive(c.AgentKey, *eff)); pa != nil {
 			ca = pa
 		}
 	}
@@ -1211,11 +1225,27 @@ func parseProfileMaxInFlight(raw string) (int, bool) {
 	return n, true
 }
 
+// profileChatKey keys the per-profile ChatAgent cache. Exclusive bindings get
+// their own entry because their provider must NOT be pool-wrapped (see
+// poolForBinding), while the same profile may serve non-exclusive chats.
+type profileChatKey struct {
+	id        int64
+	exclusive bool
+}
+
 // chatAgentForProfile returns a ChatAgent built from a specific LLM profile, cached
 // per profile id. Returns nil if the profile is missing or has no API key.
 func (s *Server) chatAgentForProfile(id int64) *agent.ChatAgent {
+	return s.chatAgentForProfileEx(id, false)
+}
+
+// chatAgentForProfileEx is chatAgentForProfile with explicit binding
+// exclusivity: an exclusive ChatAgent's provider is never wrapped in the
+// failover pool, so it fails hard on its bound profile instead of falling back.
+func (s *Server) chatAgentForProfileEx(id int64, exclusive bool) *agent.ChatAgent {
+	key := profileChatKey{id: id, exclusive: exclusive}
 	s.provCacheMu.Lock()
-	cached := s.profChatAgents[id]
+	cached := s.profChatAgents[key]
 	generation := s.provCacheGen
 	s.provCacheMu.Unlock()
 	if cached != nil {
@@ -1226,26 +1256,26 @@ func (s *Server) chatAgentForProfile(id int64) *agent.ChatAgent {
 		return nil
 	}
 	tx := transcript.NewStore(filepath.Join(s.m.dir, "transcripts"))
-	ca := agent.NewChatAgent(s.poolForBinding(id, prov, cfg), cfg.Model, s.m.dir, tx, cfg.CompactionWindow())
+	ca := agent.NewChatAgent(s.poolForBinding(id, prov, cfg, exclusive), cfg.Model, s.m.dir, tx, cfg.CompactionWindow())
 	ca.SetProxy(s.m.PanelProxyAddr(), s.m.ProxyCACert())
 	ca.SetWebSearch(s.m.WebSearchOpts())
 	ca.SetGuard(s.chatGuard())
 	ca.SetNonStreaming(nonStreamingResolver(cfg))
 	ca.SetMaxTokens(maxTokensResolver(cfg))
 	ca.SetNoaEnabled(s.m.NoaCompactionEnabled) // experimental: noa context compaction (read per run)
-	return s.publishProfileChat(id, generation, ca)
+	return s.publishProfileChat(key, generation, ca)
 }
 
-func (s *Server) publishProfileChat(id int64, generation uint64, ca *agent.ChatAgent) *agent.ChatAgent {
+func (s *Server) publishProfileChat(key profileChatKey, generation uint64, ca *agent.ChatAgent) *agent.ChatAgent {
 	s.provCacheMu.Lock()
 	defer s.provCacheMu.Unlock()
-	if current := s.profChatAgents[id]; current != nil {
+	if current := s.profChatAgents[key]; current != nil {
 		return current
 	}
 	// An in-flight turn may finish with its original profile, but later turns
 	// must resolve the updated configuration.
 	if generation == s.provCacheGen {
-		s.profChatAgents[id] = ca
+		s.profChatAgents[key] = ca
 	}
 	return ca
 }
@@ -1260,7 +1290,7 @@ func (s *Server) invalidateProfileAgents() {
 func (s *Server) resetProfileAgents(dropProviders bool) {
 	s.provCacheMu.Lock()
 	s.provCacheGen++
-	s.profChatAgents = map[int64]*agent.ChatAgent{}
+	s.profChatAgents = map[profileChatKey]*agent.ChatAgent{}
 	if dropProviders {
 		s.provByProfile = map[int64]*provEntry{}
 	}

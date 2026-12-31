@@ -28,6 +28,33 @@ func TestSortPoolStatusMatchesChainOrder(t *testing.T) {
 	}
 }
 
+// An exclusive binding must never be pool-wrapped, whatever the global
+// switches say: that is what keeps e.g. the Arena planner on its own gateway
+// instead of silently failing over to other providers when the gateway is down.
+// Non-exclusive bindings keep the documented rule (both switches required).
+func TestBindingPoolWrapsExclusiveVeto(t *testing.T) {
+	t.Parallel()
+	cases := []struct {
+		poolEnabled, bindFallback, exclusive bool
+		want                                 bool
+	}{
+		{false, false, false, false},
+		{true, false, false, false},
+		{false, true, false, false},
+		{true, true, false, true},
+		{false, false, true, false},
+		{true, false, true, false},
+		{false, true, true, false},
+		{true, true, true, false},
+	}
+	for _, tc := range cases {
+		if got := bindingPoolWraps(tc.poolEnabled, tc.bindFallback, tc.exclusive); got != tc.want {
+			t.Fatalf("bindingPoolWraps(%v, %v, %v) = %v, want %v",
+				tc.poolEnabled, tc.bindFallback, tc.exclusive, got, tc.want)
+		}
+	}
+}
+
 // The active profile heads the chain no matter how low its own priority is —
 // that's the documented precedence, and the UI must not imply otherwise.
 func TestActiveProfileHeadsStatusList(t *testing.T) {

@@ -158,6 +158,8 @@ services:
       ARENA_PROFILE_DIR: /app/data/arena-chrome-profile
       ARENA_API_KEY_FILE: /app/data/arena-bridge/arena_api_key.txt
       ARENA_API_KEY: ${ARENA_API_KEY:-}
+      # Parallel Arena tabs in the sidecar's single Chromium (default 5).
+      ARENA_BROWSER_SLOTS: "5"
     volumes:
       - ./data/arena-chrome-profile:/app/data/arena-chrome-profile
       - ./data/arena-bridge:/app/data/arena-bridge

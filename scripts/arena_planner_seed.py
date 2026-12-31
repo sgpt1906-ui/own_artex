@@ -3,11 +3,13 @@
 
 Idempotent host-side seeder run by run-artex.yml when session-config sets
 arena_planner=true. It upserts one dedicated LLM profile pointing at the
-arena-bridge sidecar (pool_exclude=true, so the slow serialized gateway can
-never enter the general failover pool) and binds agents[planner] to it.
-Planner calls then go to Arena web chats; workers keep using the task/pool
-chain. With llm_pool_bind_fallback on (the deployment default), a bridge
-outage fails planning over to the pool instead of stalling tasks.
+arena-bridge sidecar (pool_exclude=true, so the gateway can never enter the
+general failover pool) and binds agents[planner] to it EXCLUSIVELY
+(llm_exclusive=true). Planner calls then go to Arena web chats only — never
+the pool or another profile — and fail loudly if the bridge is down, instead
+of silently spending other providers. Workers keep using the task/pool chain.
+The profile is a normal ARTEX LLM profile (editable in the panel like any
+other); exclusivity comes from the binding, not the profile.
 
 The profile API key is written as legacy plaintext: db openSecret passes
 unsealed values through and the panel's startup backfill seals them, so
@@ -93,6 +95,20 @@ WHERE name = '{name_lit}';
 UPDATE agents
 SET llm_profile_id = (SELECT id FROM llm_profiles WHERE name = '{name_lit}')
 WHERE key = 'planner';
+-- Exclusive binding: the planner uses ONLY this Arena profile — no failover
+-- to the pool or other profiles, even with llm_pool_bind_fallback on. The
+-- column arrives with the agent_llm_exclusive migration; tolerate its absence
+-- (older server image) with a loud warning instead of failing the seed.
+DO $$
+BEGIN
+    IF EXISTS (SELECT 1 FROM information_schema.columns
+               WHERE table_schema = 'public' AND table_name = 'agents'
+                 AND column_name = 'llm_exclusive') THEN
+        UPDATE agents SET llm_exclusive = true WHERE key = 'planner';
+    ELSE
+        RAISE WARNING 'agents.llm_exclusive column missing — run the updated ARTEX image so the migration lands; until then the planner binding allows pool fallback';
+    END IF;
+END $$;
 SELECT 'profile_id=' || id FROM llm_profiles WHERE name = '{name_lit}';
 SELECT 'planner_bound=' || COALESCE(llm_profile_id::text, 'NULL') FROM agents WHERE key = 'planner';
 """
@@ -116,8 +132,9 @@ SELECT 'planner_bound=' || COALESCE(llm_profile_id::text, 'NULL') FROM agents WH
         print("[arena-seed] binding verification failed (planner row missing?)",
               file=sys.stderr)
         return 1
-    print(f"[arena-seed] planner bound to profile {m.group(1)} "
-          f"({PROFILE_NAME}, model={model}, base={BRIDGE_BASE_URL})")
+    print(f"[arena-seed] planner bound EXCLUSIVELY to profile {m.group(1)} "
+          f"({PROFILE_NAME}, model={model}, base={BRIDGE_BASE_URL}); "
+          "no pool fallback for planning")
     return 0
 
 
