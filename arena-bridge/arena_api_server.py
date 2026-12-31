@@ -422,12 +422,43 @@ class ArenaBrowser:
                 return it["pros"][-1], it
         return None, None
 
+    def _dismiss_overlays(self):
+        """Click away promo/onboarding overlays that cover the composer.
+
+        Arena intermittently shows a "1 of 4" onboarding carousel /
+        sign-up promo over the Direct chat; the editor exists in the DOM
+        (nav looks ready) but Send is unreachable and no answer ever
+        generates. Dismiss by button text/aria-label, a few rounds for
+        multi-step carousels. Best-effort: any failure is swallowed.
+        """
+        words = ("hide this", "skip", "not now", "maybe later", "dismiss",
+                 "get started", "close")
+        for _ in range(6):
+            try:
+                clicked = self.eval("""(() => {
+                    const words = %s;
+                    const els = [...document.querySelectorAll('button, a, [role="button"]')];
+                    const hit = els.find(b => {
+                        const t = (b.textContent || '').trim().toLowerCase();
+                        const a = (b.getAttribute('aria-label') || '').trim().toLowerCase();
+                        return words.includes(t) || a === 'close' || a === 'dismiss';
+                    });
+                    if (hit) { hit.click(); return true; }
+                    return false;
+                })()""" % (json.dumps(list(words)),))
+            except Exception:
+                return
+            if not clicked:
+                return
+            time.sleep(0.7)
+
     def chat(self, prompt, model="Max", timeout=600, on_event=None):
         """Open a fresh Direct chat, select model, send prompt, return (answer, chat_url)."""
         self.ensure()
         self.goto("https://arena.ai/direct",
                   "!!document.querySelector('[contenteditable=true]')")
         time.sleep(0.6)
+        self._dismiss_overlays()
         # logged-in check
         body_txt = self.eval("document.body.innerText.slice(0, 2000)") or ""
         if "Continue with Google" in body_txt and "Log in" in body_txt[:200]:
