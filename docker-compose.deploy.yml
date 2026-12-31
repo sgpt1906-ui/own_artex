@@ -67,7 +67,7 @@ services:
       # The arena-bridge sidecar resolves to a private-network address; the
       # model URL SSRF guard refuses private endpoints unless the exact
       # host:port is allowlisted here.
-      ARTEX_LLM_PRIVATE_ENDPOINTS: ${ARTEX_LLM_PRIVATE_ENDPOINTS:-arena-bridge:8799}
+      ARTEX_LLM_PRIVATE_ENDPOINTS: ${ARTEX_LLM_PRIVATE_ENDPOINTS:-arena-bridge:8799,arena-bridge-2:8799,arena-bridge-3:8799}
       ARTEX_UPDATE_CHECK: "0"
       # Sandbox off + -exec-uid -1: ARTEX tools run as root in this container and can
       # download/install/use any tool. Analysis labs run remotely in Artex-Lab.
@@ -162,15 +162,20 @@ services:
       ARENA_PROFILE_DIR: /app/data/arena-chrome-profile
       ARENA_API_KEY_FILE: /app/data/arena-bridge/arena_api_key.txt
       ARENA_API_KEY: ${ARENA_API_KEY:-}
-      # Parallel Arena tabs in the sidecar's single Chromium (default 5;
-      # 20 matches the twenty Arena Worker profiles).
-      ARENA_BROWSER_SLOTS: "20"
+      # Parallel Arena tabs in the sidecar's single Chromium. Capped at
+      # 5 chats per account to stay under Arena's per-account velocity
+      # limits; 3 accounts (bridges 1-3) give 15 worker chats total.
+      ARENA_BROWSER_SLOTS: "5"
       # Seconds to wait for one Arena answer. Agent turns carry large
       # system/tool prompts and routinely need longer than the old 240s
       # (observed live: answer still generating at 240s -> 502 timeout);
       # 600 matches the Arena profiles' request_timeout_seconds.
       ARENA_CHAT_TIMEOUT: "600"
       ARENA_NO_PROGRESS_TIMEOUT: "60"
+      # Park (don't discard) chats that hit Arena's Security
+      # Verification check so the operator can solve it in-tab via
+      # ARTEX /api/arena-captcha/* (see arena-bridge README).
+      ARENA_CAPTCHA_WAIT: "180"
     volumes:
       - ./data/arena-chrome-profile:/app/data/arena-chrome-profile
       - ./data/arena-bridge:/app/data/arena-bridge

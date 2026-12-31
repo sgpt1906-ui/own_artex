@@ -436,14 +436,62 @@ class ChatFailFastTest(unittest.TestCase):
         return browser
 
     def test_security_verification_fails_fast(self):
+        # With the captcha hold disabled (ARENA_CAPTCHA_WAIT=0), a lock
+        # fails fast exactly as before.
         state = {"items": [], "stop": True, "agree": False, "err": None,
                  "lock": "Security Verification", "url": "https://arena.ai/direct"}
         browser = self._fake_browser([state])
-        with self.assertRaises(srv.BrowserError) as cm:
-            browser.chat("hi", timeout=30)
+        old = srv.CAPTCHA_WAIT
+        srv.CAPTCHA_WAIT = 0
+        try:
+            with self.assertRaises(srv.BrowserError) as cm:
+                browser.chat("hi", timeout=30)
+        finally:
+            srv.CAPTCHA_WAIT = old
         self.assertIn("security verification", str(cm.exception).lower())
         api_err = srv.classify_browser_error(cm.exception)
         self.assertEqual((api_err.status, api_err.code), (503, "security_check_required"))
+
+    def test_captcha_hold_expires(self):
+        # Lock never clears: the hold parks, then expires into the typed
+        # security_check_required error instead of burning the timeout.
+        state = {"items": [], "stop": True, "agree": False, "err": None,
+                 "lock": "Security Verification", "url": "https://arena.ai/direct"}
+        browser = self._fake_browser([state])
+        old = srv.CAPTCHA_WAIT
+        srv.CAPTCHA_WAIT = 2
+        try:
+            with self.assertRaises(srv.BrowserError) as cm:
+                browser.chat("hi", timeout=60)
+        finally:
+            srv.CAPTCHA_WAIT = old
+        self.assertIn("captcha hold expired", str(cm.exception).lower())
+
+    def test_captcha_hold_clears_then_answer(self):
+        # Lock shows for a few polls, clears (operator/solver solved it
+        # in-tab), generation runs to a normal answer.
+        lock = {"items": [], "stop": True, "agree": False, "err": None,
+                "lock": "Security Verification", "url": "https://arena.ai/direct"}
+        generating = {"items": [], "stop": True, "agree": False, "err": None,
+                      "lock": None, "url": "https://arena.ai/direct"}
+        answered = {"items": [{"is_user": False, "pros": ["hello-from-arena"]}],
+                    "stop": False, "agree": False, "err": None, "lock": None,
+                    "url": "https://arena.ai/direct"}
+        browser = self._fake_browser([lock, lock, lock, generating, answered])
+        old = srv.CAPTCHA_WAIT
+        srv.CAPTCHA_WAIT = 30
+        try:
+            answer, _url = browser.chat("hi", timeout=30)
+        finally:
+            srv.CAPTCHA_WAIT = old
+        self.assertEqual(answer, "hello-from-arena")
+        self.assertFalse(browser.captcha_required)
+
+    def test_parse_solver_coords(self):
+        self.assertEqual(srv._parse_solver_coords('{"x": 0.25, "y": 0.5}'), (0.25, 0.5))
+        self.assertEqual(srv._parse_solver_coords('click at {"x": 250, "y": 500}'), (0.25, 0.5))
+        self.assertIsNone(srv._parse_solver_coords("no coords here"))
+        self.assertIsNone(srv._parse_solver_coords('{"x": 2, "y": 0.5}'))
 
     def test_generation_error_fails_fast_after_streak(self):
         state = {"items": [], "stop": False, "agree": False,

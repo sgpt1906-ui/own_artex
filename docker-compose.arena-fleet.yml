@@ -36,9 +36,10 @@ services:
       ARENA_PROFILE_DIR: /app/data/arena-chrome-profile-2
       ARENA_API_KEY_FILE: /app/data/arena-bridge-2/arena_api_key.txt
       ARENA_API_KEY: ${ARENA_API_KEY_2:-}
-      ARENA_BROWSER_SLOTS: "${ARENA_FLEET_SLOTS:-12}"
+      ARENA_BROWSER_SLOTS: "${ARENA_FLEET_SLOTS:-5}"
       ARENA_CHAT_TIMEOUT: "600"
       ARENA_NO_PROGRESS_TIMEOUT: "60"
+      ARENA_CAPTCHA_WAIT: "180"
     volumes:
       - ./data/arena-chrome-profile-2:/app/data/arena-chrome-profile-2
       - ./data/arena-bridge-2:/app/data/arena-bridge-2
@@ -65,9 +66,10 @@ services:
       ARENA_PROFILE_DIR: /app/data/arena-chrome-profile-3
       ARENA_API_KEY_FILE: /app/data/arena-bridge-3/arena_api_key.txt
       ARENA_API_KEY: ${ARENA_API_KEY_3:-}
-      ARENA_BROWSER_SLOTS: "${ARENA_FLEET_SLOTS:-12}"
+      ARENA_BROWSER_SLOTS: "${ARENA_FLEET_SLOTS:-5}"
       ARENA_CHAT_TIMEOUT: "600"
       ARENA_NO_PROGRESS_TIMEOUT: "60"
+      ARENA_CAPTCHA_WAIT: "180"
     volumes:
       - ./data/arena-chrome-profile-3:/app/data/arena-chrome-profile-3
       - ./data/arena-bridge-3:/app/data/arena-bridge-3
@@ -94,9 +96,10 @@ services:
       ARENA_PROFILE_DIR: /app/data/arena-chrome-profile-4
       ARENA_API_KEY_FILE: /app/data/arena-bridge-4/arena_api_key.txt
       ARENA_API_KEY: ${ARENA_API_KEY_4:-}
-      ARENA_BROWSER_SLOTS: "${ARENA_FLEET_SLOTS:-12}"
+      ARENA_BROWSER_SLOTS: "${ARENA_FLEET_SLOTS:-5}"
       ARENA_CHAT_TIMEOUT: "600"
       ARENA_NO_PROGRESS_TIMEOUT: "60"
+      ARENA_CAPTCHA_WAIT: "180"
     volumes:
       - ./data/arena-chrome-profile-4:/app/data/arena-chrome-profile-4
       - ./data/arena-bridge-4:/app/data/arena-bridge-4
@@ -123,9 +126,10 @@ services:
       ARENA_PROFILE_DIR: /app/data/arena-chrome-profile-5
       ARENA_API_KEY_FILE: /app/data/arena-bridge-5/arena_api_key.txt
       ARENA_API_KEY: ${ARENA_API_KEY_5:-}
-      ARENA_BROWSER_SLOTS: "${ARENA_FLEET_SLOTS:-12}"
+      ARENA_BROWSER_SLOTS: "${ARENA_FLEET_SLOTS:-5}"
       ARENA_CHAT_TIMEOUT: "600"
       ARENA_NO_PROGRESS_TIMEOUT: "60"
+      ARENA_CAPTCHA_WAIT: "180"
     volumes:
       - ./data/arena-chrome-profile-5:/app/data/arena-chrome-profile-5
       - ./data/arena-bridge-5:/app/data/arena-bridge-5
