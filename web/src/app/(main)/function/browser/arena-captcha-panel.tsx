@@ -42,7 +42,7 @@ export function ArenaCaptchaPanel() {
 
   const heldOf = (b: number) => states[b]?.slots ?? [];
   const held = heldOf(bridge);
-  const heldKey = held.map((s) => s.slot).join(",");
+
   const totalHeld = BRIDGES.reduce((n, b) => n + (states[b]?.captcha_required ?? 0), 0);
   const selected = states[bridge];
 
@@ -88,6 +88,14 @@ export function ArenaCaptchaPanel() {
     }
   }, [states, bridge]);
 
+  // Latest held slots, read by the interval effect without resetting it.
+  const heldRef = React.useRef(held);
+  heldRef.current = held;
+  // Signature of the last screenshot fetched per slot: a state poll
+  // re-runs the fetch effect every 3s, but only a changed signature
+  // (new hold, manual refresh, click) actually refetches.
+  const shotSigs = React.useRef<Record<string, string>>({});
+
   // (Re)fetch screenshots for the selected bridge's held slots whenever
   // the held set or a slot's refresh tick changes.
   React.useEffect(() => {
@@ -95,6 +103,9 @@ export function ArenaCaptchaPanel() {
     let live = true;
     for (const s of held) {
       const key = `${bridge}:${s.slot}`;
+      const sig = `${s.since ?? 0}:${shotTick[key] ?? 0}`;
+      if (shotSigs.current[key] === sig) continue;
+      shotSigs.current[key] = sig;
       void api
         .arenaCaptchaScreenshot(bridge, s.slot)
         .then((blob) => {
@@ -111,23 +122,23 @@ export function ArenaCaptchaPanel() {
         })
         .catch(() => {
           // Keep the previous screenshot; the next refresh retries.
+          delete shotSigs.current[key];
         });
     }
     return () => {
       live = false;
     };
-    // heldKey/shotTick identify the fetch inputs; `held` itself changes
-    // identity on every poll.
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [bridge, heldKey, shotTick]);
+  }, [bridge, held, shotTick]);
 
   // Periodically refresh held screenshots so page changes show through.
   React.useEffect(() => {
-    if (MOCK || held.length === 0) return;
+    if (MOCK) return;
     const iv = setInterval(() => {
+      const slots = heldRef.current;
+      if (slots.length === 0) return;
       setShotTick((prev) => {
         const next = { ...prev };
-        for (const s of held) {
+        for (const s of slots) {
           const key = `${bridge}:${s.slot}`;
           next[key] = (next[key] ?? 0) + 1;
         }
@@ -135,8 +146,7 @@ export function ArenaCaptchaPanel() {
       });
     }, 10000);
     return () => clearInterval(iv);
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [bridge, heldKey]);
+  }, [bridge]);
 
   // Release object URLs on unmount.
   React.useEffect(
@@ -198,19 +208,16 @@ export function ArenaCaptchaPanel() {
         {BRIDGES.map((b) => {
           const n = states[b]?.captcha_required ?? 0;
           const isDown = down[b];
+          let badge: React.ReactNode = null;
+          if (isDown) {
+            badge = <span className="text-muted-foreground">{t("(unreachable)")}</span>;
+          } else if (n > 0) {
+            badge = <Badge variant="secondary">{n}</Badge>;
+          }
           return (
-            <Button
-              key={b}
-              size="sm"
-              variant={bridge === b ? "default" : "outline"}
-              onClick={() => setBridge(b)}
-            >
+            <Button key={b} size="sm" variant={bridge === b ? "default" : "outline"} onClick={() => setBridge(b)}>
               {t("Bridge {bridge}", { bridge: b })}
-              {isDown ? (
-                <span className="text-muted-foreground">{t("(unreachable)")}</span>
-              ) : n > 0 ? (
-                <Badge variant="secondary">{n}</Badge>
-              ) : null}
+              {badge}
             </Button>
           );
         })}
@@ -258,12 +265,16 @@ export function ArenaCaptchaPanel() {
                   </Button>
                 </div>
                 {src ? (
-                  <img
-                    src={src}
-                    alt={t("Held Arena tab screenshot")}
-                    className="max-w-full cursor-crosshair rounded border"
-                    onClick={(e) => onShotClick(e, s.slot, s.viewport)}
-                  />
+                  <>
+                    {/* biome-ignore lint/performance/noImgElement: a live bridge-tab screenshot served from an object URL, not a static asset. */}
+                    {/* biome-ignore lint/a11y/useKeyWithClickEvents: mouse coordinates are the input surface for the remote tab; there is no keyboard equivalent. */}
+                    <img
+                      src={src}
+                      alt={t("Held Arena tab screenshot")}
+                      className="max-w-full cursor-crosshair rounded border"
+                      onClick={(e) => onShotClick(e, s.slot, s.viewport)}
+                    />
+                  </>
                 ) : (
                   <div className="flex items-center gap-2 rounded border p-6 text-sm text-muted-foreground">
                     <Loader2Icon className="size-4 animate-spin" />

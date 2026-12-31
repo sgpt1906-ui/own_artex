@@ -28,7 +28,6 @@ import type { SharedBrowserAction, SharedBrowserInput, SharedBrowserStatus } fro
 import { cn } from "@/lib/utils";
 
 import { initSharedBrowserPageState, sharedBrowserPageReducer } from "./_state/shared-browser-page.reducer";
-
 import { ArenaCaptchaPanel } from "./arena-captcha-panel";
 
 // The shared browser: the same Chromium the agents drive through the browser MCP.

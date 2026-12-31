@@ -3181,5 +3181,19 @@
   "Python PoC copied": "已複製 Python PoC",
   "No Python script generated.": "未產生 Python 腳本。",
   "Shell PoC copied": "已複製 Shell PoC",
-  "No shell script generated.": "未產生 Shell 腳本。"
+  "No shell script generated.": "未產生 Shell 腳本。",
+  "Arena captcha": "Arena 驗證",
+  "{count} waiting": "{count} 個等待中",
+  "When an Arena chat behind the LLM pool hits a Security Verification check, the tab is held open here. Click the check in the screenshot to click through in the bridge tab; the chat then resumes by itself.": "當 LLM 池背後的 Arena 聊天遇到安全驗證時，標籤頁會在此保持開啟。點擊截圖中的驗證區域，即可在真實的橋標籤頁中點擊；聊天隨後會自動繼續。",
+  "Bridge {bridge}": "橋 {bridge}",
+  "(unreachable)": "（無法連線）",
+  "Holding until solved — no timeout.": "保持開啟直至驗證完成——無逾時。",
+  "Holding for up to {s}s per chat.": "每次聊天最多保持 {s} 秒。",
+  "Bridge {bridge} is unreachable right now.": "橋 {bridge} 目前無法連線。",
+  "No Arena captcha is being held on bridge {bridge} right now.": "橋 {bridge} 上目前沒有等待中的 Arena 驗證。",
+  "Bridge {bridge} · slot {slot}": "橋 {bridge} · 槽位 {slot}",
+  "waiting since {when}": "自 {when} 起等待",
+  "Held Arena tab screenshot": "已保持開啟的 Arena 標籤頁截圖",
+  "Loading screenshot…": "正在載入截圖…",
+  "Click the checkbox or challenge tiles in the screenshot — each click lands in the real bridge tab. Use Refresh if the page changed.": "點擊截圖中的核取方塊或挑戰方塊——每次點擊都會作用於真實的橋標籤頁。若頁面已變更，請使用重新整理。"
 }
