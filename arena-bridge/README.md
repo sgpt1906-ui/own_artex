@@ -80,7 +80,7 @@ planning falls back to the pool — just re-seed.
 | `GET /metrics` | request/error counters by code + pool snapshot (auth required) |
 | `GET /captcha/state` | slots parked on a Security Verification hold (auth required) |
 | `GET /captcha/screenshot.jpg?slot=N` | live JPEG of a held tab (auth required) |
-| `POST /captcha/click` | `{"slot", "x", "y"}` trusted click in a held tab (auth required) |
+| `POST /captcha/click` | `{"slot", "x", "y"}` trusted click in a held tab; `x`/`y` are CSS pixels in the tab viewport (auth required) |
 
 Upstream failures are mapped to typed OpenAI-style errors so ARTEX's
 pool/breaker can react correctly: `503 slots_busy`, `504 upstream_timeout`,
@@ -136,8 +136,11 @@ list is `GET /v1/models`.
 | `ARENA_BRIDGE_PORT` | `8799` | HTTP port when `--port` absent |
 | `ARENA_CHAT_TIMEOUT` | `600` | seconds to wait for one Arena answer |
 | `ARENA_NO_PROGRESS_TIMEOUT` | `60` | abort a send with no generating/answer progress for this long (0 = off); actively generating answers still get `ARENA_CHAT_TIMEOUT` |
-| `ARENA_CAPTCHA_WAIT` | `180` | park a chat that hits Arena's Security Verification check for in-tab solving (0 = fail fast); the screenshot/click surface above is proxied by ARTEX at `/api/arena-captcha/*` (bridges 1–3) so the operator can solve it from the panel; generation resumes when the check clears |
-| `ARENA_CAPTCHA_SOLVER_URL` / `_MODEL` / `_KEY` | — | optional OpenAI-compatible vision endpoint asked for captcha click points from screenshots (e.g. a leftover SandBase/TokenHarbor profile); unset = manual solving only |
+| `ARENA_CAPTCHA_WAIT` | `180` | park a chat that hits Arena's Security Verification check for in-tab solving (>0 seconds, then `503 security_check_required`; `0` = hold until solved — manual mode; `<0` = fail fast); the screenshot/click surface above is proxied by ARTEX at `/api/arena-captcha/*` (bridges 1–3) so the operator can solve it from the panel (Function → Browser → Arena captcha); generation resumes when the check clears |
+| `ARENA_CAPTCHA_NOTIFY_TOPIC` / `_SERVER` / `_TOKEN` | — / `https://ntfy.sh` / — | ntfy topic (+ optional server/Bearer token) pinged once when a hold starts, so the operator knows to solve the check in the ARTEX UI; unset topic = no notifications |
+| `ARENA_BRIDGE_NAME` | `arena-bridge` | label used in captcha notifications (set per fleet bridge) |
+| `ARENA_CAPTCHA_UI_URL` | — | optional "Solve in ARTEX" button link added to the ntfy notification |
+| `ARENA_CAPTCHA_SOLVER_URL` / `_MODEL` / `_KEY` | — | optional OpenAI-compatible vision endpoint asked for captcha click points from screenshots (e.g. a leftover SandBase/TokenHarbor profile); unset = manual solving only. reCAPTCHA image challenges are not reliably solvable this way, so manual solving in the ARTEX UI is the primary path |
 | `ARENA_SLOT_WAIT_TIMEOUT` | `ARENA_CHAT_TIMEOUT+120` | seconds to wait for a free slot before `503 slots_busy` |
 | `ARENA_BROWSER_SLOTS` | `5` | parallel Arena tabs in the one Chromium (1–32) |
 | `DISPLAY` | `:99` | X display for headed Chromium |

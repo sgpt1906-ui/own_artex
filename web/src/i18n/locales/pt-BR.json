@@ -3181,5 +3181,19 @@
   "Python PoC copied": "PoC em Python copiado",
   "No Python script generated.": "Nenhum script Python gerado.",
   "Shell PoC copied": "PoC em shell copiado",
-  "No shell script generated.": "Nenhum script shell gerado."
+  "No shell script generated.": "Nenhum script shell gerado.",
+  "Arena captcha": "Captcha do Arena",
+  "{count} waiting": "{count} aguardando",
+  "When an Arena chat behind the LLM pool hits a Security Verification check, the tab is held open here. Click the check in the screenshot to click through in the bridge tab; the chat then resumes by itself.": "Quando um chat do Arena atrás do pool de LLM encontra uma verificação de segurança, a guia fica aberta aqui. Clique na verificação na captura de tela para clicar na guia da ponte; o chat continua sozinho.",
+  "Bridge {bridge}": "Ponte {bridge}",
+  "(unreachable)": "(inalcançável)",
+  "Holding until solved — no timeout.": "Aguardando até ser resolvido — sem tempo limite.",
+  "Holding for up to {s}s per chat.": "Aguardando por até {s}s por chat.",
+  "Bridge {bridge} is unreachable right now.": "A ponte {bridge} está inacessível no momento.",
+  "No Arena captcha is being held on bridge {bridge} right now.": "Nenhum captcha do Arena está aguardando na ponte {bridge} agora.",
+  "Bridge {bridge} · slot {slot}": "Ponte {bridge} · slot {slot}",
+  "waiting since {when}": "aguardando desde {when}",
+  "Held Arena tab screenshot": "Captura de tela da guia do Arena aguardando",
+  "Loading screenshot…": "Carregando captura de tela…",
+  "Click the checkbox or challenge tiles in the screenshot — each click lands in the real bridge tab. Use Refresh if the page changed.": "Clique na caixa de seleção ou nos blocos do desafio na captura de tela — cada clique chega à guia real da ponte. Use Atualizar se a página mudou."
 }

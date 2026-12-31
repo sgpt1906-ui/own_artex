@@ -28,6 +28,7 @@ import type { SharedBrowserAction, SharedBrowserInput, SharedBrowserStatus } fro
 import { cn } from "@/lib/utils";
 
 import { initSharedBrowserPageState, sharedBrowserPageReducer } from "./_state/shared-browser-page.reducer";
+import { ArenaCaptchaPanel } from "./arena-captcha-panel";
 
 // The shared browser: the same Chromium the agents drive through the browser MCP.
 // The page shows its viewed tab live (CDP screencast frames over SSE). Take over to
@@ -334,6 +335,8 @@ export default function SharedBrowserPage() {
           )}
         </div>
       )}
+
+      <ArenaCaptchaPanel />
 
       {status.enabled && (
         <div className="flex flex-wrap items-center gap-2">
