@@ -99,6 +99,16 @@ class NatRulesTest(unittest.TestCase):
         self.assertEqual(got, ["203.0.113.1", "203.0.113.2"])
 
 
+class ArenaBypassTest(unittest.TestCase):
+    def test_arena_domains_in_bypass_list(self):
+        for dom in ("arena.ai", "www.google.com", "www.gstatic.com"):
+            self.assertIn(dom, te.BYPASS_DOMAINS)
+
+    def test_arena_bridge_marker_matches_fleet_containers(self):
+        self.assertIn(te.ARENA_BRIDGE_MARKER, "own_artex-arena-bridge-1")
+        self.assertIn(te.ARENA_BRIDGE_MARKER, "own_artex-arena-bridge-3")
+
+
 class ControlProtocolTest(unittest.TestCase):
     def test_bootstrap_and_newnym(self):
         server = FakeTorControlServer()

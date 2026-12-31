@@ -165,6 +165,9 @@ class HttpLayerTest(unittest.TestCase):
             ("timed out waiting for answer after 600s; stop=True tail=''", 504, "upstream_timeout"),
             ("Arena session not logged in (login dialog/landing shown)", 401, "session_expired"),
             ("navigation to https://arena.ai/direct did not become ready", 502, "arena_navigation_failed"),
+            ("arena security verification required: Security Verification", 503, "security_check_required"),
+            ("arena generation error: Something went wrong while generating your response.", 502, "arena_generation_error"),
+            ("arena rate limit: you've reached a rate limit. Please try again in a moment.", 429, "rate_limit_exceeded"),
         ]
         try:
             for message, status, code_expected in cases:
@@ -399,6 +402,56 @@ class BrowserPoolTest(unittest.TestCase):
             pool.chat("p", "Max")
         self.assertEqual(slot.reset_calls, 1)
         self.assertEqual(pool.stats()["idle"], 1)
+
+
+class ChatFailFastTest(unittest.TestCase):
+    """chat() must fail fast on Arena-side blocks, not burn the full timeout."""
+
+    def _fake_browser(self, states):
+        browser = srv.ArenaBrowser.__new__(srv.ArenaBrowser)
+        browser.ensure = lambda: None
+        browser.goto = lambda *a, **k: None
+        browser._dismiss_overlays = lambda: None
+        browser.select_model = lambda model="Max": None
+        browser._clear_editor = lambda: True
+        browser.send = lambda *a, **k: None
+
+        def fake_eval(expr, await_promise=True):
+            if "document.body.innerText.slice(0, 2000)" in expr:
+                return "logged in home"
+            return True
+
+        browser.eval = fake_eval
+        seq = list(states)
+
+        def fake_state():
+            if len(seq) > 1:
+                return seq.pop(0)
+            return seq[0]
+
+        browser._transcript_state = fake_state
+        return browser
+
+    def test_security_verification_fails_fast(self):
+        state = {"items": [], "stop": True, "agree": False, "err": None,
+                 "lock": "Security Verification", "url": "https://arena.ai/direct"}
+        browser = self._fake_browser([state])
+        with self.assertRaises(srv.BrowserError) as cm:
+            browser.chat("hi", timeout=30)
+        self.assertIn("security verification", str(cm.exception).lower())
+        api_err = srv.classify_browser_error(cm.exception)
+        self.assertEqual((api_err.status, api_err.code), (503, "security_check_required"))
+
+    def test_generation_error_fails_fast_after_streak(self):
+        state = {"items": [], "stop": False, "agree": False,
+                 "err": "Something went wrong while generating your response.",
+                 "lock": None, "url": "https://arena.ai/direct"}
+        browser = self._fake_browser([state])
+        with self.assertRaises(srv.BrowserError) as cm:
+            browser.chat("hi", timeout=30)
+        self.assertIn("generation error", str(cm.exception).lower())
+        api_err = srv.classify_browser_error(cm.exception)
+        self.assertEqual((api_err.status, api_err.code), (502, "arena_generation_error"))
 
 
 class ChromeDiscoveryTest(unittest.TestCase):

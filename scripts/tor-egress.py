@@ -9,8 +9,10 @@ IP about every 20 seconds, for free and with no credentials:
            TransPort/DNSPort, control port on loopback) and start tor
   apply    install transparent NAT redirect rules for the compose bridges:
            container TCP (and external DNS) goes into Tor, while private
-           ranges, the Tailscale sidecar source, and account-service IPs
-           (LLM providers, GitHub, Drive, HackerOne, package registries)
+           ranges, the Tailscale sidecar source, arena-bridge container
+           sources, and account-service IPs
+           (LLM providers, GitHub, Drive, HackerOne, package registries,
+           arena.ai + Google/reCAPTCHA assets)
            stay direct on the stable runner IP
   rotate   loop forever: SIGNAL NEWNYM every --interval seconds (new exit
            for new connections), refresh bypass IPs/rules, record exit IP
@@ -59,8 +61,21 @@ BYPASS_DOMAINS = [
     "proxy.golang.org", "go.dev", "deb.debian.org",
     "archive.ubuntu.com", "security.ubuntu.com", "ports.ubuntu.com",
     "login.tailscale.com", "controlplane.tailscale.com", "derp.tailscale.com",
+    # Arena browser bridge (logged-in account service): Tor exits trigger
+    # reCAPTCHA Enterprise security-check blocks and generation errors,
+    # so the bridge egresses on the stable runner IP (see
+    # ARENA_BRIDGE_MARKER below for the source-based bypass).
+    "arena.ai", "www.google.com", "www.gstatic.com",
+    "fonts.googleapis.com", "fonts.gstatic.com",
 ]
 COMPOSE_NET_SUFFIXES = ("_artex_backend", "_runner-net", "_egress-net", "_artex_front")
+# Containers whose name contains this marker (the Arena browser bridge,
+# incl. fleet bridges arena-bridge-2..5) keep direct egress for ALL
+# destinations: their logged-in browser traffic must not rotate through
+# Tor exit IPs (account-theft heuristics, captcha/security blocks) and
+# arena.ai sits behind a rotating-IP CDN, so IP-based bypass is fragile
+# while the source-based RETURN is exact.
+ARENA_BRIDGE_MARKER = "arena-bridge"
 
 
 def _stop_system_tor() -> None:
@@ -155,7 +170,11 @@ def apply_nat(restore_text: str):
 
 
 def discover_bridges(compose_file: str):
-    """Return (bridge_ifaces, tailscale_source_ips) for compose networks."""
+    """Return (bridge_ifaces, exclude_source_ips) for compose networks.
+
+    Exclude sources are containers that must never egress via Tor: the
+    Tailscale sidecar and any arena-bridge container.
+    """
     def run(*args, timeout=30):
         return subprocess.run(list(args), capture_output=True, text=True, timeout=timeout)
 
@@ -166,7 +185,7 @@ def discover_bridges(compose_file: str):
         if len(parts) == 2:
             nets[parts[0]] = parts[1].strip()
     bridges = []
-    ts_sources = []
+    exclude_sources = []
     res = run("docker", "ps", "-q")
     for cid in (res.stdout or "").split():
         res = run("docker", "inspect", "-f",
@@ -181,15 +200,15 @@ def discover_bridges(compose_file: str):
             net_name, ip = field.split("=", 1)
             if not any(net_name.endswith(sfx) for sfx in COMPOSE_NET_SUFFIXES):
                 continue
-            if cname.endswith("tailscale") and ip:
-                ts_sources.append(ip)
+            if ip and (cname.endswith("tailscale") or ARENA_BRIDGE_MARKER in cname):
+                exclude_sources.append(ip)
     for nid, nname in nets.items():
         if not any(nname.endswith(sfx) for sfx in COMPOSE_NET_SUFFIXES):
             continue
         iface = f"br-{nid[:12]}"
         if Path(f"/sys/class/net/{iface}").exists():
             bridges.append(iface)
-    return sorted(set(bridges)), sorted(set(ts_sources))
+    return sorted(set(bridges)), sorted(set(exclude_sources))
 
 
 class TorControl:
@@ -294,9 +313,9 @@ def rotate_once(ctrl: TorControl, status_file: Path, compose_file: str,
     ctrl.newnym()
     doc = {"state": "on", "rotated_at": _now(), "ip": check_exit_ip()}
     if transparent:
-        bridges, ts_sources = discover_bridges(compose_file)
+        bridges, exclude_sources = discover_bridges(compose_file)
         bypass = resolve_bypass([*BYPASS_DOMAINS, *extra_bypass])
-        apply_nat(build_nat_restore(bridges, bypass, ts_sources))
+        apply_nat(build_nat_restore(bridges, bypass, exclude_sources))
         doc["transparent"] = True
         doc["bridges"] = bridges
         doc["bypass_ips"] = len(bypass)
@@ -377,12 +396,12 @@ def main() -> int:
 
     if args.cmd == "apply":
         extra = [d.strip() for d in (args.extra_bypass or "").split(",") if d.strip()]
-        bridges, ts_sources = discover_bridges(args.compose_file)
+        bridges, exclude_sources = discover_bridges(args.compose_file)
         if not bridges:
             print("no compose bridges discovered; transparent redirect not applied", file=sys.stderr)
             return 1
         bypass = resolve_bypass([*BYPASS_DOMAINS, *extra])
-        apply_nat(build_nat_restore(bridges, bypass, ts_sources))
+        apply_nat(build_nat_restore(bridges, bypass, exclude_sources))
         doc = {**read_status(status_file), "state": "on", "transparent": True,
                "bridges": bridges, "bypass_ips": len(bypass), "updated_at": _now()}
         write_status(status_file, doc)

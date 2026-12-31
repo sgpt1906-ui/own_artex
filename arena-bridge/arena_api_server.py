@@ -492,7 +492,8 @@ class ArenaBrowser:
             const agree = [...document.querySelectorAll('button')].some(b => (b.textContent || '').trim() === 'Agree');
             const body = document.body ? document.body.innerText : '';
             const err = (body.match(/(?:something went wrong|too many requests|rate limit|an error occurred)[^\\n]{0,140}/i) || [null])[0];
-            return JSON.stringify({items, stop, agree, err, url: location.href, href: location.pathname});
+            const lock = (body.match(/(?:security verification|security check|verify (?:you are|that you're) human|are you a robot|captcha)[^\\n]{0,120}/i) || [null])[0];
+            return JSON.stringify({items, stop, agree, err, lock, url: location.href, href: location.pathname});
         })()""")
         return json.loads(raw)
 
@@ -573,6 +574,8 @@ class ArenaBrowser:
             raise BrowserError("send button not available")
         start = time.time()
         saw_stop = False
+        err_streak = 0
+        lock_streak = 0
         stable = 0
         last_sig = None
         answer = None
@@ -594,6 +597,25 @@ class ArenaBrowser:
                 })()""")
                 start = time.time()
                 continue
+            # Fail fast on Arena-side blocks instead of burning the whole
+            # answer timeout: a Security Verification (captcha) modal or a
+            # generation-error/rate-limit notice means no answer is coming.
+            if state.get("lock"):
+                lock_streak += 1
+                if lock_streak >= 2:
+                    raise BrowserError(f"arena security verification required: {state.get('lock')}")
+            else:
+                lock_streak = 0
+            err_txt = state.get("err") or ""
+            if err_txt and not self._assistant_answer(state)[0]:
+                err_streak += 1
+                if err_streak >= 3:
+                    low_err = err_txt.lower()
+                    if "rate limit" in low_err or "too many requests" in low_err:
+                        raise BrowserError(f"arena rate limit: {err_txt}")
+                    raise BrowserError(f"arena generation error: {err_txt}")
+            else:
+                err_streak = 0
             ans, item = self._assistant_answer(state)
             if state.get("stop"):
                 saw_stop = True
@@ -857,6 +879,12 @@ def classify_browser_error(exc):
     if "slots busy" in low or "all arena browser slots" in low:
         return ApiError(503, "slots_busy", "server_overloaded",
                         msg, retryable=True, retry_after=5)
+    if "security verification" in low or "security_check" in low or "captcha" in low:
+        return ApiError(503, "security_check_required", "upstream_error",
+                        msg, retryable=True, retry_after=120)
+    if "generation error" in low:
+        return ApiError(502, "arena_generation_error", "upstream_error",
+                        msg, retryable=True, retry_after=10)
     if "timed out waiting for answer" in low:
         return ApiError(504, "upstream_timeout", "upstream_timeout",
                         msg, retryable=True, retry_after=10)
