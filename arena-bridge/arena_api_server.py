@@ -131,6 +131,7 @@ class Chromium:
         self.proc = None
         self._bws = None
         self._bid = 0
+        self._call_lock = threading.RLock()
 
     # ---------- CDP plumbing (browser level) ----------
     def _http_json(self, path):
@@ -172,6 +173,10 @@ class Chromium:
         ], env=env, stdout=open(LOG, "ab"), stderr=subprocess.STDOUT, start_new_session=True)
 
     def _browser_call(self, method, **params):
+        with self._call_lock:
+            return self._browser_call_locked(method, **params)
+
+    def _browser_call_locked(self, method, **params):
         self._bid += 1
         mid = self._bid
         self._bws.send(json.dumps({"id": mid, "method": method, "params": params}))
@@ -186,6 +191,10 @@ class Chromium:
         raise BrowserError(f"{method}: timeout")
 
     def ensure_browser(self):
+        with self._call_lock:
+            return self._ensure_browser_locked()
+
+    def _ensure_browser_locked(self):
         """Launch Chromium if needed and connect the browser-level websocket."""
         if not self._chrome_alive():
             self.launch()
@@ -286,7 +295,7 @@ class ArenaBrowser:
     def js(self, expr):
         return self.eval(expr)
 
-    def goto(self, url, wait_ready_js, timeout=30):
+    def goto(self, url, wait_ready_js, timeout=90):
         self.send("Page.navigate", url=url)
         end = time.time() + timeout
         time.sleep(1.0)
@@ -413,12 +422,49 @@ class ArenaBrowser:
                 return it["pros"][-1], it
         return None, None
 
+    def _dismiss_overlays(self):
+        """Click away promo/onboarding overlays that cover the composer.
+
+        Arena intermittently shows a "1 of 4" onboarding carousel /
+        sign-up promo over the Direct chat; the editor exists in the DOM
+        (nav looks ready) but Send is unreachable and no answer ever
+        generates. Dismiss by button text/aria-label, a few rounds for
+        multi-step carousels. Best-effort: any failure is swallowed.
+        """
+        words = ("hide this", "skip", "not now", "maybe later", "dismiss",
+                 "get started", "close")
+        for _ in range(6):
+            try:
+                clicked = self.eval("""(() => {
+                    const words = %s;
+                    const els = [...document.querySelectorAll('button, a, [role="button"]')];
+                    const hit = els.find(b => {
+                        const t = (b.textContent || '').trim().toLowerCase();
+                        const a = (b.getAttribute('aria-label') || '').trim().toLowerCase();
+                        return words.includes(t) || a === 'close' || a === 'dismiss';
+                    });
+                    if (hit) { hit.click(); return true; }
+                    return false;
+                })()""" % (json.dumps(list(words)),))
+            except Exception:
+                return
+            if not clicked:
+                return
+            time.sleep(0.7)
+
     def chat(self, prompt, model="Max", timeout=600, on_event=None):
         """Open a fresh Direct chat, select model, send prompt, return (answer, chat_url)."""
         self.ensure()
-        self.goto("https://arena.ai/direct",
-                  "!!document.querySelector('[contenteditable=true]')")
+        ready_js = "!!document.querySelector('[contenteditable=true]')"
+        try:
+            self.goto("https://arena.ai/direct", ready_js, timeout=30)
+        except BrowserError:
+            # The onboarding/promo overlay can keep the composer from
+            # mounting at all; dismiss it and navigate once more.
+            self._dismiss_overlays()
+            self.goto("https://arena.ai/direct", ready_js)
         time.sleep(0.6)
+        self._dismiss_overlays()
         # logged-in check
         body_txt = self.eval("document.body.innerText.slice(0, 2000)") or ""
         if "Continue with Google" in body_txt and "Log in" in body_txt[:200]:
@@ -454,6 +500,7 @@ class ArenaBrowser:
         while time.time() - start < timeout:
             time.sleep(0.4)
             state = self._transcript_state()
+            self._dismiss_overlays()
             if state.get("agree"):
                 self.eval("""(() => { const b=[...document.querySelectorAll('button')].find(x=>(x.textContent||'').trim()==='Agree'); if(b){b.click(); return true;} return false; })()""")
                 time.sleep(0.4)
