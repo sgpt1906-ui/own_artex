@@ -158,13 +158,18 @@ services:
       ARENA_PROFILE_DIR: /app/data/arena-chrome-profile
       ARENA_API_KEY_FILE: /app/data/arena-bridge/arena_api_key.txt
       ARENA_API_KEY: ${ARENA_API_KEY:-}
-      # Parallel Arena tabs in the sidecar's single Chromium (default 5).
-      ARENA_BROWSER_SLOTS: "5"
+      # Parallel Arena tabs in the sidecar's single Chromium (default 5;
+      # 10 matches the ten Arena Worker profiles).
+      ARENA_BROWSER_SLOTS: "10"
     volumes:
       - ./data/arena-chrome-profile:/app/data/arena-chrome-profile
       - ./data/arena-bridge:/app/data/arena-bridge
     networks:
       - artex_backend
+      # artex_front gives NAT egress to arena.ai; artex_backend is
+      # internal-only, so on that network alone the sidecar's Chromium
+      # cannot even resolve DNS (DNS_PROBE_FINISHED_NO_INTERNET).
+      - artex_front
     healthcheck:
       test: ["CMD-SHELL", "python3 -c \"import urllib.request; urllib.request.urlopen('http://127.0.0.1:8799/health', timeout=5)\""]
       interval: 15s
