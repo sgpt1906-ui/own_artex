@@ -1,0 +1,123 @@
+# Arena bridge — DeepSeek V4.1 Flash planner for ARTEX
+
+Turns a logged-in [arena.ai](https://arena.ai) Direct Chat web session into
+the OpenAI-compatible API ARTEX already speaks, so ARTEX's **planner agent**
+can run on Arena web chats (default model `deepseek-v4.1-flash-high`) while
+workers keep using the normal LLM pool.
+
+Each request opens a fresh Direct chat in a headed Chromium, selects the
+requested model in Arena's picker, types the flattened prompt (system +
+transcript + tool specs, with tool results fed back as `TOOL RESULT` blocks),
+waits for the streamed answer to finish, extracts the final assistant text,
+and returns it as a chat completion — including prompt-based tool calling:
+with `tools` present the model must answer with one JSON object
+(`{"tool_calls":[...]}` or `{"content":"..."}`), which the server parses back
+into OpenAI `tool_calls` / `content` frames (streaming SSE supported).
+
+## How it is paired with ARTEX
+
+1. The gateway runs as the optional `arena-bridge` compose sidecar
+   (private `artex_backend` network, no published ports) from the same image
+   as ARTEX (Playwright Chromium headed under Xvfb).
+2. `scripts/arena_planner_seed.py` upserts one dedicated LLM profile —
+   `Arena Planner (DeepSeek V4.1 Flash)`, provider `openai`, base URL
+   `http://arena-bridge:8799/v1`, `pool_exclude=true` — and binds
+   `agents[planner].llm_profile_id` to it. The binding is the
+   highest-precedence routing level, so planner rounds use Arena exclusively
+   (the compactor, which shares the planner runtime, follows).
+3. Because the profile is pool-excluded it can never enter the general
+   failover chain. With the deployment default `llm_pool_bind_fallback=true`,
+   a bridge outage fails planning over to the pool instead of stalling tasks.
+
+Enable it per session in Drive `session-config.json`:
+
+```json
+{
+  "arena_planner": "true",
+  "arena_planner_model": "deepseek-v4.1-flash-high",
+  "arena_api_key": ""
+}
+```
+
+`arena_planner` defaults to `false`. `arena_api_key` is optional: when empty
+the gateway generates one into `data/arena-bridge/arena_api_key.txt` and the
+seed step reads it back from the sidecar. Auto-continue sanitizes all three
+keys into run-artex workflow inputs.
+
+## One-time Arena login (cookie seeding)
+
+The browser runs headed under Xvfb with no interactive display, so log in by
+injecting cookies exported from a normal browser you are already logged into
+arena.ai with:
+
+1. On arena.ai, export cookies for the domain (e.g. the *Get cookies.txt
+   LOCALLY* extension → `arena.ai` → export).
+2. Get the file into the deployment's `data/arena-bridge/` directory
+   (panel file manager, or `docker compose cp cookies.txt arena-bridge:/app/data/arena-bridge/`).
+3. Restart the sidecar — the entrypoint auto-seeds `/app/data/arena-bridge/cookies.txt`
+   on boot (then deletes it), or seed immediately inside the sidecar
+   (CDP is loopback-only there by design):
+
+```bash
+docker compose exec -T arena-bridge python3 /opt/arena-bridge/arena_seed_cookies.py /app/data/arena-bridge/cookies.txt
+```
+
+The seeder prints a `LOGGED IN` verdict when `arena.ai/direct` shows the
+composer. The profile lives in `data/arena-chrome-profile`, so the login
+rides normal Drive snapshots (full checkpoints). When Arena expires the
+session, planner calls start failing with "Arena session not logged in" and
+planning falls back to the pool — just re-seed.
+
+## Gateway API
+
+| Endpoint | Notes |
+|---|---|
+| `POST /v1/chat/completions` | OpenAI-compatible; `stream:true` → SSE chunks + `finish_reason` (+ usage chunk when `stream_options.include_usage`) |
+| `POST /ask` | `{"model", "prompt"}` → `{"ok", "response", "chat_url"}` |
+| `GET /v1/models` | Arena picker ids (auth required) |
+| `GET /health` | liveness (no auth) |
+| `GET /health/deep` | browser alive + current page (auth required) |
+| `GET /ui` | web playground (paste the API key in the sidebar) |
+
+Auth: `Authorization: Bearer <key>` or `X-API-Key: <key>`.
+`max_tokens`, `temperature`, `stop`, `reasoning_effort` etc. are accepted and
+ignored — the web chat has no knobs for them.
+
+Models include `deepseek-v4.1-flash-high`, `deepseek-v4.1-flash-max`,
+`Max`, `Router`, `gemini-3.8-flash-high`, `gpt-6-luna-max`, `kimi-k3.1-pro-max`,
+`claude-sonnet-5-5-high`, and others from Arena's picker; the authoritative
+list is `GET /v1/models`.
+
+## Structural limits (by design of a web-chat bridge)
+
+- **One browser, serialized requests** (~8–12 s per short prompt, longer for
+  planner-sized prompts). That is why the gateway is pinned to the planner
+  role only — never add it to the general pool.
+- **Stateless per call**: each ARTEX turn re-flattens the whole transcript
+  into a fresh Arena chat, so very long planner contexts get slower and may
+  hit Arena's input limits. The profile sets a conservative 64K context
+  window so ARTEX compacts planner context earlier.
+- **Prompt-based tool calling**: very long tool schemas or models that don't
+  follow the single-JSON rule can mis-format; the parser tolerates fences
+  and surrounding prose and falls back to raw text.
+- **Arena free-tier rate limits** apply; the gateway surfaces Arena's error
+  text in its 502 bodies and ARTEX's bind fallback covers outages.
+
+## Configuration (environment)
+
+| Var | Default | Meaning |
+|---|---|---|
+| `ARENA_PROFILE_DIR` | `<bridge dir>/arena-profile` | Chromium user-data-dir (compose: `/app/data/arena-chrome-profile`) |
+| `ARENA_API_KEY_FILE` | `<profile parent>/arena_api_key.txt` | load-or-create gateway key |
+| `ARENA_API_KEY` | — | gateway key directly (wins over file) |
+| `ARENA_CHROME_BIN` | auto-detect | Chromium binary (system, then Playwright cache) |
+| `ARENA_BRIDGE_BIND` | `127.0.0.1` | HTTP bind (compose sets `0.0.0.0` on the private network) |
+| `ARENA_BRIDGE_PORT` | `8799` | HTTP port when `--port` absent |
+| `ARENA_CHAT_TIMEOUT` | `240` | seconds to wait for one Arena answer |
+| `DISPLAY` | `:99` | X display for headed Chromium |
+
+Run the tests (no Chromium needed — stub browser + pure protocol functions):
+
+```bash
+python3 arena-bridge/test_arena_api_server.py
+```

@@ -1,0 +1,245 @@
+#!/usr/bin/env python3
+"""Tests for arena_api_server: HTTP layer with a stub browser (no Chromium
+needed) plus the pure prompt/tool-protocol functions, and the cookie parsers
+from arena_seed_cookies. Run: python3 arena-bridge/test_arena_api_server.py
+"""
+import importlib.util
+import json
+import os
+import threading
+import unittest
+import urllib.error
+import urllib.request
+from http.server import ThreadingHTTPServer
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+
+
+def _load(name):
+    spec = importlib.util.spec_from_file_location(name, os.path.join(HERE, name + ".py"))
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+
+srv = _load("arena_api_server")
+seed = _load("arena_seed_cookies")
+
+TOOL_JSON = '{"tool_calls":[{"name":"bash","arguments":{"command":"ls -la"}}]}'
+TOOLS_BODY = {
+    "model": "deepseek-v4.1-flash-high",
+    "messages": [{"role": "user", "content": "list files"}],
+    "tools": [{"type": "function", "function": {
+        "name": "bash", "description": "run shell",
+        "parameters": {"type": "object", "properties": {"command": {"type": "string"}}}}}],
+}
+
+
+class StubBrowser:
+    """LockedBrowser stand-in: canned chat answer, records prompts."""
+
+    def __init__(self, answer=TOOL_JSON):
+        self.answer = answer
+        self.calls = []
+
+    def chat(self, prompt, model):
+        self.calls.append((prompt, model))
+        return self.answer, "https://arena.ai/c/test-chat"
+
+    def health(self):
+        return {"ok": True, "page": "https://arena.ai/direct"}
+
+
+class HttpLayerTest(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.stub = StubBrowser()
+        cls.server = ThreadingHTTPServer(("127.0.0.1", 0), srv.make_handler(cls.stub, "testkey"))
+        cls.port = cls.server.server_address[1]
+        cls.thread = threading.Thread(target=cls.server.serve_forever, daemon=True)
+        cls.thread.start()
+
+    @classmethod
+    def tearDownClass(cls):
+        cls.server.shutdown()
+
+    def req(self, method, path, body=None, auth=True, raw=False):
+        data = json.dumps(body).encode() if body is not None else None
+        r = urllib.request.Request(f"http://127.0.0.1:{self.port}{path}", data=data, method=method)
+        if auth:
+            r.add_header("Authorization", "Bearer testkey")
+        if data:
+            r.add_header("Content-Type", "application/json")
+        try:
+            with urllib.request.urlopen(r, timeout=10) as resp:
+                payload = resp.read()
+                return resp.status, payload if raw else json.loads(payload)
+        except urllib.error.HTTPError as e:
+            payload = e.read()
+            return e.code, payload if raw else json.loads(payload)
+
+    def test_health_is_public(self):
+        code, body = self.req("GET", "/health", auth=False)
+        self.assertEqual(code, 200)
+        self.assertTrue(body["ok"])
+
+    def test_models_require_auth(self):
+        code, _ = self.req("GET", "/v1/models", auth=False)
+        self.assertEqual(code, 401)
+
+    def test_models_lists_deepseek_flash(self):
+        code, body = self.req("GET", "/v1/models")
+        self.assertEqual(code, 200)
+        ids = [m["id"] for m in body["data"]]
+        self.assertIn("deepseek-v4.1-flash-high", ids)
+        self.assertIn("deepseek-v4.1-flash-max", ids)
+
+    def test_ask_passthrough(self):
+        code, body = self.req("POST", "/ask", {"model": "deepseek-v4.1-flash-high", "prompt": "hi"})
+        self.assertEqual(code, 200)
+        self.assertTrue(body["ok"])
+        self.assertEqual(body["response"], TOOL_JSON)
+        self.assertEqual(body["chat_url"], "https://arena.ai/c/test-chat")
+
+    def test_no_tools_completion_is_plain_content(self):
+        code, body = self.req("POST", "/v1/chat/completions", {
+            "model": "deepseek-v4.1-flash-high",
+            "messages": [{"role": "user", "content": "hello"}]})
+        self.assertEqual(code, 200)
+        choice = body["choices"][0]
+        self.assertEqual(choice["finish_reason"], "stop")
+        self.assertEqual(choice["message"]["content"], TOOL_JSON)
+
+    def test_tools_completion_parses_tool_calls(self):
+        code, body = self.req("POST", "/v1/chat/completions", TOOLS_BODY)
+        self.assertEqual(code, 200)
+        choice = body["choices"][0]
+        self.assertEqual(choice["finish_reason"], "tool_calls")
+        tcs = choice["message"]["tool_calls"]
+        self.assertEqual(len(tcs), 1)
+        self.assertEqual(tcs[0]["function"]["name"], "bash")
+        self.assertEqual(json.loads(tcs[0]["function"]["arguments"]), {"command": "ls -la"})
+        self.assertTrue(tcs[0]["id"].startswith("call_"))
+
+    def test_streaming_tools_sse_frames(self):
+        body = dict(TOOLS_BODY, stream=True)
+        code, raw = self.req("POST", "/v1/chat/completions", body, raw=True)
+        self.assertEqual(code, 200)
+        text = raw.decode()
+        self.assertIn('"object": "chat.completion.chunk"', text)
+        self.assertIn('"finish_reason": "tool_calls"', text)
+        self.assertIn('"name": "bash"', text)
+        self.assertTrue(text.rstrip().endswith("data:"))
+
+    def test_missing_messages_400(self):
+        code, _ = self.req("POST", "/v1/chat/completions", {"model": "x"})
+        self.assertEqual(code, 400)
+
+    def test_wrong_key_401(self):
+        r = urllib.request.Request(f"http://127.0.0.1:{self.port}/v1/models")
+        r.add_header("Authorization", "Bearer wrongkey")
+        with self.assertRaises(urllib.error.HTTPError) as cm:
+            urllib.request.urlopen(r, timeout=10)
+        self.assertEqual(cm.exception.code, 401)
+
+
+class PromptBuildingTest(unittest.TestCase):
+    def test_tools_prompt_includes_protocol_and_specs(self):
+        prompt, specs = srv.build_arena_prompt(TOOLS_BODY)
+        self.assertIn("exactly ONE JSON object", prompt)
+        self.assertIn('"name":"bash"', prompt)
+        self.assertIn("USER:", prompt)
+        self.assertEqual([s["name"] for s in specs], ["bash"])
+
+    def test_multiturn_flattening(self):
+        body = {"messages": [
+            {"role": "system", "content": "be helpful"},
+            {"role": "user", "content": "run ls"},
+            {"role": "assistant", "content": "", "tool_calls": [
+                {"id": "call_1", "type": "function",
+                 "function": {"name": "bash", "arguments": "{\"command\": \"ls\"}"}}]},
+            {"role": "tool", "tool_call_id": "call_1", "content": "file.txt"},
+        ], "tools": TOOLS_BODY["tools"]}
+        prompt, _ = srv.build_arena_prompt(body)
+        self.assertIn("SYSTEM INSTRUCTIONS (from the runtime):\nbe helpful", prompt)
+        self.assertIn('ASSISTANT (tool call): bash({"command": "ls"})', prompt)
+        self.assertIn("TOOL RESULT [bash]:\nfile.txt", prompt)
+
+    def test_no_tools_prompt_is_plain(self):
+        prompt, specs = srv.build_arena_prompt(
+            {"messages": [{"role": "system", "content": "sys"},
+                          {"role": "user", "content": "q"}]})
+        self.assertEqual(prompt, "sys\n\nUSER:\nq")
+        self.assertEqual(specs, [])
+
+
+class ToolReplyParsingTest(unittest.TestCase):
+    SPECS = [{"name": "bash", "description": "", "parameters": {}}]
+
+    def test_plain_json(self):
+        kind, calls = srv.parse_tool_reply(TOOL_JSON, self.SPECS)
+        self.assertEqual(kind, "tool_calls")
+        self.assertEqual(calls[0]["name"], "bash")
+
+    def test_fenced_json(self):
+        kind, _ = srv.parse_tool_reply("```json\n" + TOOL_JSON + "\n```", self.SPECS)
+        self.assertEqual(kind, "tool_calls")
+
+    def test_prose_wrapped_json(self):
+        kind, _ = srv.parse_tool_reply("Here is the call: " + TOOL_JSON + " done", self.SPECS)
+        self.assertEqual(kind, "tool_calls")
+
+    def test_content_object(self):
+        kind, val = srv.parse_tool_reply('{"content": "all done"}', self.SPECS)
+        self.assertEqual((kind, val), ("content", "all done"))
+
+    def test_unknown_tool_rejected(self):
+        bad = '{"tool_calls":[{"name":"rm_rf","arguments":{}}]}'
+        self.assertIsNone(srv.parse_tool_reply(bad, self.SPECS))
+
+    def test_plain_text_no_match(self):
+        self.assertIsNone(srv.parse_tool_reply("just some text", self.SPECS))
+
+    def test_normalize_stringifies_bad_args(self):
+        calls = srv._normalize_calls(
+            {"tool_calls": [{"name": "bash", "arguments": "not json"}]}, {"bash"})
+        self.assertEqual(len(calls), 1)
+        json.loads(calls[0]["arguments"])  # must be valid JSON now
+
+
+class CookieParserTest(unittest.TestCase):
+    def test_netscape_txt(self):
+        text = ("# Netscape HTTP Cookie File\n"
+                "#HttpOnly_.arena.ai\tTRUE\t/\tTRUE\t1893456000\t_arena_session\tabc123\n"
+                ".arena.ai\tTRUE\t/\tFALSE\t0\tprefs\tdark\n"
+                ".example.com\tTRUE\t/\tFALSE\t0\tother\tnope\n")
+        cookies = seed.parse_cookies_txt(text)
+        self.assertEqual(len(cookies), 3)
+        first = cookies[0]
+        self.assertEqual(first["name"], "_arena_session")
+        self.assertTrue(first["httpOnly"])
+        self.assertEqual(first["expires"], 1893456000)
+        self.assertNotIn("expires", cookies[1])  # session cookie
+
+    def test_json_export(self):
+        text = json.dumps([
+            {"name": "s", "value": "v", "domain": ".arena.ai", "path": "/",
+             "expires": 1893456000.0, "httpOnly": True, "secure": True, "sameSite": "Lax"},
+            {"name": "t", "value": "x", "domain": ".arena.ai", "expires": -1},
+        ])
+        cookies = seed.parse_cookies_json(text)
+        self.assertEqual(cookies[0]["sameSite"], "Lax")
+        self.assertNotIn("expires", cookies[1])
+
+
+class ChromeDiscoveryTest(unittest.TestCase):
+    def test_find_chrome_bin_returns_path(self):
+        # In CI/dev the binary may not exist; the function must still return
+        # the configured fallback chain head without raising.
+        path = srv._find_chrome_bin()
+        self.assertIsInstance(path, str)
+        self.assertTrue(path)
+
+
+if __name__ == "__main__":
+    unittest.main(verbosity=2)

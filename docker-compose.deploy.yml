@@ -135,6 +135,42 @@ services:
     logging: *default-logging
     restart: unless-stopped
 
+  # Arena.ai web-chat gateway (optional, profile-gated): drives a headed
+  # Chromium under Xvfb on arena.ai Direct Chat and serves it as an
+  # OpenAI-compatible API. ARTEX's planner agent is pinned to it via a
+  # dedicated LLM profile (scripts/arena_planner_seed.py) so planning runs on
+  # DeepSeek V4.1 Flash web chats while workers keep the normal pool.
+  # No host ports are published: the API (8799) is reachable only from
+  # containers on artex_backend, and Chromium's CDP (9340) stays loopback-only
+  # inside this container. The Chromium profile and the
+  # generated API key live under ./data so Drive snapshots persist them;
+  # drop cookies.txt into ./data/arena-bridge (e.g. via the panel file
+  # manager) and the entrypoint seeds the Arena login on next start.
+  arena-bridge:
+    image: ${ARTEX_IMAGE:-ghcr.io/sgpt1906-ui/own_artex:latest}
+    profiles: ["arena-bridge"]
+    entrypoint: ["/bin/sh", "-ec"]
+    command:
+      - Xvfb :99 -screen 0 1280x900x24 -nolisten tcp >/tmp/xvfb.log 2>&1 & python3 /opt/arena-bridge/arena_seed_cookies.py --seed-if-present /app/data/arena-bridge/cookies.txt || true; exec python3 /opt/arena-bridge/arena_api_server.py --port 8799 --chrome-port 9340
+    environment:
+      DISPLAY: ":99"
+      ARENA_BRIDGE_BIND: "0.0.0.0"
+      ARENA_PROFILE_DIR: /app/data/arena-chrome-profile
+      ARENA_API_KEY_FILE: /app/data/arena-bridge/arena_api_key.txt
+      ARENA_API_KEY: ${ARENA_API_KEY:-}
+    volumes:
+      - ./data/arena-chrome-profile:/app/data/arena-chrome-profile
+      - ./data/arena-bridge:/app/data/arena-bridge
+    networks:
+      - artex_backend
+    healthcheck:
+      test: ["CMD-SHELL", "python3 -c \"import urllib.request; urllib.request.urlopen('http://127.0.0.1:8799/health', timeout=5)\""]
+      interval: 15s
+      timeout: 10s
+      retries: 20
+    logging: *default-logging
+    restart: unless-stopped
+
   artex-worker:
     image: ${ARTEX_WORKER_IMAGE:-ghcr.io/sgpt1906-ui/own_artex-worker:latest}
     profiles: ["build-only"]

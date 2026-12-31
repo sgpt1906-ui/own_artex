@@ -1,6 +1,7 @@
 # System Python packages installed in Dockerfile for agent-generated scripts.
 # Direct pins: requests==2.34.2, beautifulsoup4==4.15.0, lxml==6.2.1,
-# urllib3==2.8.1, pyyaml==6.0.2, jinja2==3.1.6, colorama==0.4.6, tqdm==4.67.1.
+# urllib3==2.8.1, pyyaml==6.0.2, jinja2==3.1.6, colorama==0.4.6, tqdm==4.67.1,
+# websockets==15.0.1 (arena-bridge CDP client).
 #
 # Complete transitive closure for CPython 3.12 on Linux (linux/amd64 and
 # linux/arm64) with SHA-256 digests for every PyPI release artifact.
@@ -580,3 +581,7 @@ typing-extensions==4.16.0 \
 urllib3==2.8.1 \
     --hash=sha256:12e17a1ecf5a4b92c85b50e43c624b039033bf0ffadb98f77cd8e53fa57b0435 \
     --hash=sha256:e7d3300530d62cdca7358781619e2d9ec169098e948ec0a2c5bef45b652f6b95
+websockets==15.0.1 \
+    --hash=sha256:64dee438fed052b52e4f98f76c5790513235efaa1ef7f3f2192c392cd7c91b65 \
+    --hash=sha256:e8b56bdcdb4505c8078cb6c7157d9811a85790f2f2b3632c7d1462ab5783d215 \
+    --hash=sha256:82544de02076bafba038ce055ee6412d68da13ab47f0c60cab827346de828dee
