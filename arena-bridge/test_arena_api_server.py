@@ -168,7 +168,7 @@ class HttpLayerTest(unittest.TestCase):
             ("arena security verification required: Security Verification", 503, "security_check_required"),
             ("arena generation error: Something went wrong while generating your response.", 502, "arena_generation_error"),
             ("arena rate limit: you've reached a rate limit. Please try again in a moment.", 429, "rate_limit_exceeded"),
-            ("arena no progress for 60s after send (no generating/answer state); giving up instead of waiting 600s", 504, "arena_no_progress"),
+            ("arena no progress for 60s (no new assistant text; stop=True ans_len=12); giving up instead of waiting 600s", 504, "arena_no_progress"),
         ]
         try:
             for message, status, code_expected in cases:
@@ -597,21 +597,86 @@ class ChatFailFastTest(unittest.TestCase):
         api_err = srv.classify_browser_error(cm.exception)
         self.assertEqual((api_err.status, api_err.code), (504, "arena_no_progress"))
 
-    def test_generating_state_feeds_watchdog(self):
-        # While the Stop button is shown Arena IS generating: even if
-        # that outlasts the no-progress window, chat() must not abort
-        # with no-progress (it ends via the normal answer/timeout path).
-        state = {"items": [], "stop": True, "agree": False, "err": None,
+    def test_generating_growth_feeds_watchdog(self):
+        # While the Stop button is shown AND the assistant text keeps
+        # growing, Arena IS generating: even if the answer outlasts
+        # the no-progress window, chat() must not abort (growth feeds
+        # the watchdog every poll).
+        def gen(text):
+            return {"items": [{"is_user": False, "pros": [text]}],
+                    "stop": True, "agree": False, "err": None,
+                    "lock": None, "url": "https://arena.ai/direct"}
+        answered = {"items": [{"is_user": False, "pros": ["hello-from-arena"]}],
+                    "stop": False, "agree": False, "err": None,
+                    "lock": None, "url": "https://arena.ai/direct"}
+        states = [gen("h"), gen("hel"), gen("hello-fr"),
+                  gen("hello-from-are"), gen("hello-from-arena"), answered]
+        browser = self._fake_browser(states)
+        old = srv.NO_PROGRESS_TIMEOUT
+        srv.NO_PROGRESS_TIMEOUT = 1
+        try:
+            answer, _url = browser.chat("hi", timeout=30)
+        finally:
+            srv.NO_PROGRESS_TIMEOUT = old
+        self.assertEqual(answer, "hello-from-arena")
+
+    def test_stalled_generation_fails_fast(self):
+        # Stop button up but the assistant text never grows: the
+        # generation froze (dropped stream). chat() must fail fast at
+        # the no-progress deadline instead of riding out `timeout`.
+        state = {"items": [{"is_user": False, "pros": ["partial answer"]}],
+                 "stop": True, "agree": False, "err": None,
                  "lock": None, "url": "https://arena.ai/direct"}
         browser = self._fake_browser([state])
         old = srv.NO_PROGRESS_TIMEOUT
         srv.NO_PROGRESS_TIMEOUT = 1
         try:
             with self.assertRaises(srv.BrowserError) as cm:
-                browser.chat("hi", timeout=3)
+                browser.chat("hi", timeout=30)
         finally:
             srv.NO_PROGRESS_TIMEOUT = old
-        self.assertIn("timed out waiting for answer", str(cm.exception).lower())
+        self.assertIn("no progress", str(cm.exception).lower())
+        api_err = srv.classify_browser_error(cm.exception)
+        self.assertEqual((api_err.status, api_err.code), (504, "arena_no_progress"))
+
+    def test_agree_and_lock_prefers_lock(self):
+        # A Security Verification modal also shows an Agree button.
+        # The lock must win: with the hold disabled the chat fails
+        # fast as security-verification instead of looping Agree.
+        state = {"items": [], "stop": False, "agree": True, "err": None,
+                 "lock": "Security Verification", "login": False,
+                 "url": "https://arena.ai/direct"}
+        browser = self._fake_browser([state])
+        old = srv.CAPTCHA_WAIT
+        srv.CAPTCHA_WAIT = -1
+        try:
+            with self.assertRaises(srv.BrowserError) as cm:
+                browser.chat("hi", timeout=10)
+        finally:
+            srv.CAPTCHA_WAIT = old
+        self.assertIn("security verification required", str(cm.exception).lower())
+
+    def test_agree_loop_is_bounded(self):
+        # A page that forever shows Agree (no lock, no progress) must
+        # not loop until the outer timeout resets itself each poll.
+        state = {"items": [], "stop": False, "agree": True, "err": None,
+                 "lock": None, "login": False,
+                 "url": "https://arena.ai/direct"}
+        browser = self._fake_browser([state])
+        with self.assertRaises(srv.BrowserError) as cm:
+            browser.chat("hi", timeout=60)
+        self.assertIn("no progress", str(cm.exception).lower())
+
+    def test_login_wall_fails_fast(self):
+        state = {"items": [], "stop": False, "agree": False, "err": None,
+                 "lock": None, "login": True,
+                 "url": "https://arena.ai/direct"}
+        browser = self._fake_browser([state])
+        with self.assertRaises(srv.BrowserError) as cm:
+            browser.chat("hi", timeout=30)
+        self.assertIn("not logged in", str(cm.exception).lower())
+        api_err = srv.classify_browser_error(cm.exception)
+        self.assertEqual((api_err.status, api_err.code), (401, "session_expired"))
 
 
 class ChromeDiscoveryTest(unittest.TestCase):
