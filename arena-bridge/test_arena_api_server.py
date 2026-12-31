@@ -316,6 +316,22 @@ class ChromeDiscoveryTest(unittest.TestCase):
         self.assertIsInstance(path, str)
         self.assertTrue(path)
 
+    def test_find_chrome_bin_playwright_browsers_path(self):
+        # The ARTEX image sets PLAYWRIGHT_BROWSERS_PATH and ships Chromium
+        # under chrome-linux64/ (newer Playwright layout). Discovery must
+        # honor both, ahead of the /usr/bin/chromium fallback.
+        import tempfile
+        from unittest import mock
+        with tempfile.TemporaryDirectory() as td:
+            chrome = os.path.join(td, "chromium-9999", "chrome-linux64", "chrome")
+            os.makedirs(os.path.dirname(chrome))
+            open(chrome, "w").close()
+            env = {k: v for k, v in os.environ.items() if k != "ARENA_CHROME_BIN"}
+            env["PLAYWRIGHT_BROWSERS_PATH"] = td
+            with mock.patch.dict(os.environ, env, clear=True), \
+                    mock.patch("os.path.exists", return_value=False):
+                self.assertEqual(srv._find_chrome_bin(), chrome)
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)
