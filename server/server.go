@@ -2445,7 +2445,8 @@ func (s *Server) testLLM(w http.ResponseWriter, r *http.Request) {
 	defer transport.CloseIdleConnections()
 	cfg.HTTPTransport = transport
 	cfg.RedirectPolicy = guard
-	// Retry params do [not] go into the connection test: the test has a 30s hard timeout, and stacking the configured retry counts/long intervals on top
+	// Retry params do [not] go into the connection test: the test's own timeout is bounded (see connTestTimeout: 30s floor, raised toward the
+	// profile's configured request timeout for legitimately slow endpoints, 180s ceiling), and stacking the configured retry counts/long intervals on top
 	// would only turn a perfectly usable endpoint into a "timeout failure". The test asks "does this endpoint work at all"; retry pacing
 	// is a runtime concern.
 	lat, reply, err := agent.TestConnection(r.Context(), cfg)

@@ -840,12 +840,35 @@ func clipBody(s string) string {
 // TestConnection makes a minimal real completion to verify the provider/model/
 // endpoint/key actually work. Returns the round-trip latency and the model's
 // reply text.
+// connTestTimeout bounds a connection test. Fast endpoints answer well
+// under the 30s floor, so their tests keep the historical bound. An
+// endpoint whose configured request timeout is longer — a browser-backed
+// gateway that drives a real web chat, or a slow reasoning model — gets
+// up to that timeout (capped), so the test button reports whether the
+// endpoint actually works instead of a misleading deadline error. The
+// ceiling keeps a panel test from hanging indefinitely.
+func connTestTimeout(c Config) time.Duration {
+	const floor, ceiling = 30 * time.Second, 180 * time.Second
+	timeout := c.RequestTimeout
+	if timeout == 0 {
+		timeout = LLMRequestTimeout()
+	}
+	switch {
+	case timeout > ceiling:
+		return ceiling
+	case timeout > floor:
+		return timeout
+	default:
+		return floor
+	}
+}
+
 func TestConnection(ctx context.Context, c Config) (time.Duration, string, error) {
 	prov, err := c.NewProvider()
 	if err != nil {
 		return 0, "", err
 	}
-	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
+	ctx, cancel := context.WithTimeout(ctx, connTestTimeout(c))
 	defer cancel()
 	// Capture the raw wire messages: what a connection test most needs to see is
 	// exactly what the gateway returned (status code + response body), which is gone
