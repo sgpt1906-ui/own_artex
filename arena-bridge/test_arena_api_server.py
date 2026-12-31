@@ -41,13 +41,23 @@ class StubBrowser:
     def __init__(self, answer=TOOL_JSON):
         self.answer = answer
         self.calls = []
+        self.error = None
+        self.partials = []
 
-    def chat(self, prompt, model):
+    def chat(self, prompt, model, on_event=None):
         self.calls.append((prompt, model))
+        if self.error is not None:
+            raise self.error
+        if on_event is not None:
+            for txt in self.partials:
+                on_event({"items": [{"is_user": False, "pros": [txt]}], "stop": True})
         return self.answer, "https://arena.ai/c/test-chat"
 
     def health(self):
         return {"ok": True, "page": "https://arena.ai/direct"}
+
+    def stats(self):
+        return {"slots": 5, "idle": 5, "busy": 0}
 
 
 class HttpLayerTest(unittest.TestCase):
@@ -129,7 +139,58 @@ class HttpLayerTest(unittest.TestCase):
         self.assertIn('"object": "chat.completion.chunk"', text)
         self.assertIn('"finish_reason": "tool_calls"', text)
         self.assertIn('"name": "bash"', text)
-        self.assertTrue(text.rstrip().endswith("data:"))
+        self.assertTrue(text.rstrip().endswith("data: [DONE]"))
+
+    def test_streaming_content_emits_deltas(self):
+        self.stub.answer = "Hello world"
+        self.stub.partials = ["Hel", "Hello"]
+        try:
+            code, raw = self.req("POST", "/v1/chat/completions", {
+                "model": "deepseek-v4.1-flash-high", "stream": True,
+                "messages": [{"role": "user", "content": "hi"}]}, raw=True)
+        finally:
+            self.stub.answer = TOOL_JSON
+            self.stub.partials = []
+        self.assertEqual(code, 200)
+        text = raw.decode()
+        self.assertIn('"content": "Hel"', text)
+        self.assertIn('"content": "lo"', text)
+        self.assertIn('"content": " world"', text)
+        self.assertIn('"finish_reason": "stop"', text)
+        self.assertTrue(text.rstrip().endswith("data: [DONE]"))
+
+    def test_error_taxonomy_maps_browser_errors(self):
+        cases = [
+            ("all 5 arena browser slots busy (waited 720s)", 503, "slots_busy"),
+            ("timed out waiting for answer after 600s; stop=True tail=''", 504, "upstream_timeout"),
+            ("Arena session not logged in (login dialog/landing shown)", 401, "session_expired"),
+            ("navigation to https://arena.ai/direct did not become ready", 502, "arena_navigation_failed"),
+            ("arena security verification required: Security Verification", 503, "security_check_required"),
+            ("arena generation error: Something went wrong while generating your response.", 502, "arena_generation_error"),
+            ("arena rate limit: you've reached a rate limit. Please try again in a moment.", 429, "rate_limit_exceeded"),
+            ("arena no progress for 60s after send (no generating/answer state); giving up instead of waiting 600s", 504, "arena_no_progress"),
+        ]
+        try:
+            for message, status, code_expected in cases:
+                with self.subTest(code=code_expected):
+                    self.stub.error = srv.BrowserError(message)
+                    code, body = self.req("POST", "/v1/chat/completions", {
+                        "model": "deepseek-v4.1-flash-high",
+                        "messages": [{"role": "user", "content": "hi"}]})
+                    self.assertEqual(code, status)
+                    self.assertEqual(body["error"]["code"], code_expected)
+                    self.assertIn("message", body["error"])
+        finally:
+            self.stub.error = None
+
+    def test_metrics_requires_auth_and_reports(self):
+        code, _ = self.req("GET", "/metrics", auth=False)
+        self.assertEqual(code, 401)
+        code, body = self.req("GET", "/metrics")
+        self.assertEqual(code, 200)
+        self.assertIn("chat_requests", body)
+        self.assertIn("by_error_code", body)
+        self.assertEqual(body["pool"]["slots"], 5)
 
     def test_missing_messages_400(self):
         code, _ = self.req("POST", "/v1/chat/completions", {"model": "x"})
@@ -252,6 +313,22 @@ class _FakeSlot:
                 c["cur"] -= 1
 
 
+class _FakeSlotStream:
+    def __init__(self):
+        self.reset_calls = 0
+        self.fail = False
+
+    def chat(self, prompt, model, timeout=240, on_event=None):
+        if self.fail:
+            raise srv.BrowserError("timed out waiting for answer after 600s")
+        if on_event is not None:
+            on_event({"items": [{"is_user": False, "pros": ["partial"]}], "stop": True})
+        return ("streamed-answer", "https://arena.ai/c/x")
+
+    def reset(self):
+        self.reset_calls += 1
+
+
 class BrowserPoolTest(unittest.TestCase):
     def _pool(self, n, delay):
         counter = {"lock": threading.Lock(), "cur": 0, "max": 0}
@@ -304,8 +381,114 @@ class BrowserPoolTest(unittest.TestCase):
 
     def test_slot_count_clamp(self):
         self.assertEqual(srv.BrowserPool(slots=0).n, 1)
-        self.assertEqual(srv.BrowserPool(slots=99).n, 16)
+        self.assertEqual(srv.BrowserPool(slots=20).n, 20)
+        self.assertEqual(srv.BrowserPool(slots=99).n, srv.MAX_SLOTS)
         self.assertEqual(srv.BrowserPool(slots="bogus").n, 5)
+        from unittest import mock
+        with mock.patch.dict(os.environ, {"ARENA_BROWSER_SLOTS": "20"}):
+            self.assertEqual(srv._slot_count(), 20)
+        with mock.patch.dict(os.environ, {"ARENA_BROWSER_SLOTS": "999"}):
+            self.assertEqual(srv._slot_count(), srv.MAX_SLOTS)
+
+    def test_pool_passes_on_event_and_recycles_on_error(self):
+        slot = _FakeSlotStream()
+        pool = srv.BrowserPool(slots=1, slot_factory=lambda i: slot)
+        seen = []
+        ans, _url = pool.chat("p", "Max", on_event=seen.append)
+        self.assertEqual(ans, "streamed-answer")
+        self.assertEqual(len(seen), 1)
+        self.assertEqual(slot.reset_calls, 0)
+        slot.fail = True
+        with self.assertRaises(srv.BrowserError):
+            pool.chat("p", "Max")
+        self.assertEqual(slot.reset_calls, 1)
+        self.assertEqual(pool.stats()["idle"], 1)
+
+
+class ChatFailFastTest(unittest.TestCase):
+    """chat() must fail fast on Arena-side blocks, not burn the full timeout."""
+
+    def _fake_browser(self, states):
+        browser = srv.ArenaBrowser.__new__(srv.ArenaBrowser)
+        browser.ensure = lambda: None
+        browser.goto = lambda *a, **k: None
+        browser._dismiss_overlays = lambda: None
+        browser.select_model = lambda model="Max": None
+        browser._clear_editor = lambda: True
+        browser.send = lambda *a, **k: None
+
+        def fake_eval(expr, await_promise=True):
+            if "document.body.innerText.slice(0, 2000)" in expr:
+                return "logged in home"
+            if "slice(-400)" in expr:
+                return ""
+            return True
+
+        browser.eval = fake_eval
+        seq = list(states)
+
+        def fake_state():
+            if len(seq) > 1:
+                return seq.pop(0)
+            return seq[0]
+
+        browser._transcript_state = fake_state
+        return browser
+
+    def test_security_verification_fails_fast(self):
+        state = {"items": [], "stop": True, "agree": False, "err": None,
+                 "lock": "Security Verification", "url": "https://arena.ai/direct"}
+        browser = self._fake_browser([state])
+        with self.assertRaises(srv.BrowserError) as cm:
+            browser.chat("hi", timeout=30)
+        self.assertIn("security verification", str(cm.exception).lower())
+        api_err = srv.classify_browser_error(cm.exception)
+        self.assertEqual((api_err.status, api_err.code), (503, "security_check_required"))
+
+    def test_generation_error_fails_fast_after_streak(self):
+        state = {"items": [], "stop": False, "agree": False,
+                 "err": "Something went wrong while generating your response.",
+                 "lock": None, "url": "https://arena.ai/direct"}
+        browser = self._fake_browser([state])
+        with self.assertRaises(srv.BrowserError) as cm:
+            browser.chat("hi", timeout=30)
+        self.assertIn("generation error", str(cm.exception).lower())
+        api_err = srv.classify_browser_error(cm.exception)
+        self.assertEqual((api_err.status, api_err.code), (502, "arena_generation_error"))
+
+    def test_no_progress_watchdog_fails_fast(self):
+        # Arena silently drops the send: no Stop button, no answer text,
+        # no error/lock. chat() must give up at the no-progress deadline
+        # instead of waiting out the full answer timeout.
+        state = {"items": [], "stop": False, "agree": False, "err": None,
+                 "lock": None, "url": "https://arena.ai/direct"}
+        browser = self._fake_browser([state])
+        old = srv.NO_PROGRESS_TIMEOUT
+        srv.NO_PROGRESS_TIMEOUT = 1
+        try:
+            with self.assertRaises(srv.BrowserError) as cm:
+                browser.chat("hi", timeout=30)
+        finally:
+            srv.NO_PROGRESS_TIMEOUT = old
+        self.assertIn("no progress", str(cm.exception).lower())
+        api_err = srv.classify_browser_error(cm.exception)
+        self.assertEqual((api_err.status, api_err.code), (504, "arena_no_progress"))
+
+    def test_generating_state_feeds_watchdog(self):
+        # While the Stop button is shown Arena IS generating: even if
+        # that outlasts the no-progress window, chat() must not abort
+        # with no-progress (it ends via the normal answer/timeout path).
+        state = {"items": [], "stop": True, "agree": False, "err": None,
+                 "lock": None, "url": "https://arena.ai/direct"}
+        browser = self._fake_browser([state])
+        old = srv.NO_PROGRESS_TIMEOUT
+        srv.NO_PROGRESS_TIMEOUT = 1
+        try:
+            with self.assertRaises(srv.BrowserError) as cm:
+                browser.chat("hi", timeout=3)
+        finally:
+            srv.NO_PROGRESS_TIMEOUT = old
+        self.assertIn("timed out waiting for answer", str(cm.exception).lower())
 
 
 class ChromeDiscoveryTest(unittest.TestCase):

@@ -72,11 +72,18 @@ planning falls back to the pool — just re-seed.
 
 | Endpoint | Notes |
 |---|---|
-| `POST /v1/chat/completions` | OpenAI-compatible; `stream:true` → SSE chunks + `finish_reason` (+ usage chunk when `stream_options.include_usage`) |
+| `POST /v1/chat/completions` | OpenAI-compatible; `stream:true` → true SSE deltas from the live transcript (+ heartbeat comments in tool mode) + `finish_reason` + `data: [DONE]` (+ usage chunk when `stream_options.include_usage`) |
 | `POST /ask` | `{"model", "prompt"}` → `{"ok", "response", "chat_url"}` |
 | `GET /v1/models` | Arena picker ids (auth required) |
 | `GET /health` | liveness (no auth) |
 | `GET /health/deep` | browser alive + current page (auth required) |
+| `GET /metrics` | request/error counters by code + pool snapshot (auth required) |
+
+Upstream failures are mapped to typed OpenAI-style errors so ARTEX's
+pool/breaker can react correctly: `503 slots_busy`, `504 upstream_timeout`,
+`429 rate_limit_exceeded`, `401 session_expired`, `502
+arena_navigation_failed` / `arena_ui_changed`, `503 browser_unavailable`
+(retryable ones carry `Retry-After`).
 | `GET /ui` | web playground (paste the API key in the sidebar) |
 
 Auth: `Authorization: Bearer <key>` or `X-API-Key: <key>`.
@@ -90,12 +97,15 @@ list is `GET /v1/models`.
 
 ## Structural limits (by design of a web-chat bridge)
 
-- **One browser, parallel tabs** (default 5 slots, `ARENA_BROWSER_SLOTS`):
-  each request checks out its own Arena tab, so concurrent planner/compactor
-  calls proceed in parallel instead of serializing (~8–12 s per short prompt,
-  longer for planner-sized prompts). Arena-side per-account rate limits are
-  then the real ceiling. That is why the gateway is pinned to the planner
-  role only — never add it to the general pool.
+- **One browser, parallel tabs** (`ARENA_BROWSER_SLOTS`, hard cap 32 in one
+  Chromium; compose sets 20): each request checks out its own Arena tab, so
+  concurrent calls proceed in parallel instead of serializing (~8–12 s per
+  short prompt, longer for planner-sized prompts). Failed chats recycle
+  their tab. Arena-side per-account rate limits are then the real ceiling.
+  To scale beyond one account, run one bridge per account
+  (`docker-compose.arena-fleet.yml` adds bridges 2–5, each with its own
+  Chromium port, profile dir, cookies and gateway key) and point separate
+  ARTEX profiles at each bridge endpoint.
 - **Planner exclusivity**: the ARTEX seed binds the planner agent with
   `llm_exclusive=true`, so planning uses this gateway alone and fails loudly
   if it is down — it never falls back to the pool or other LLM profiles.
@@ -119,8 +129,10 @@ list is `GET /v1/models`.
 | `ARENA_CHROME_BIN` | auto-detect | Chromium binary (system, then Playwright cache) |
 | `ARENA_BRIDGE_BIND` | `127.0.0.1` | HTTP bind (compose sets `0.0.0.0` on the private network) |
 | `ARENA_BRIDGE_PORT` | `8799` | HTTP port when `--port` absent |
-| `ARENA_CHAT_TIMEOUT` | `240` | seconds to wait for one Arena answer |
-| `ARENA_BROWSER_SLOTS` | `5` | parallel Arena tabs in the one Chromium (1–16) |
+| `ARENA_CHAT_TIMEOUT` | `600` | seconds to wait for one Arena answer |
+| `ARENA_NO_PROGRESS_TIMEOUT` | `60` | abort a send with no generating/answer progress for this long (0 = off); actively generating answers still get `ARENA_CHAT_TIMEOUT` |
+| `ARENA_SLOT_WAIT_TIMEOUT` | `ARENA_CHAT_TIMEOUT+120` | seconds to wait for a free slot before `503 slots_busy` |
+| `ARENA_BROWSER_SLOTS` | `5` | parallel Arena tabs in the one Chromium (1–32) |
 | `DISPLAY` | `:99` | X display for headed Chromium |
 
 Run the tests (no Chromium needed — stub browser + pure protocol functions):

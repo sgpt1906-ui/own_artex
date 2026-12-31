@@ -22,7 +22,13 @@ Configuration via environment (all optional):
     ARENA_BRIDGE_BIND    HTTP bind address (default 127.0.0.1; the ARTEX
                          compose sidecar sets 0.0.0.0 on its private network)
     ARENA_BRIDGE_PORT    HTTP port when --port is not given (default 8799)
-    ARENA_CHAT_TIMEOUT   seconds to wait for one Arena answer (default 240)
+    ARENA_CHAT_TIMEOUT   seconds to wait for one Arena answer (default 600)
+    ARENA_NO_PROGRESS_TIMEOUT  abort when no generating/answer progress is
+                         seen for this many seconds (default 60; 0 = off).
+                         Actively-generating long answers are unaffected.
+    ARENA_SLOT_WAIT_TIMEOUT seconds to wait for a free browser slot
+                         (default: ARENA_CHAT_TIMEOUT + 120)
+    ARENA_BROWSER_SLOTS  parallel tabs in the one Chromium (default 5)
     DISPLAY              X display for the headed browser (default :99)
 
 Endpoints:
@@ -31,7 +37,7 @@ Endpoints:
     GET  /v1/models             model ids exposed by the Arena model picker
     GET  /health                {"ok": true, ...}
 """
-import argparse, hmac, json, os, queue, re, secrets, subprocess, sys, threading, time, urllib.request, uuid
+import argparse, hmac, inspect, json, os, queue, re, secrets, subprocess, sys, threading, time, urllib.request, uuid
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 # websockets is imported lazily inside ArenaBrowser.ensure: the HTTP layer
@@ -80,8 +86,60 @@ CHROME_BIN = _find_chrome_bin()
 PROFILE_PARENT = os.path.dirname(os.path.abspath(PROFILE))
 LOG = os.path.join(PROFILE_PARENT, "arena-chrome.log")
 API_KEY_FILE = os.environ.get("ARENA_API_KEY_FILE") or os.path.join(PROFILE_PARENT, "arena_api_key.txt")
-CHAT_TIMEOUT = int(os.environ.get("ARENA_CHAT_TIMEOUT") or "240")
+def _int_env(name, default):
+    try:
+        return int(os.environ.get(name) or default)
+    except (TypeError, ValueError):
+        return int(default)
+
+
+CHAT_TIMEOUT = _int_env("ARENA_CHAT_TIMEOUT", "600")
+# Stuck watchdog: if Arena shows no sign of life (no Stop/generating
+# button, no assistant text) for this long after sending, abort instead
+# of holding the slot for the full CHAT_TIMEOUT. 60s is loss-free in
+# practice: lock/error blocks fail fast in seconds (see chat()), and a
+# genuinely generating answer keeps the watchdog fed via the Stop
+# button / growing text, so long answers still get CHAT_TIMEOUT.
+NO_PROGRESS_TIMEOUT = _int_env("ARENA_NO_PROGRESS_TIMEOUT", "60")
+SLOT_WAIT_TIMEOUT = _int_env("ARENA_SLOT_WAIT_TIMEOUT", str(CHAT_TIMEOUT + 120))
+# Hard ceiling for tabs in ONE Chromium process. The compose default of 20
+# is honored; beyond ~32 tabs a single Chromium becomes the fragile part,
+# so scale-out belongs to extra bridge containers/accounts (see
+# docker-compose.arena-fleet.yml), not to ever-more tabs here.
+MAX_SLOTS = 32
 DISPLAY_VALUE = os.environ.get("DISPLAY") or ":99"
+
+# Process-local counters surfaced at GET /metrics. Deliberately tiny: the
+# ARTEX-side llmpool owns routing/breaker decisions; the bridge only needs
+# to report enough for an operator (and tests) to see queue/error pressure.
+_METRICS = {
+    "chat_requests": 0,
+    "streaming_requests": 0,
+    "tool_requests": 0,
+    "errors": 0,
+    "by_error_code": {},
+}
+_METRICS_LOCK = threading.Lock()
+
+
+def _metric_inc(name, amount=1):
+    with _METRICS_LOCK:
+        _METRICS[name] = int(_METRICS.get(name, 0)) + amount
+
+
+def _metric_error(code):
+    with _METRICS_LOCK:
+        _METRICS["errors"] = int(_METRICS.get("errors", 0)) + 1
+        by_code = _METRICS.setdefault("by_error_code", {})
+        by_code[code] = int(by_code.get(code, 0)) + 1
+
+
+def _metrics_snapshot():
+    with _METRICS_LOCK:
+        return {
+            k: (dict(v) if isinstance(v, dict) else v)
+            for k, v in _METRICS.items()
+        }
 
 
 def load_or_create_api_key():
@@ -218,6 +276,15 @@ class Chromium:
             raise BrowserError(f"Target.createTarget returned no id: {result!r}")
         return target_id
 
+    def close_target(self, target_id):
+        """Best-effort close of one tab target (slot recycling)."""
+        if not target_id:
+            return
+        try:
+            self._browser_call("Target.closeTarget", targetId=target_id)
+        except Exception:
+            pass
+
     def page_ws_url(self, target_id, timeout=10):
         end = time.time() + timeout
         while time.time() < end:
@@ -269,6 +336,29 @@ class ArenaBrowser:
         self.ws = connect(ws_url, max_size=50_000_000,
                           ping_timeout=None, close_timeout=3)
         self.ws.send(json.dumps({"id": 0, "method": "Page.enable", "params": {}}))
+
+    def reset(self):
+        """Recycle this slot's tab after a failed chat.
+
+        Drops the page websocket and closes the target so the next chat on
+        this slot starts from a clean Direct tab instead of inheriting a
+        half-generated page, stuck overlay, or dead CDP connection.
+        Best-effort: recycling must never mask the original error.
+        """
+        ws, self.ws = self.ws, None
+        if ws is not None:
+            try:
+                ws.close()
+            except Exception:
+                pass
+        target_id, self.target_id = self.target_id, None
+        self._id = 0
+        close = getattr(getattr(self, "chromium", None), "close_target", None)
+        if callable(close):
+            try:
+                close(target_id)
+            except Exception:
+                pass
 
     def send(self, method, **params):
         self._id += 1
@@ -412,7 +502,8 @@ class ArenaBrowser:
             const agree = [...document.querySelectorAll('button')].some(b => (b.textContent || '').trim() === 'Agree');
             const body = document.body ? document.body.innerText : '';
             const err = (body.match(/(?:something went wrong|too many requests|rate limit|an error occurred)[^\\n]{0,140}/i) || [null])[0];
-            return JSON.stringify({items, stop, agree, err, url: location.href, href: location.pathname});
+            const lock = (body.match(/(?:security verification|security check|verify (?:you are|that you're) human|are you a robot|captcha)[^\\n]{0,120}/i) || [null])[0];
+            return JSON.stringify({items, stop, agree, err, lock, url: location.href, href: location.pathname});
         })()""")
         return json.loads(raw)
 
@@ -493,6 +584,9 @@ class ArenaBrowser:
             raise BrowserError("send button not available")
         start = time.time()
         saw_stop = False
+        err_streak = 0
+        lock_streak = 0
+        progress_deadline = (start + NO_PROGRESS_TIMEOUT) if NO_PROGRESS_TIMEOUT > 0 else None
         stable = 0
         last_sig = None
         answer = None
@@ -513,10 +607,42 @@ class ArenaBrowser:
                     }
                 })()""")
                 start = time.time()
+                if NO_PROGRESS_TIMEOUT > 0:
+                    progress_deadline = start + NO_PROGRESS_TIMEOUT
                 continue
+            # Fail fast on Arena-side blocks instead of burning the whole
+            # answer timeout: a Security Verification (captcha) modal or a
+            # generation-error/rate-limit notice means no answer is coming.
+            if state.get("lock"):
+                lock_streak += 1
+                if lock_streak >= 2:
+                    raise BrowserError(f"arena security verification required: {state.get('lock')}")
+            else:
+                lock_streak = 0
+            err_txt = state.get("err") or ""
+            if err_txt and not self._assistant_answer(state)[0]:
+                err_streak += 1
+                if err_streak >= 3:
+                    low_err = err_txt.lower()
+                    if "rate limit" in low_err or "too many requests" in low_err:
+                        raise BrowserError(f"arena rate limit: {err_txt}")
+                    raise BrowserError(f"arena generation error: {err_txt}")
+            else:
+                err_streak = 0
             ans, item = self._assistant_answer(state)
             if state.get("stop"):
                 saw_stop = True
+            # Stuck watchdog (see NO_PROGRESS_TIMEOUT): any sign of life
+            # (generating Stop button or assistant text) feeds it; a full
+            # no-progress window means Arena silently dropped the send,
+            # so fail fast instead of holding the slot for `timeout`.
+            if state.get("stop") or ans:
+                if NO_PROGRESS_TIMEOUT > 0:
+                    progress_deadline = time.time() + NO_PROGRESS_TIMEOUT
+            elif progress_deadline is not None and time.time() > progress_deadline:
+                raise BrowserError(
+                    f"arena no progress for {NO_PROGRESS_TIMEOUT}s after send "
+                    f"(no generating/answer state); giving up instead of waiting {timeout}s")
             sig = (ans, state.get("stop"))
             if ans and not state.get("stop") and (saw_stop or ans):
                 if sig == last_sig:
@@ -536,6 +662,8 @@ class ArenaBrowser:
             tail = ""
             try:
                 tail = self.eval("(document.body.innerText||'').slice(-400)") or ""
+                if not isinstance(tail, str):
+                    tail = ""
             except Exception:
                 pass
             raise BrowserError(f"timed out waiting for answer after {timeout}s; stop={state.get('stop') if state else '?'} tail={tail[:200]!r}")
@@ -737,12 +865,135 @@ def parse_tool_reply(text, specs):
     return None
 
 
+class ApiError(Exception):
+    """Typed upstream error mapped to an OpenAI-style HTTP response.
+
+    ARTEX's llmpool decides failover/breaker behavior from the status and
+    code, so the bridge must distinguish retryable capacity problems
+    (slots busy, upstream still generating, rate limited) from fatal ones
+    (dead login session) instead of collapsing everything to a bare 502.
+    """
+
+    def __init__(self, status, code, type_, message, retryable=False, retry_after=None):
+        super().__init__(message)
+        self.status = int(status)
+        self.code = code
+        self.type = type_
+        self.message = message
+        self.retryable = bool(retryable)
+        self.retry_after = retry_after
+
+    def obj(self):
+        return {
+            "message": self.message,
+            "type": self.type,
+            "code": self.code,
+            "param": None,
+            "retryable": self.retryable,
+        }
+
+    def headers(self):
+        if self.retry_after is None:
+            return None
+        return {"Retry-After": str(int(self.retry_after))}
+
+
+def classify_browser_error(exc):
+    """Map a BrowserError (or any exception) from a chat attempt to ApiError."""
+    msg = str(exc)
+    low = msg.lower()
+    if "slots busy" in low or "all arena browser slots" in low:
+        return ApiError(503, "slots_busy", "server_overloaded",
+                        msg, retryable=True, retry_after=5)
+    if "security verification" in low or "security_check" in low or "captcha" in low:
+        return ApiError(503, "security_check_required", "upstream_error",
+                        msg, retryable=True, retry_after=120)
+    if "generation error" in low:
+        return ApiError(502, "arena_generation_error", "upstream_error",
+                        msg, retryable=True, retry_after=10)
+    if "no progress" in low:
+        return ApiError(504, "arena_no_progress", "upstream_timeout",
+                        msg, retryable=True, retry_after=5)
+    if "timed out waiting for answer" in low:
+        return ApiError(504, "upstream_timeout", "upstream_timeout",
+                        msg, retryable=True, retry_after=10)
+    if "too many requests" in low or "rate limit" in low or "rate_limit" in low:
+        return ApiError(429, "rate_limit_exceeded", "rate_limit_error",
+                        msg, retryable=True, retry_after=30)
+    if "not logged in" in low or "login dialog" in low:
+        return ApiError(401, "session_expired", "upstream_auth_error",
+                        msg, retryable=False)
+    if "did not become ready" in low:
+        return ApiError(502, "arena_navigation_failed", "upstream_error",
+                        msg, retryable=True, retry_after=5)
+    if "chat editor not found" in low or "send button not available" in low:
+        return ApiError(502, "arena_ui_changed", "upstream_error",
+                        msg, retryable=True, retry_after=5)
+    if "chromium did not start" in low or "no page target" in low or "cdp" in low:
+        return ApiError(503, "browser_unavailable", "server_error",
+                        msg, retryable=True, retry_after=5)
+    if isinstance(exc, ApiError):
+        return exc
+    return ApiError(502, "upstream_error", "upstream_error", msg, retryable=True)
+
+
+def _assistant_text_from_state(state):
+    """Current assistant text from a transcript_state poll (streaming deltas)."""
+    if not isinstance(state, dict):
+        return ""
+    for it in state.get("items", []) or []:
+        if isinstance(it, dict) and not it.get("is_user") and it.get("pros"):
+            return str(it["pros"][-1])
+    return ""
+
+
+def _supports_on_event(fn):
+    try:
+        params = inspect.signature(fn).parameters
+    except (TypeError, ValueError):
+        return False
+    if "on_event" in params:
+        return True
+    return any(p.kind == inspect.Parameter.VAR_KEYWORD for p in params.values())
+
+
+def _call_browser_chat(browser, prompt, model, on_event=None):
+    """Call browser.chat, passing the streaming callback only if supported."""
+    if on_event is not None and _supports_on_event(browser.chat):
+        return browser.chat(prompt, model, on_event=on_event)
+    return browser.chat(prompt, model)
+
+
+def finalise_answer(answer, specs):
+    """Split a raw Arena answer into (content, tool_calls, finish_reason)."""
+    content, tool_calls, finish = answer, [], "stop"
+    if specs:
+        parsed = parse_tool_reply(answer, specs)
+        if parsed:
+            kind, val = parsed
+            if kind == "tool_calls":
+                tool_calls, content, finish = val, "", "tool_calls"
+            elif kind == "content":
+                content = val
+    return content, tool_calls, finish
+
+
+def usage_for(prompt, answer):
+    prompt_tokens = max(1, len(prompt) // 4)
+    completion_tokens = max(1, len(answer) // 4)
+    return {
+        "prompt_tokens": prompt_tokens,
+        "completion_tokens": completion_tokens,
+        "total_tokens": prompt_tokens + completion_tokens,
+    }
+
+
 def _slot_count():
     try:
         n = int(os.environ.get("ARENA_BROWSER_SLOTS") or "5")
     except ValueError:
         n = 5
-    return max(1, min(16, n))
+    return max(1, min(MAX_SLOTS, n))
 
 
 class BrowserPool:
@@ -762,7 +1013,7 @@ class BrowserPool:
             n = int(slots)
         except (TypeError, ValueError):
             n = 5
-        self.n = max(1, min(16, n))
+        self.n = max(1, min(MAX_SLOTS, n))
         self._factory = slot_factory or (lambda i: ArenaBrowser(self.chromium))
         self._idle = queue.Queue()
         self._slots = []
@@ -781,9 +1032,9 @@ class BrowserPool:
                 self._idle.put(slot)
             self._ready = True
 
-    def chat(self, prompt, model, wait_timeout=None):
+    def chat(self, prompt, model, wait_timeout=None, on_event=None):
         self._ensure_slots()
-        wt = (CHAT_TIMEOUT + 120) if wait_timeout is None else wait_timeout
+        wt = SLOT_WAIT_TIMEOUT if wait_timeout is None else wait_timeout
         try:
             slot = self._idle.get(timeout=wt)
         except queue.Empty:
@@ -791,9 +1042,35 @@ class BrowserPool:
                 f"all {self.n} arena browser slots busy (waited {wt:.0f}s); "
                 "raise ARENA_BROWSER_SLOTS or reduce planner concurrency")
         try:
+            if on_event is not None and _supports_on_event(slot.chat):
+                return slot.chat(prompt, model, timeout=CHAT_TIMEOUT, on_event=on_event)
             return slot.chat(prompt, model, timeout=CHAT_TIMEOUT)
+        except Exception:
+            # A failed chat can leave the tab mid-generation / on an error
+            # page / with a dead websocket. Recycle it before reuse; the
+            # next chat lazily creates a fresh target on this slot.
+            reset = getattr(slot, "reset", None)
+            if callable(reset):
+                try:
+                    reset()
+                except Exception:
+                    pass
+            raise
         finally:
             self._idle.put(slot)
+
+    def stats(self):
+        """Non-blocking pool snapshot for /health/deep and /metrics."""
+        self._ensure_slots()
+        idle = self._idle.qsize()
+        return {
+            "slots": self.n,
+            "idle": idle,
+            "busy": max(0, self.n - idle),
+            "ready": self._ready,
+            "chat_timeout_s": CHAT_TIMEOUT,
+            "slot_wait_timeout_s": SLOT_WAIT_TIMEOUT,
+        }
 
     def health(self):
         self._ensure_slots()
@@ -867,7 +1144,11 @@ def make_handler(browser: BrowserPool, api_key: str):
             except Exception as e:
                 raise ValueError(f"invalid JSON body: {e}")
 
-        def _send_sse(self, model, cid, created, content, tool_calls, finish, usage, include_usage):
+        def _send_error(self, api_err):
+            _metric_error(api_err.code)
+            self._send(api_err.status, {"error": api_err.obj()}, api_err.headers())
+
+        def _sse_start(self):
             self.send_response(200)
             self.send_header("Content-Type", "text/event-stream; charset=utf-8")
             self.send_header("Cache-Control", "no-cache")
@@ -876,22 +1157,112 @@ def make_handler(browser: BrowserPool, api_key: str):
             self.end_headers()
             self.close_connection = True
 
-            def frame(obj):
-                self.wfile.write(b"data: " + json.dumps(obj, ensure_ascii=False).encode() + b"\n\n")
-                self.wfile.flush()
+        def _sse_write(self, obj):
+            self.wfile.write(b"data: " + json.dumps(obj, ensure_ascii=False).encode() + b"\n\n")
+            self.wfile.flush()
 
+        def _sse_comment(self, text="heartbeat"):
+            self.wfile.write((":" + text + "\n\n").encode())
+            self.wfile.flush()
+
+        def _handle_streaming_chat(self, prompt, specs, model, include_usage):
+            """Stream DOM deltas as they appear instead of buffering the answer.
+
+            Non-tool replies stream text increments from transcript polls.
+            Tool-mode replies cannot be streamed safely until the JSON
+            protocol object is complete, so those send heartbeats during
+            generation and a single final tool_calls chunk.
+            """
+            cid = "chatcmpl-" + uuid.uuid4().hex[:24]
+            created = int(time.time())
             base = {"id": cid, "object": "chat.completion.chunk", "created": created, "model": model}
-            frame({**base, "choices": [{"index": 0, "delta": {"role": "assistant", "content": ""}, "finish_reason": None}]})
+            sent = ""
+            last_heartbeat = 0.0
+            _metric_inc("streaming_requests")
+
+            def frame(delta, finish=None, extra=None):
+                obj = {**base, "choices": [{"index": 0, "delta": delta, "finish_reason": finish}]}
+                if extra:
+                    obj.update(extra)
+                self._sse_write(obj)
+
+            try:
+                self._sse_start()
+                frame({"role": "assistant", "content": ""})
+            except Exception:
+                return
+
+            def on_event(state):
+                nonlocal sent, last_heartbeat
+                now = time.time()
+                try:
+                    if specs:
+                        if now - last_heartbeat >= 5:
+                            self._sse_comment()
+                            last_heartbeat = now
+                        return
+                    cur = _assistant_text_from_state(state)
+                    if cur.startswith(sent) and len(cur) > len(sent):
+                        frame({"content": cur[len(sent):]})
+                        sent = cur
+                        last_heartbeat = now
+                    elif now - last_heartbeat >= 5:
+                        self._sse_comment()
+                        last_heartbeat = now
+                except Exception:
+                    pass
+
+            try:
+                answer, _chat_url = _call_browser_chat(browser, prompt, model, on_event)
+            except Exception as e:
+                api_err = classify_browser_error(e)
+                _metric_error(api_err.code)
+                try:
+                    payload = json.dumps({"error": api_err.obj()}, ensure_ascii=False).encode()
+                    self.wfile.write(b"event: error\ndata: " + payload + b"\n\n")
+                    self.wfile.write(b"data: [DONE]\n\n")
+                    self.wfile.flush()
+                except Exception:
+                    pass
+                return
+
+            content, tool_calls, finish = finalise_answer(answer, specs)
+            usage = usage_for(prompt, answer)
+            try:
+                if tool_calls:
+                    for i, tc in enumerate(tool_calls):
+                        frame({"tool_calls": [{"index": i, "id": tc["id"], "type": "function",
+                                                "function": {"name": tc["name"], "arguments": tc["arguments"]}}]})
+                elif content.startswith(sent):
+                    suffix = content[len(sent):]
+                    for i in range(0, len(suffix), 800):
+                        frame({"content": suffix[i:i + 800]})
+                else:
+                    for i in range(0, len(content), 800):
+                        frame({"content": content[i:i + 800]})
+                frame({}, finish)
+                if include_usage:
+                    self._sse_write({**base, "choices": [], "usage": usage})
+                self.wfile.write(b"data: [DONE]\n\n")
+                self.wfile.flush()
+            except Exception:
+                pass
+
+        def _send_sse(self, model, cid, created, content, tool_calls, finish, usage, include_usage):
+            self._sse_start()
+            base = {"id": cid, "object": "chat.completion.chunk", "created": created, "model": model}
+            self._sse_write({**base, "choices": [{"index": 0, "delta": {"role": "assistant", "content": ""}, "finish_reason": None}]})
             if tool_calls:
                 for i, tc in enumerate(tool_calls):
-                    frame({**base, "choices": [{"index": 0, "delta": {"tool_calls": [{"index": i, "id": tc["id"], "type": "function", "function": {"name": tc["name"], "arguments": tc["arguments"]}}]}, "finish_reason": None}]})
+                    self._sse_write({**base, "choices": [{"index": 0, "delta": {"tool_calls": [{"index": i, "id": tc["id"], "type": "function", "function": {"name": tc["name"], "arguments": tc["arguments"]}}]}, "finish_reason": None}]})
             else:
                 for i in range(0, len(content), 800):
-                    frame({**base, "choices": [{"index": 0, "delta": {"content": content[i:i+800]}, "finish_reason": None}]})
-            frame({**base, "choices": [{"index": 0, "delta": {}, "finish_reason": finish}]})
+                    self._sse_write({**base, "choices": [{"index": 0, "delta": {"content": content[i:i + 800]}, "finish_reason": None}]})
+            self._sse_write({**base, "choices": [{"index": 0, "delta": {}, "finish_reason": finish}]})
             if include_usage:
-                frame({**base, "choices": [], "usage": usage})
-            self.wfile.write(b"data:")
+                self._sse_write({**base, "choices": [], "usage": usage})
+            self.wfile.write(b"data: [DONE]\n\n")
+            self.wfile.flush()
             self.wfile.flush()
 
         def do_OPTIONS(self):
@@ -914,6 +1285,8 @@ def make_handler(browser: BrowserPool, api_key: str):
                         "POST /ask": "Simple: {\"model\":\"<id>\",\"prompt\":\"...\"}",
                         "GET /v1/models": "List of model ids",
                         "GET /health": "Liveness (no auth)",
+                        "GET /health/deep": "Pool/browser health (auth)",
+                        "GET /metrics": "Request/error counters + pool snapshot (auth)",
                     },
                 })
                 return
@@ -927,6 +1300,18 @@ def make_handler(browser: BrowserPool, api_key: str):
                     self._send(200, browser.health())
                 except Exception as e:
                     self._send(500, {"ok": False, "error": str(e)})
+                return
+            if path == "/metrics":
+                if not self._require_auth():
+                    return
+                snap = _metrics_snapshot()
+                stats_fn = getattr(browser, "stats", None)
+                if callable(stats_fn):
+                    try:
+                        snap["pool"] = stats_fn()
+                    except Exception as e:
+                        snap["pool_error"] = str(e)
+                self._send(200, snap)
                 return
             if path in ("/v1/models", "/models"):
                 if not self._require_auth():
@@ -962,10 +1347,11 @@ def make_handler(browser: BrowserPool, api_key: str):
                     self._send(400, {"error": {"message": "missing prompt (or user message)"}})
                     return
                 model = body.get("model") or "Max"
+                _metric_inc("chat_requests")
                 try:
-                    answer, chat_url = browser.chat(str(prompt), str(model))
+                    answer, chat_url = _call_browser_chat(browser, str(prompt), str(model), None)
                 except Exception as e:
-                    self._send(502, {"error": {"message": str(e)}})
+                    self._send_error(classify_browser_error(e))
                     return
                 self._send(200, {"ok": True, "model": model, "response": answer, "chat_url": chat_url})
                 return
@@ -981,10 +1367,18 @@ def make_handler(browser: BrowserPool, api_key: str):
                     self._send(400, {"error": {"message": "empty prompt"}})
                     return
                 model = body.get("model") or "Max"
+                _metric_inc("chat_requests")
+                if specs:
+                    _metric_inc("tool_requests")
+                if body.get("stream"):
+                    so = body.get("stream_options")
+                    include_usage = bool(isinstance(so, dict) and so.get("include_usage"))
+                    self._handle_streaming_chat(prompt, specs, str(model), include_usage)
+                    return
                 try:
-                    answer, chat_url = browser.chat(prompt, str(model))
+                    answer, chat_url = _call_browser_chat(browser, prompt, str(model), None)
                 except Exception as e:
-                    self._send(502, {"error": {"message": str(e)}})
+                    self._send_error(classify_browser_error(e))
                     return
                 content, tool_calls, finish = answer, [], "stop"
                 if specs:
@@ -999,18 +1393,9 @@ def make_handler(browser: BrowserPool, api_key: str):
                             content = val
                 cid = "chatcmpl-" + uuid.uuid4().hex[:24]
                 created = int(time.time())
-                usage_prompt = max(1, len(prompt) // 4)
-                usage_completion = max(1, len(answer) // 4)
-                usage = {"prompt_tokens": usage_prompt, "completion_tokens": usage_completion,
-                         "total_tokens": usage_prompt + usage_completion}
-                if body.get("stream"):
-                    so = body.get("stream_options")
-                    include_usage = bool(isinstance(so, dict) and so.get("include_usage"))
-                    try:
-                        self._send_sse(str(model), cid, created, content, tool_calls, finish, usage, include_usage)
-                    except Exception:
-                        pass
-                    return
+                usage = usage_for(prompt, answer)
+                # stream:true is handled before the blocking chat above via
+                # _handle_streaming_chat; reaching here means non-streaming.
                 msg = {"role": "assistant", "content": content}
                 if tool_calls:
                     msg["tool_calls"] = [{"id": tc["id"], "type": "function",

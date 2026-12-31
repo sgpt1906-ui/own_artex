@@ -1,0 +1,141 @@
+# Optional Arena bridge fleet override: bridges 2-5, one per extra Arena
+# account. Bridge 1 is the `arena-bridge` service in
+# docker-compose.deploy.yml; this file adds the remaining four so a
+# deployment can run one Chromium + one logged-in profile per account and
+# point separate ARTEX LLM profiles at each bridge endpoint
+# (http://arena-bridge-N:8799/v1). Scale-out belongs here (more
+# bridges/accounts), not in ever-more tabs inside one Chromium.
+#
+# Usage (bridge 1 from the base file + bridges 2-5 from this override):
+#   docker compose -f docker-compose.deploy.yml -f docker-compose.arena-fleet.yml \
+#     --profile arena-bridge --profile arena-fleet up -d arena-bridge arena-bridge-2 arena-bridge-3 arena-bridge-4 arena-bridge-5
+#
+# Per account: drop that account's exported cookies at
+#   data/arena-bridge-N/cookies.txt
+# and (re)start that bridge; the entrypoint seeds the login on boot.
+# Each bridge generates its own gateway key at
+#   data/arena-bridge-N/arena_api_key.txt
+# unless ARENA_API_KEY_N is set in the environment.
+
+x-logging: &default-logging
+  driver: json-file
+  options:
+    max-size: "10m"
+    max-file: "3"
+
+services:
+  arena-bridge-2:
+    image: ${ARTEX_IMAGE:-ghcr.io/sgpt1906-ui/own_artex:latest}
+    profiles: ["arena-fleet"]
+    entrypoint: ["/bin/sh", "-ec"]
+    command:
+      - rm -f /tmp/.X99-lock; Xvfb :99 -screen 0 1280x900x24 -nolisten tcp >/tmp/xvfb.log 2>&1 & python3 /opt/arena-bridge/arena_seed_cookies.py --seed-if-present /app/data/arena-bridge-2/cookies.txt || true; exec python3 /opt/arena-bridge/arena_api_server.py --port 8799 --chrome-port 9342
+    environment:
+      DISPLAY: ":99"
+      ARENA_BRIDGE_BIND: "0.0.0.0"
+      ARENA_PROFILE_DIR: /app/data/arena-chrome-profile-2
+      ARENA_API_KEY_FILE: /app/data/arena-bridge-2/arena_api_key.txt
+      ARENA_API_KEY: ${ARENA_API_KEY_2:-}
+      ARENA_BROWSER_SLOTS: "${ARENA_FLEET_SLOTS:-12}"
+      ARENA_CHAT_TIMEOUT: "600"
+      ARENA_NO_PROGRESS_TIMEOUT: "60"
+    volumes:
+      - ./data/arena-chrome-profile-2:/app/data/arena-chrome-profile-2
+      - ./data/arena-bridge-2:/app/data/arena-bridge-2
+    networks:
+      - artex_backend
+      - artex_front
+    healthcheck:
+      test: ["CMD-SHELL", "python3 -c \"import urllib.request; urllib.request.urlopen('http://127.0.0.1:8799/health', timeout=5)\""]
+      interval: 15s
+      timeout: 10s
+      retries: 20
+    logging: *default-logging
+    restart: unless-stopped
+
+  arena-bridge-3:
+    image: ${ARTEX_IMAGE:-ghcr.io/sgpt1906-ui/own_artex:latest}
+    profiles: ["arena-fleet"]
+    entrypoint: ["/bin/sh", "-ec"]
+    command:
+      - rm -f /tmp/.X99-lock; Xvfb :99 -screen 0 1280x900x24 -nolisten tcp >/tmp/xvfb.log 2>&1 & python3 /opt/arena-bridge/arena_seed_cookies.py --seed-if-present /app/data/arena-bridge-3/cookies.txt || true; exec python3 /opt/arena-bridge/arena_api_server.py --port 8799 --chrome-port 9343
+    environment:
+      DISPLAY: ":99"
+      ARENA_BRIDGE_BIND: "0.0.0.0"
+      ARENA_PROFILE_DIR: /app/data/arena-chrome-profile-3
+      ARENA_API_KEY_FILE: /app/data/arena-bridge-3/arena_api_key.txt
+      ARENA_API_KEY: ${ARENA_API_KEY_3:-}
+      ARENA_BROWSER_SLOTS: "${ARENA_FLEET_SLOTS:-12}"
+      ARENA_CHAT_TIMEOUT: "600"
+      ARENA_NO_PROGRESS_TIMEOUT: "60"
+    volumes:
+      - ./data/arena-chrome-profile-3:/app/data/arena-chrome-profile-3
+      - ./data/arena-bridge-3:/app/data/arena-bridge-3
+    networks:
+      - artex_backend
+      - artex_front
+    healthcheck:
+      test: ["CMD-SHELL", "python3 -c \"import urllib.request; urllib.request.urlopen('http://127.0.0.1:8799/health', timeout=5)\""]
+      interval: 15s
+      timeout: 10s
+      retries: 20
+    logging: *default-logging
+    restart: unless-stopped
+
+  arena-bridge-4:
+    image: ${ARTEX_IMAGE:-ghcr.io/sgpt1906-ui/own_artex:latest}
+    profiles: ["arena-fleet"]
+    entrypoint: ["/bin/sh", "-ec"]
+    command:
+      - rm -f /tmp/.X99-lock; Xvfb :99 -screen 0 1280x900x24 -nolisten tcp >/tmp/xvfb.log 2>&1 & python3 /opt/arena-bridge/arena_seed_cookies.py --seed-if-present /app/data/arena-bridge-4/cookies.txt || true; exec python3 /opt/arena-bridge/arena_api_server.py --port 8799 --chrome-port 9344
+    environment:
+      DISPLAY: ":99"
+      ARENA_BRIDGE_BIND: "0.0.0.0"
+      ARENA_PROFILE_DIR: /app/data/arena-chrome-profile-4
+      ARENA_API_KEY_FILE: /app/data/arena-bridge-4/arena_api_key.txt
+      ARENA_API_KEY: ${ARENA_API_KEY_4:-}
+      ARENA_BROWSER_SLOTS: "${ARENA_FLEET_SLOTS:-12}"
+      ARENA_CHAT_TIMEOUT: "600"
+      ARENA_NO_PROGRESS_TIMEOUT: "60"
+    volumes:
+      - ./data/arena-chrome-profile-4:/app/data/arena-chrome-profile-4
+      - ./data/arena-bridge-4:/app/data/arena-bridge-4
+    networks:
+      - artex_backend
+      - artex_front
+    healthcheck:
+      test: ["CMD-SHELL", "python3 -c \"import urllib.request; urllib.request.urlopen('http://127.0.0.1:8799/health', timeout=5)\""]
+      interval: 15s
+      timeout: 10s
+      retries: 20
+    logging: *default-logging
+    restart: unless-stopped
+
+  arena-bridge-5:
+    image: ${ARTEX_IMAGE:-ghcr.io/sgpt1906-ui/own_artex:latest}
+    profiles: ["arena-fleet"]
+    entrypoint: ["/bin/sh", "-ec"]
+    command:
+      - rm -f /tmp/.X99-lock; Xvfb :99 -screen 0 1280x900x24 -nolisten tcp >/tmp/xvfb.log 2>&1 & python3 /opt/arena-bridge/arena_seed_cookies.py --seed-if-present /app/data/arena-bridge-5/cookies.txt || true; exec python3 /opt/arena-bridge/arena_api_server.py --port 8799 --chrome-port 9345
+    environment:
+      DISPLAY: ":99"
+      ARENA_BRIDGE_BIND: "0.0.0.0"
+      ARENA_PROFILE_DIR: /app/data/arena-chrome-profile-5
+      ARENA_API_KEY_FILE: /app/data/arena-bridge-5/arena_api_key.txt
+      ARENA_API_KEY: ${ARENA_API_KEY_5:-}
+      ARENA_BROWSER_SLOTS: "${ARENA_FLEET_SLOTS:-12}"
+      ARENA_CHAT_TIMEOUT: "600"
+      ARENA_NO_PROGRESS_TIMEOUT: "60"
+    volumes:
+      - ./data/arena-chrome-profile-5:/app/data/arena-chrome-profile-5
+      - ./data/arena-bridge-5:/app/data/arena-bridge-5
+    networks:
+      - artex_backend
+      - artex_front
+    healthcheck:
+      test: ["CMD-SHELL", "python3 -c \"import urllib.request; urllib.request.urlopen('http://127.0.0.1:8799/health', timeout=5)\""]
+      interval: 15s
+      timeout: 10s
+      retries: 20
+    logging: *default-logging
+    restart: unless-stopped
