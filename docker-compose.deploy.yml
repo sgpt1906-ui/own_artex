@@ -170,6 +170,7 @@ services:
       # (observed live: answer still generating at 240s -> 502 timeout);
       # 600 matches the Arena profiles' request_timeout_seconds.
       ARENA_CHAT_TIMEOUT: "600"
+      ARENA_NO_PROGRESS_TIMEOUT: "60"
     volumes:
       - ./data/arena-chrome-profile:/app/data/arena-chrome-profile
       - ./data/arena-bridge:/app/data/arena-bridge

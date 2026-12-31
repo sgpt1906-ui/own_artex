@@ -23,6 +23,9 @@ Configuration via environment (all optional):
                          compose sidecar sets 0.0.0.0 on its private network)
     ARENA_BRIDGE_PORT    HTTP port when --port is not given (default 8799)
     ARENA_CHAT_TIMEOUT   seconds to wait for one Arena answer (default 600)
+    ARENA_NO_PROGRESS_TIMEOUT  abort when no generating/answer progress is
+                         seen for this many seconds (default 60; 0 = off).
+                         Actively-generating long answers are unaffected.
     ARENA_SLOT_WAIT_TIMEOUT seconds to wait for a free browser slot
                          (default: ARENA_CHAT_TIMEOUT + 120)
     ARENA_BROWSER_SLOTS  parallel tabs in the one Chromium (default 5)
@@ -91,6 +94,13 @@ def _int_env(name, default):
 
 
 CHAT_TIMEOUT = _int_env("ARENA_CHAT_TIMEOUT", "600")
+# Stuck watchdog: if Arena shows no sign of life (no Stop/generating
+# button, no assistant text) for this long after sending, abort instead
+# of holding the slot for the full CHAT_TIMEOUT. 60s is loss-free in
+# practice: lock/error blocks fail fast in seconds (see chat()), and a
+# genuinely generating answer keeps the watchdog fed via the Stop
+# button / growing text, so long answers still get CHAT_TIMEOUT.
+NO_PROGRESS_TIMEOUT = _int_env("ARENA_NO_PROGRESS_TIMEOUT", "60")
 SLOT_WAIT_TIMEOUT = _int_env("ARENA_SLOT_WAIT_TIMEOUT", str(CHAT_TIMEOUT + 120))
 # Hard ceiling for tabs in ONE Chromium process. The compose default of 20
 # is honored; beyond ~32 tabs a single Chromium becomes the fragile part,
@@ -576,6 +586,7 @@ class ArenaBrowser:
         saw_stop = False
         err_streak = 0
         lock_streak = 0
+        progress_deadline = (start + NO_PROGRESS_TIMEOUT) if NO_PROGRESS_TIMEOUT > 0 else None
         stable = 0
         last_sig = None
         answer = None
@@ -596,6 +607,8 @@ class ArenaBrowser:
                     }
                 })()""")
                 start = time.time()
+                if NO_PROGRESS_TIMEOUT > 0:
+                    progress_deadline = start + NO_PROGRESS_TIMEOUT
                 continue
             # Fail fast on Arena-side blocks instead of burning the whole
             # answer timeout: a Security Verification (captcha) modal or a
@@ -619,6 +632,17 @@ class ArenaBrowser:
             ans, item = self._assistant_answer(state)
             if state.get("stop"):
                 saw_stop = True
+            # Stuck watchdog (see NO_PROGRESS_TIMEOUT): any sign of life
+            # (generating Stop button or assistant text) feeds it; a full
+            # no-progress window means Arena silently dropped the send,
+            # so fail fast instead of holding the slot for `timeout`.
+            if state.get("stop") or ans:
+                if NO_PROGRESS_TIMEOUT > 0:
+                    progress_deadline = time.time() + NO_PROGRESS_TIMEOUT
+            elif progress_deadline is not None and time.time() > progress_deadline:
+                raise BrowserError(
+                    f"arena no progress for {NO_PROGRESS_TIMEOUT}s after send "
+                    f"(no generating/answer state); giving up instead of waiting {timeout}s")
             sig = (ans, state.get("stop"))
             if ans and not state.get("stop") and (saw_stop or ans):
                 if sig == last_sig:
@@ -638,6 +662,8 @@ class ArenaBrowser:
             tail = ""
             try:
                 tail = self.eval("(document.body.innerText||'').slice(-400)") or ""
+                if not isinstance(tail, str):
+                    tail = ""
             except Exception:
                 pass
             raise BrowserError(f"timed out waiting for answer after {timeout}s; stop={state.get('stop') if state else '?'} tail={tail[:200]!r}")
@@ -885,6 +911,9 @@ def classify_browser_error(exc):
     if "generation error" in low:
         return ApiError(502, "arena_generation_error", "upstream_error",
                         msg, retryable=True, retry_after=10)
+    if "no progress" in low:
+        return ApiError(504, "arena_no_progress", "upstream_timeout",
+                        msg, retryable=True, retry_after=5)
     if "timed out waiting for answer" in low:
         return ApiError(504, "upstream_timeout", "upstream_timeout",
                         msg, retryable=True, retry_after=10)

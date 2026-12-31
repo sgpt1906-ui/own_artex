@@ -38,6 +38,7 @@ services:
       ARENA_API_KEY: ${ARENA_API_KEY_2:-}
       ARENA_BROWSER_SLOTS: "${ARENA_FLEET_SLOTS:-12}"
       ARENA_CHAT_TIMEOUT: "600"
+      ARENA_NO_PROGRESS_TIMEOUT: "60"
     volumes:
       - ./data/arena-chrome-profile-2:/app/data/arena-chrome-profile-2
       - ./data/arena-bridge-2:/app/data/arena-bridge-2
@@ -66,6 +67,7 @@ services:
       ARENA_API_KEY: ${ARENA_API_KEY_3:-}
       ARENA_BROWSER_SLOTS: "${ARENA_FLEET_SLOTS:-12}"
       ARENA_CHAT_TIMEOUT: "600"
+      ARENA_NO_PROGRESS_TIMEOUT: "60"
     volumes:
       - ./data/arena-chrome-profile-3:/app/data/arena-chrome-profile-3
       - ./data/arena-bridge-3:/app/data/arena-bridge-3
@@ -94,6 +96,7 @@ services:
       ARENA_API_KEY: ${ARENA_API_KEY_4:-}
       ARENA_BROWSER_SLOTS: "${ARENA_FLEET_SLOTS:-12}"
       ARENA_CHAT_TIMEOUT: "600"
+      ARENA_NO_PROGRESS_TIMEOUT: "60"
     volumes:
       - ./data/arena-chrome-profile-4:/app/data/arena-chrome-profile-4
       - ./data/arena-bridge-4:/app/data/arena-bridge-4
@@ -122,6 +125,7 @@ services:
       ARENA_API_KEY: ${ARENA_API_KEY_5:-}
       ARENA_BROWSER_SLOTS: "${ARENA_FLEET_SLOTS:-12}"
       ARENA_CHAT_TIMEOUT: "600"
+      ARENA_NO_PROGRESS_TIMEOUT: "60"
     volumes:
       - ./data/arena-chrome-profile-5:/app/data/arena-chrome-profile-5
       - ./data/arena-bridge-5:/app/data/arena-bridge-5

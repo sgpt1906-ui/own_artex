@@ -130,6 +130,7 @@ list is `GET /v1/models`.
 | `ARENA_BRIDGE_BIND` | `127.0.0.1` | HTTP bind (compose sets `0.0.0.0` on the private network) |
 | `ARENA_BRIDGE_PORT` | `8799` | HTTP port when `--port` absent |
 | `ARENA_CHAT_TIMEOUT` | `600` | seconds to wait for one Arena answer |
+| `ARENA_NO_PROGRESS_TIMEOUT` | `60` | abort a send with no generating/answer progress for this long (0 = off); actively generating answers still get `ARENA_CHAT_TIMEOUT` |
 | `ARENA_SLOT_WAIT_TIMEOUT` | `ARENA_CHAT_TIMEOUT+120` | seconds to wait for a free slot before `503 slots_busy` |
 | `ARENA_BROWSER_SLOTS` | `5` | parallel Arena tabs in the one Chromium (1–32) |
 | `DISPLAY` | `:99` | X display for headed Chromium |
