@@ -52,13 +52,25 @@ def _find_chrome_bin():
                  "/usr/bin/google-chrome", "/usr/bin/google-chrome-stable"):
         if os.path.exists(cand):
             return cand
-    patterns = ("/root/.cache/ms-playwright/chromium-*/chrome-linux/chrome",
-                os.path.expanduser("~/.cache/ms-playwright/chromium-*/chrome-linux/chrome"),
-                "/root/.cache/ms-playwright/chromium_headless_shell-*/chrome-linux/headless_shell")
-    for pat in patterns:
-        hits = sorted(_glob.glob(pat))
-        if hits:
-            return hits[-1]
+    # Playwright cache layouts: PLAYWRIGHT_BROWSERS_PATH wins (the ARTEX image
+    # sets it), then the default per-user caches. Newer Playwright uses
+    # chrome-linux64/, older used chrome-linux/ — try both, headed first.
+    roots = []
+    pb = (os.environ.get("PLAYWRIGHT_BROWSERS_PATH") or "").strip()
+    if pb:
+        roots.append(pb)
+    for r in ("/root/.cache/ms-playwright",
+              os.path.expanduser("~/.cache/ms-playwright")):
+        if r not in roots:
+            roots.append(r)
+    for root in roots:
+        for pat in (f"{root}/chromium-*/chrome-linux64/chrome",
+                    f"{root}/chromium-*/chrome-linux/chrome",
+                    f"{root}/chromium_headless_shell-*/chrome-linux64/headless_shell",
+                    f"{root}/chromium_headless_shell-*/chrome-linux/headless_shell"):
+            hits = sorted(_glob.glob(pat))
+            if hits:
+                return hits[-1]
     return "/usr/bin/chromium"
 
 
