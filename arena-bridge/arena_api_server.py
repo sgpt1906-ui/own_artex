@@ -413,7 +413,7 @@ class ArenaBrowser:
                 return it["pros"][-1], it
         return None, None
 
-    def chat(self, prompt, model="Max", timeout=240, on_event=None):
+    def chat(self, prompt, model="Max", timeout=600, on_event=None):
         """Open a fresh Direct chat, select model, send prompt, return (answer, chat_url)."""
         self.ensure()
         self.goto("https://arena.ai/direct",

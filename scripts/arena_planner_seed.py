@@ -52,7 +52,11 @@ def main():
                     or "deepseek-v4.1-flash-high")
     ap.add_argument("--api-key", default=os.environ.get("ARENA_API_KEY") or "")
     ap.add_argument("--compose-file", default="docker-compose.deploy.yml")
-    ap.add_argument("--context-k", type=int, default=64)
+    # Default to the 1M-token ceiling: ARTEX sizes its noa request budget
+    # from context_window_k and hard-refuses any request whose estimate
+    # exceeds it, so a small value makes long-running tasks fail with
+    # "noa request budget exceeded" before a call is even sent.
+    ap.add_argument("--context-k", type=int, default=1000)
     ap.add_argument("--timeout-s", type=int, default=600)
     ap.add_argument("--dry-run", action="store_true",
                     help="print the SQL that would run, then exit")
