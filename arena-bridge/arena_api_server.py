@@ -1,0 +1,878 @@
+#!/usr/bin/env python3
+"""
+Arena.ai web-chat -> local HTTP API wrapper.
+
+Drives a real, logged-in headed Chromium (CDP) on arena.ai's Direct chat:
+each POSTed request opens a fresh Direct chat, selects the requested model,
+types the prompt, submits it, waits for the streamed answer, extracts it from
+the DOM and returns it as an OpenAI-style chat completion. Requests are
+serialized through the single browser session.
+
+Usage:
+    python3 arena_api_server.py [--port 8799] [--chrome-port 9340]
+
+Configuration via environment (all optional):
+    ARENA_PROFILE_DIR    Chromium user-data-dir holding the logged-in Arena
+                         session (default: ./arena-profile next to this file)
+    ARENA_API_KEY_FILE   gateway key file, load-or-created there
+                         (default: <profile parent>/arena_api_key.txt)
+    ARENA_API_KEY        gateway key directly (wins over the file)
+    ARENA_CHROME_BIN     Chromium binary (default: first found of system
+                         chromium/google-chrome, then the Playwright cache)
+    ARENA_BRIDGE_BIND    HTTP bind address (default 127.0.0.1; the ARTEX
+                         compose sidecar sets 0.0.0.0 on its private network)
+    ARENA_BRIDGE_PORT    HTTP port when --port is not given (default 8799)
+    ARENA_CHAT_TIMEOUT   seconds to wait for one Arena answer (default 240)
+    DISPLAY              X display for the headed browser (default :99)
+
+Endpoints:
+    POST /v1/chat/completions   OpenAI-compatible {"model": "...", "messages": [...]} or {"prompt": "..."}
+    POST /ask                   {"prompt": "...", "model": "..."} -> {"ok", "response", ...}
+    GET  /v1/models             model ids exposed by the Arena model picker
+    GET  /health                {"ok": true, ...}
+"""
+import argparse, hmac, json, os, re, secrets, subprocess, sys, threading, time, urllib.request, uuid
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+# websockets is imported lazily inside ArenaBrowser.ensure: the HTTP layer
+# and the pure prompt/tool-protocol functions must stay importable (and
+# testable) in environments without the package; only real browser driving
+# needs it. The ARTEX image ships websockets==15.0.1 from the hashed lock.
+
+def _find_chrome_bin():
+    """Locate a headed-capable Chromium: env override, system browsers, then
+    the Playwright cache layout shipped in the ARTEX image (the full chromium
+    build, which can run headed under Xvfb, is preferred over the
+    headless-only shell)."""
+    import glob as _glob
+    env = (os.environ.get("ARENA_CHROME_BIN") or "").strip()
+    if env:
+        return env
+    for cand in ("/usr/bin/chromium", "/usr/bin/chromium-browser",
+                 "/usr/bin/google-chrome", "/usr/bin/google-chrome-stable"):
+        if os.path.exists(cand):
+            return cand
+    patterns = ("/root/.cache/ms-playwright/chromium-*/chrome-linux/chrome",
+                os.path.expanduser("~/.cache/ms-playwright/chromium-*/chrome-linux/chrome"),
+                "/root/.cache/ms-playwright/chromium_headless_shell-*/chrome-linux/headless_shell")
+    for pat in patterns:
+        hits = sorted(_glob.glob(pat))
+        if hits:
+            return hits[-1]
+    return "/usr/bin/chromium"
+
+
+BASE_DIR = os.path.dirname(os.path.abspath(__file__))
+PROFILE = os.environ.get("ARENA_PROFILE_DIR") or os.path.join(BASE_DIR, "arena-profile")
+CHROME_BIN = _find_chrome_bin()
+PROFILE_PARENT = os.path.dirname(os.path.abspath(PROFILE))
+LOG = os.path.join(PROFILE_PARENT, "arena-chrome.log")
+API_KEY_FILE = os.environ.get("ARENA_API_KEY_FILE") or os.path.join(PROFILE_PARENT, "arena_api_key.txt")
+CHAT_TIMEOUT = int(os.environ.get("ARENA_CHAT_TIMEOUT") or "240")
+DISPLAY_VALUE = os.environ.get("DISPLAY") or ":99"
+
+
+def load_or_create_api_key():
+    env = (os.environ.get("ARENA_API_KEY") or "").strip()
+    if env:
+        return env
+    try:
+        k = open(API_KEY_FILE).read().strip()
+        if k:
+            return k
+    except FileNotFoundError:
+        pass
+    k = "arena_sk_" + secrets.token_urlsafe(32)
+    parent = os.path.dirname(os.path.abspath(API_KEY_FILE))
+    if parent:
+        os.makedirs(parent, exist_ok=True)
+    with open(API_KEY_FILE, "w") as f:
+        f.write(k + "\n")
+    os.chmod(API_KEY_FILE, 0o600)
+    return k
+
+MODELS = [
+    "Max", "Router",
+    "gemini-3.8-flash-high", "gemini-4-hydrogen-high",
+    "kimi-k3.1-pro-max", "mimo-v2.6-pro", "mimo-v2.6-flash",
+    "gpt-6-luna-max", "minimax-m3",
+    "claude-haiku-5.5-high", "grok-4.6-medium",
+    "deepseek-v4.1-flash-high", "deepseek-v4.1-flash-max", "ergo-1.0",
+    "gpt-6.3-astra-medium", "kimi-k3", "hy4-flash", "gpt-6.1-terra-low",
+    "muse-spark-1.3-xhigh", "claude-sonnet-5-5-high", "muse-ember-max",
+]
+
+
+class BrowserError(RuntimeError):
+    pass
+
+
+class ArenaBrowser:
+    def __init__(self, chrome_port=9340):
+        self.port = chrome_port
+        self.ws = None
+        self._id = 0
+        self.proc = None
+
+    # ---------- CDP plumbing ----------
+    def _http_json(self, path):
+        with urllib.request.urlopen(f"http://127.0.0.1:{self.port}{path}", timeout=3) as r:
+            return json.loads(r.read())
+
+    def _chrome_alive(self):
+        try:
+            self._http_json("/json/version")
+            return True
+        except Exception:
+            return False
+
+    def _launch_chrome(self):
+        env = dict(os.environ)
+        env["DISPLAY"] = DISPLAY_VALUE
+        os.makedirs(PROFILE, exist_ok=True)
+        os.makedirs(PROFILE_PARENT, exist_ok=True)
+        # A profile restored from a snapshot can carry stale singleton files
+        # that make Chromium refuse the profile; this gateway is the only
+        # client of it, so they are always safe to drop before launch.
+        for stale in ("SingletonLock", "SingletonSocket", "SingletonCookie"):
+            try:
+                os.unlink(os.path.join(PROFILE, stale))
+            except OSError:
+                pass
+        self.proc = subprocess.Popen([
+            CHROME_BIN,
+            f"--remote-debugging-port={self.port}",
+            f"--user-data-dir={PROFILE}",
+            "--no-first-run", "--no-default-browser-check",
+            # The ARTEX deployment runs containers as root, where Chromium
+            # refuses to start without --no-sandbox. This profile/browser is
+            # reachable only from the private compose network (CDP unpub-
+            # lished), and the sandbox is already root-by-design there.
+            "--no-sandbox", "--disable-gpu",
+            "--disable-dev-shm-usage", "--window-size=1280,900", "--window-position=0,0",
+            "https://arena.ai/direct",
+        ], env=env, stdout=open(LOG, "ab"), stderr=subprocess.STDOUT, start_new_session=True)
+
+    def ensure(self):
+        if self.ws is not None:
+            try:
+                self.eval("1 + 1")
+                return
+            except Exception:
+                try:
+                    self.ws.close()
+                except Exception:
+                    pass
+                self.ws = None
+        if not self._chrome_alive():
+            self._launch_chrome()
+            for _ in range(80):
+                time.sleep(0.5)
+                if self._chrome_alive():
+                    break
+            if not self._chrome_alive():
+                raise BrowserError("Chromium did not start (CDP port not answering)")
+        target = None
+        for _ in range(30):
+            try:
+                targets = self._http_json("/json")
+            except Exception:
+                targets = []
+            pages = [t for t in targets if t.get("type") == "page" and "arena.ai" in t.get("url", "")]
+            if not pages:
+                pages = [t for t in targets if t.get("type") == "page"]
+            if pages:
+                target = pages[0]
+                break
+            time.sleep(0.5)
+        if not target:
+            raise BrowserError("no page target in Chrome")
+        from websockets.sync.client import connect
+        self.ws = connect(target["webSocketDebuggerUrl"], max_size=50_000_000,
+                          ping_timeout=None, close_timeout=3)
+        self.ws.send(json.dumps({"id": 0, "method": "Page.enable", "params": {}}))
+
+    def send(self, method, **params):
+        self._id += 1
+        mid = self._id
+        self.ws.send(json.dumps({"id": mid, "method": method, "params": params}))
+        deadline = time.time() + 120
+        while time.time() < deadline:
+            raw = self.ws.recv(timeout=max(1, deadline - time.time()))
+            m = json.loads(raw)
+            if m.get("id") == mid:
+                if "error" in m:
+                    raise BrowserError(f"{method}: {m['error']}")
+                return m.get("result", {})
+        raise BrowserError(f"{method}: timeout")
+
+    def eval(self, expr, await_promise=True):
+        r = self.send("Runtime.evaluate", expression=expr, awaitPromise=await_promise,
+                      returnByValue=True, userGesture=True)
+        if "exceptionDetails" in r:
+            desc = r["exceptionDetails"].get("exception", {}).get("description") or r["exceptionDetails"].get("text")
+            raise BrowserError(f"JS error: {str(desc)[:400]}")
+        return r.get("result", {}).get("value")
+
+    def js(self, expr):
+        return self.eval(expr)
+
+    def goto(self, url, wait_ready_js, timeout=30):
+        self.send("Page.navigate", url=url)
+        end = time.time() + timeout
+        time.sleep(1.0)
+        while time.time() < end:
+            try:
+                if self.eval("location.href.startsWith(" + json.dumps(url) + ") && (!!(" + wait_ready_js + "))"):
+                    return True
+            except Exception:
+                pass
+            time.sleep(0.4)
+        raise BrowserError(f"navigation to {url} did not become ready")
+
+    # ---------- page actions ----------
+    def _composer_model(self):
+        """Return {'label': text, 'has_aria': bool} for the composer model selector."""
+        return self.eval("""(() => {
+            let b = document.querySelector('button[aria-label="Model"]');
+            if (b) return JSON.stringify({label: (b.textContent||'').trim(), has_aria: true});
+            const bs = [...document.querySelectorAll('button')].filter(x => (x.textContent||'').trim() === 'Model');
+            if (bs.length) return JSON.stringify({label: 'Model', has_aria: false});
+            return JSON.stringify({label: null, has_aria: false});
+        })()""")
+
+    def _click_composer_model(self):
+        ok = self.eval("""(() => {
+            let b = document.querySelector('button[aria-label="Model"]');
+            if (!b) { const bs = [...document.querySelectorAll('button')].filter(x => (x.textContent||'').trim() === 'Model'); b = bs[bs.length-1]; }
+            if (b) { b.click(); return true; }
+            return false;
+        })()""")
+        if not ok:
+            raise BrowserError("composer model button not found")
+
+    def _picker_open(self):
+        return bool(self.eval("!!document.querySelector('input[placeholder=\"Search models\"]')"))
+
+    def _wait_picker(self, want=True, timeout=6):
+        end = time.time() + timeout
+        while time.time() < end:
+            if self._picker_open() == want:
+                return True
+            time.sleep(0.25)
+        return False
+
+    def select_model(self, model):
+        model = (model or "").strip() or "Max"
+        if model.lower() in ("default", "max"):
+            model = "Max"
+        cur = json.loads(self._composer_model())
+        if cur.get("label") == model:
+            return
+        # open picker
+        self._click_composer_model()
+        if not self._wait_picker(True):
+            raise BrowserError("model picker did not open")
+        # single-select: clear current selection first (picker closes after Deselect all)
+        if model != "Max":
+            clicked = self.eval("""(() => {
+                const el = [...document.querySelectorAll('button, [role=button], div, span')]
+                    .find(x => (x.textContent||'').trim() === 'Deselect all');
+                if (!el) return false;
+                const btn = el.closest('button') || el;
+                btn.click();
+                return true;
+            })()""")
+            if clicked:
+                time.sleep(0.5)
+                if not self._picker_open():
+                    self._click_composer_model()
+                    if not self._wait_picker(True):
+                        raise BrowserError("model picker did not re-open after deselect")
+        # search + click
+        self.eval("(() => { const el = document.querySelector('input[placeholder=\"Search models\"]'); if (el) { el.focus(); return true; } return false; })()")
+        self.send("Input.insertText", text=model)
+        time.sleep(1.0)
+        picked = self.eval("""(() => {
+            const opts = [...document.querySelectorAll('[role=option]')];
+            const o = opts.find(x => (x.textContent||'').includes(%s));
+            if (o) { o.click(); return true; }
+            return false;
+        })()""" % json.dumps(model))
+        if not picked:
+            opts = self.eval("""JSON.stringify([...document.querySelectorAll('[role=option]')].map(o => (o.textContent||'').trim().slice(0,60)))""")
+            raise BrowserError(f"model {model!r} not found in picker; options={opts}")
+        time.sleep(1.0)
+        now = json.loads(self._composer_model())
+        if now.get("label") != model:
+            raise BrowserError(f"model selection failed: composer shows {now!r}, wanted {model!r}")
+
+    def _clear_editor(self):
+        return self.eval("""(() => {
+            const el = document.querySelector('[contenteditable=true]');
+            if (!el) return false;
+            el.focus();
+            const r = document.createRange();
+            r.selectNodeContents(el);
+            const s = window.getSelection();
+            s.removeAllRanges(); s.addRange(r);
+            return true;
+        })()""")
+
+    def _transcript_state(self):
+        raw = self.eval("""(() => {
+            const ol = document.querySelector('ol[data-perf-target="transcript"]');
+            const items = [];
+            if (ol) {
+                for (const li of [...ol.children]) {
+                    const isUser = !!li.querySelector('[data-evaluation-user-message]');
+                    const pros = [...li.querySelectorAll('div.prose')].map(p => (p.innerText || '').trim()).filter(Boolean);
+                    if (pros.length) items.push({is_user: isUser, pros, text: (li.innerText || '').trim().slice(0, 300)});
+                }
+            }
+            const stop = [...document.querySelectorAll('button')].some(b => /stop generation/i.test(b.getAttribute('aria-label') || (b.textContent || '')));
+            const agree = [...document.querySelectorAll('button')].some(b => (b.textContent || '').trim() === 'Agree');
+            const body = document.body ? document.body.innerText : '';
+            const err = (body.match(/(?:something went wrong|too many requests|rate limit|an error occurred)[^\\n]{0,140}/i) || [null])[0];
+            return JSON.stringify({items, stop, agree, err, url: location.href, href: location.pathname});
+        })()""")
+        return json.loads(raw)
+
+    def _assistant_answer(self, state):
+        for it in state.get("items", []):
+            if not it.get("is_user") and it.get("pros"):
+                return it["pros"][-1], it
+        return None, None
+
+    def chat(self, prompt, model="Max", timeout=240, on_event=None):
+        """Open a fresh Direct chat, select model, send prompt, return (answer, chat_url)."""
+        self.ensure()
+        self.goto("https://arena.ai/direct",
+                  "!!document.querySelector('[contenteditable=true]')")
+        time.sleep(0.6)
+        # logged-in check
+        body_txt = self.eval("document.body.innerText.slice(0, 2000)") or ""
+        if "Continue with Google" in body_txt and "Log in" in body_txt[:200]:
+            raise BrowserError("Arena session not logged in (login dialog/landing shown)")
+        self.select_model(model)
+        if not self._clear_editor():
+            raise BrowserError("chat editor not found")
+        self.send("Input.insertText", text=prompt)
+        time.sleep(0.25)
+        # submit
+        clicked = self.eval("""(() => {
+            const b = document.querySelector('button[aria-label="Send message"]');
+            if (b && !b.disabled) { b.click(); return true; }
+            return false;
+        })()""")
+        if not clicked:
+            # maybe a dialog; try Agree then click again
+            self.eval("""(() => { const b=[...document.querySelectorAll('button')].find(x=>(x.textContent||'').trim()==='Agree'); if(b) b.click(); return !!b; })()""")
+            time.sleep(0.5)
+            clicked = self.eval("""(() => {
+                const b = document.querySelector('button[aria-label="Send message"]');
+                if (b && !b.disabled) { b.click(); return true; }
+                return false;
+            })()""")
+        if not clicked:
+            raise BrowserError("send button not available")
+        start = time.time()
+        saw_stop = False
+        stable = 0
+        last_sig = None
+        answer = None
+        state = None
+        while time.time() - start < timeout:
+            time.sleep(0.4)
+            state = self._transcript_state()
+            if state.get("agree"):
+                self.eval("""(() => { const b=[...document.querySelectorAll('button')].find(x=>(x.textContent||'').trim()==='Agree'); if(b){b.click(); return true;} return false; })()""")
+                time.sleep(0.4)
+                # re-send if the prompt is still sitting in the editor
+                self.eval("""(() => {
+                    const ed = document.querySelector('[contenteditable=true]');
+                    if (ed && (ed.innerText||'').trim()) {
+                        const b = document.querySelector('button[aria-label=\"Send message\"]');
+                        if (b && !b.disabled) b.click();
+                    }
+                })()""")
+                start = time.time()
+                continue
+            ans, item = self._assistant_answer(state)
+            if state.get("stop"):
+                saw_stop = True
+            sig = (ans, state.get("stop"))
+            if ans and not state.get("stop") and (saw_stop or ans):
+                if sig == last_sig:
+                    stable += 1
+                else:
+                    stable = 0
+                last_sig = sig
+                if stable >= 3:
+                    answer = ans
+                    break
+            else:
+                stable = 0
+                last_sig = sig
+            if on_event:
+                on_event(state)
+        if answer is None:
+            tail = ""
+            try:
+                tail = self.eval("(document.body.innerText||'').slice(-400)") or ""
+            except Exception:
+                pass
+            raise BrowserError(f"timed out waiting for answer after {timeout}s; stop={state.get('stop') if state else '?'} tail={tail[:200]!r}")
+        chat_url = state.get("url") or ""
+        return answer.strip(), chat_url
+
+
+def _content_text(c):
+    if c is None:
+        return ""
+    if isinstance(c, str):
+        return c
+    if isinstance(c, list):
+        out = []
+        for p in c:
+            if isinstance(p, dict):
+                if isinstance(p.get("text"), str):
+                    out.append(p["text"])
+            elif isinstance(p, str):
+                out.append(p)
+        return "".join(out)
+    return str(c)
+
+
+def _format_tools(tools):
+    """Normalize OpenAI `tools` ([{type:function,function:{name,description,parameters}}]) to a compact list."""
+    specs = []
+    seen = set()
+    for t in tools or []:
+        if not isinstance(t, dict):
+            continue
+        fn = t.get("function") if isinstance(t.get("function"), dict) else t
+        name = fn.get("name")
+        if not name or name in seen:
+            continue
+        seen.add(name)
+        specs.append({
+            "name": name,
+            "description": fn.get("description", "") or "",
+            "parameters": fn.get("parameters", {}) if isinstance(fn.get("parameters", {}), dict) else {},
+        })
+    return specs
+
+
+def build_arena_prompt(body):
+    """Turn an OpenAI chat-completions body into one Arena chat prompt.
+
+    Returns (prompt, tool_specs). With tools, the prompt asks the chat model to answer
+    with a single JSON object ({"tool_calls":[...]} or {"content":"..."}) so ARTEX /
+    agentcore function calling can run on top of the plain web chat.
+    """
+    messages = body.get("messages") if isinstance(body.get("messages"), list) else []
+    tools = body.get("tools") if isinstance(body.get("tools"), list) else []
+    specs = _format_tools(tools)
+    sys_parts, convo = [], []
+    id2name = {}
+    for m in messages:
+        if not isinstance(m, dict):
+            continue
+        role = m.get("role", "user")
+        content = _content_text(m.get("content"))
+        if role in ("system", "developer"):
+            if content.strip():
+                sys_parts.append(content)
+        elif role == "assistant":
+            tcs = m.get("tool_calls") or []
+            lines = []
+            for tc in tcs:
+                if not isinstance(tc, dict):
+                    continue
+                fn = tc.get("function") if isinstance(tc.get("function"), dict) else tc
+                nm = fn.get("name") or tc.get("name") or ""
+                ar = fn.get("arguments", tc.get("arguments", ""))
+                if isinstance(ar, (dict, list)):
+                    ar = json.dumps(ar, ensure_ascii=False, separators=(",", ":"))
+                if nm and tc.get("id"):
+                    id2name[tc["id"]] = nm
+                if nm:
+                    lines.append(f"{nm}({ar})")
+            if lines:
+                line = "ASSISTANT (tool call): " + " | ".join(lines)
+                if content.strip():
+                    line += "\n" + content
+                convo.append(line)
+            elif content.strip():
+                convo.append("ASSISTANT:\n" + content)
+        elif role == "tool":
+            nm = id2name.get(m.get("tool_call_id", ""), "") or m.get("name", "")
+            prefix = f"TOOL RESULT [{nm}]:" if nm else "TOOL RESULT:"
+            convo.append(prefix + "\n" + content)
+        else:
+            convo.append("USER:\n" + content)
+    system_text = "\n\n".join(p for p in sys_parts if p.strip()).strip()
+    if specs:
+        tools_json = json.dumps(specs, ensure_ascii=False, separators=(",", ":"))
+        protocol = (
+            "You are the language-model backend of an autonomous agent runtime that acts through tools. "
+            "Reply to EVERY assistant turn with exactly ONE JSON object and nothing else — no markdown code fences, no text before or after it.\n"
+            "The JSON object must be exactly one of:\n"
+            "  {\"tool_calls\":[{\"name\":\"<tool_name>\",\"arguments\":{...}}]}   — call one or more tools now\n"
+            "  {\"content\":\"<final reply visible to the user>\"}                  — only when no tool call is needed\n"
+            "Rules:\n"
+            "- Only use tool names from TOOLS. arguments must be a JSON object matching the tool's parameters schema exactly.\n"
+            "- Several tool calls may be returned at once if they are independent (parallel tool use is allowed).\n"
+            "- After tools run, their results arrive as TOOL RESULT messages in the transcript. Continue the task: emit another single JSON object.\n"
+            "- Keep arguments as raw JSON inside the object (not a quoted string).\n"
+            "- Never describe a tool call in prose and never wrap the JSON in ``` fences.\n"
+            "TOOLS (JSON array of function definitions: name, description, parameters JSON Schema):\n"
+            + tools_json +
+            "\nEND TOOLS"
+        )
+        parts = [protocol]
+        if system_text:
+            parts.append("SYSTEM INSTRUCTIONS (from the runtime):\n" + system_text)
+        if convo:
+            parts.append("CONVERSATION SO FAR:\n" + "\n\n".join(convo))
+        parts.append("Now reply with the single JSON object (tool_calls or content).")
+        return "\n\n".join(parts), specs
+    parts = []
+    if system_text:
+        parts.append(system_text)
+    parts.extend(convo)
+    return "\n\n".join(parts), []
+
+
+def _normalize_calls(obj, valid_names):
+    items = []
+    if isinstance(obj, dict):
+        if isinstance(obj.get("tool_calls"), list):
+            items = obj["tool_calls"]
+        elif isinstance(obj.get("tool_calls"), dict):
+            items = [obj["tool_calls"]]
+        elif isinstance(obj.get("tool_call"), dict):
+            items = [obj["tool_call"]]
+        elif isinstance(obj.get("function_call"), dict):
+            items = [obj["function_call"]]
+        elif "name" in obj and any(k in obj for k in ("arguments", "parameters", "input")):
+            items = [obj]
+    elif isinstance(obj, list):
+        items = obj
+    calls = []
+    for it in items:
+        if not isinstance(it, dict):
+            continue
+        fn = it.get("function") if isinstance(it.get("function"), dict) else it
+        name = fn.get("name") or ""
+        if not name or (valid_names and name not in valid_names):
+            continue
+        args = fn.get("arguments", fn.get("parameters", fn.get("input", {})))
+        if isinstance(args, str):
+            argstr = args.strip() or "{}"
+            try:
+                json.loads(argstr)
+            except Exception:
+                argstr = json.dumps(args, ensure_ascii=False)
+        elif isinstance(args, (dict, list)):
+            argstr = json.dumps(args, ensure_ascii=False, separators=(",", ":"))
+        else:
+            argstr = "{}"
+        calls.append({"id": "call_" + uuid.uuid4().hex[:24], "name": name, "arguments": argstr})
+    return calls
+
+
+def parse_tool_reply(text, specs):
+    """Interpret an Arena answer as a tool-protocol JSON object.
+
+    Returns ("tool_calls", [calls]) | ("content", text) | None.
+    """
+    valid = {t["name"] for t in specs}
+    if not valid:
+        return None
+    stripped = (text or "").strip()
+    candidates = []
+    for m in re.finditer(r"```(?:json)?\s*(.*?)\s*```", stripped, re.S):
+        candidates.append(m.group(1).strip())
+    candidates.append(stripped)
+    dec = json.JSONDecoder()
+    for cand in candidates:
+        objs = []
+        try:
+            objs.append(json.loads(cand))
+        except Exception:
+            pass
+        for i, ch in enumerate(cand):
+            if ch == "{":
+                try:
+                    obj, _ = dec.raw_decode(cand[i:])
+                    objs.append(obj)
+                except Exception:
+                    continue
+        for obj in objs:
+            if isinstance(obj, dict) and "content" in obj and not obj.get("tool_calls") and isinstance(obj["content"], str):
+                calls = _normalize_calls(obj, valid)
+                if not calls:
+                    return ("content", obj["content"])
+            calls = _normalize_calls(obj, valid)
+            if calls:
+                return ("tool_calls", calls)
+    return None
+
+
+class LockedBrowser:
+    def __init__(self, chrome_port):
+        self.browser = ArenaBrowser(chrome_port=chrome_port)
+        self.lock = threading.Lock()
+
+    def chat(self, prompt, model):
+        with self.lock:
+            return self.browser.chat(prompt, model, timeout=CHAT_TIMEOUT)
+
+    def health(self):
+        with self.lock:
+            self.browser.ensure()
+            url = self.browser.eval("location.href")
+            return {"ok": True, "page": url}
+
+
+UI_HTML_PATH = os.path.join(os.path.dirname(os.path.abspath(__file__)), "ui.html")
+
+
+def _load_ui():
+    try:
+        return open(UI_HTML_PATH, encoding="utf-8").read()
+    except Exception:
+        return "<h1>arena web api</h1><p>ui.html not found next to the server</p>"
+
+
+UI_HTML = _load_ui()
+
+
+def make_handler(browser: LockedBrowser, api_key: str):
+    class Handler(BaseHTTPRequestHandler):
+        protocol_version = "HTTP/1.1"
+
+        def log_message(self, fmt, *args):
+            sys.stderr.write("[arena-api] " + (fmt % args) + "\n")
+
+        def _send(self, code, obj, extra_headers=None):
+            data = json.dumps(obj).encode()
+            self.send_response(code)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(data)))
+            self.send_header("Access-Control-Allow-Origin", "*")
+            self.send_header("Access-Control-Allow-Headers", "Content-Type, Authorization, X-API-Key")
+            self.send_header("Access-Control-Allow-Methods", "GET, POST, OPTIONS")
+            for k, v in (extra_headers or {}).items():
+                self.send_header(k, v)
+            self.end_headers()
+            self.wfile.write(data)
+
+        def _authorized(self):
+            auth = self.headers.get("Authorization") or ""
+            supplied = ""
+            if auth.lower().startswith("bearer "):
+                supplied = auth[7:].strip()
+            if not supplied:
+                supplied = (self.headers.get("X-API-Key") or "").strip()
+            if not supplied:
+                return False
+            return hmac.compare_digest(supplied, api_key)
+
+        def _require_auth(self):
+            if self._authorized():
+                return True
+            self._send(401, {"error": {"message": "Missing or invalid API key. Send 'Authorization: Bearer <key>' or 'X-API-Key: <key>'.",
+                                       "type": "invalid_api_key", "code": "invalid_api_key"}},
+                       {"WWW-Authenticate": "Bearer"})
+            return False
+
+        def _read_json(self):
+            n = int(self.headers.get("Content-Length") or 0)
+            raw = self.rfile.read(n) if n else b"{}"
+            try:
+                return json.loads(raw.decode("utf-8", "replace"))
+            except Exception as e:
+                raise ValueError(f"invalid JSON body: {e}")
+
+        def _send_sse(self, model, cid, created, content, tool_calls, finish, usage, include_usage):
+            self.send_response(200)
+            self.send_header("Content-Type", "text/event-stream; charset=utf-8")
+            self.send_header("Cache-Control", "no-cache")
+            self.send_header("Connection", "close")
+            self.send_header("Access-Control-Allow-Origin", "*")
+            self.end_headers()
+            self.close_connection = True
+
+            def frame(obj):
+                self.wfile.write(b"data: " + json.dumps(obj, ensure_ascii=False).encode() + b"\n\n")
+                self.wfile.flush()
+
+            base = {"id": cid, "object": "chat.completion.chunk", "created": created, "model": model}
+            frame({**base, "choices": [{"index": 0, "delta": {"role": "assistant", "content": ""}, "finish_reason": None}]})
+            if tool_calls:
+                for i, tc in enumerate(tool_calls):
+                    frame({**base, "choices": [{"index": 0, "delta": {"tool_calls": [{"index": i, "id": tc["id"], "type": "function", "function": {"name": tc["name"], "arguments": tc["arguments"]}}]}, "finish_reason": None}]})
+            else:
+                for i in range(0, len(content), 800):
+                    frame({**base, "choices": [{"index": 0, "delta": {"content": content[i:i+800]}, "finish_reason": None}]})
+            frame({**base, "choices": [{"index": 0, "delta": {}, "finish_reason": finish}]})
+            if include_usage:
+                frame({**base, "choices": [], "usage": usage})
+            self.wfile.write(b"data:")
+            self.wfile.flush()
+
+        def do_OPTIONS(self):
+            self.send_response(204)
+            self.send_header("Access-Control-Allow-Origin", "*")
+            self.send_header("Access-Control-Allow-Headers", "Content-Type, Authorization, X-API-Key")
+            self.send_header("Access-Control-Allow-Methods", "GET, POST, OPTIONS")
+            self.send_header("Content-Length", "0")
+            self.end_headers()
+
+        def do_GET(self):
+            path = self.path.split("?")[0]
+            if path == "/":
+                self._send(200, {
+                    "name": "arena-web-api",
+                    "description": "Arena.ai web chat wrapped as an HTTP API (browser-driven).",
+                    "auth": "Bearer token in Authorization header or X-API-Key header",
+                    "endpoints": {
+                        "POST /v1/chat/completions": "OpenAI-compatible: {\"model\":\"<id>\",\"messages\":[{\"role\":\"user\",\"content\":\"...\"}]} (or {\"prompt\":\"...\"})",
+                        "POST /ask": "Simple: {\"model\":\"<id>\",\"prompt\":\"...\"}",
+                        "GET /v1/models": "List of model ids",
+                        "GET /health": "Liveness (no auth)",
+                    },
+                })
+                return
+            if path == "/health":
+                self._send(200, {"ok": True, "service": "arena-web-api", "auth_required": True})
+                return
+            if path == "/health/deep":
+                if not self._require_auth():
+                    return
+                try:
+                    self._send(200, browser.health())
+                except Exception as e:
+                    self._send(500, {"ok": False, "error": str(e)})
+                return
+            if path in ("/v1/models", "/models"):
+                if not self._require_auth():
+                    return
+                data = [{"id": m, "object": "model", "owned_by": "arena"} for m in MODELS]
+                self._send(200, {"object": "list", "data": data})
+                return
+            if path in ("/ui", "/ui/", "/ui.html"):
+                data = _load_ui().encode("utf-8")
+                self.send_response(200)
+                self.send_header("Content-Type", "text/html; charset=utf-8")
+                self.send_header("Content-Length", str(len(data)))
+                self.send_header("Cache-Control", "no-store")
+                self.end_headers()
+                self.wfile.write(data)
+                return
+            self._send(404, {"error": {"message": "not found; try POST /v1/chat/completions, POST /ask, GET /v1/models, GET /health"}})
+
+        def do_POST(self):
+            path = self.path.split("?")[0]
+            if not self._require_auth():
+                return
+            try:
+                body = self._read_json()
+            except Exception as e:
+                self._send(400, {"error": {"message": str(e)}})
+                return
+            if path == "/ask":
+                prompt = body.get("prompt")
+                if not prompt and isinstance(body.get("messages"), list):
+                    prompt, _ = build_arena_prompt(body)
+                if not prompt:
+                    self._send(400, {"error": {"message": "missing prompt (or user message)"}})
+                    return
+                model = body.get("model") or "Max"
+                try:
+                    answer, chat_url = browser.chat(str(prompt), str(model))
+                except Exception as e:
+                    self._send(502, {"error": {"message": str(e)}})
+                    return
+                self._send(200, {"ok": True, "model": model, "response": answer, "chat_url": chat_url})
+                return
+            if path == "/v1/chat/completions":
+                if not isinstance(body.get("messages"), list) and not body.get("prompt"):
+                    self._send(400, {"error": {"message": "missing messages"}})
+                    return
+                if isinstance(body.get("messages"), list):
+                    prompt, specs = build_arena_prompt(body)
+                else:
+                    prompt, specs = str(body.get("prompt")), []
+                if not prompt.strip():
+                    self._send(400, {"error": {"message": "empty prompt"}})
+                    return
+                model = body.get("model") or "Max"
+                try:
+                    answer, chat_url = browser.chat(prompt, str(model))
+                except Exception as e:
+                    self._send(502, {"error": {"message": str(e)}})
+                    return
+                content, tool_calls, finish = answer, [], "stop"
+                if specs:
+                    parsed = parse_tool_reply(answer, specs)
+                    if parsed:
+                        kind, val = parsed
+                        if kind == "tool_calls":
+                            tool_calls = val
+                            content = ""
+                            finish = "tool_calls"
+                        elif kind == "content":
+                            content = val
+                cid = "chatcmpl-" + uuid.uuid4().hex[:24]
+                created = int(time.time())
+                usage_prompt = max(1, len(prompt) // 4)
+                usage_completion = max(1, len(answer) // 4)
+                usage = {"prompt_tokens": usage_prompt, "completion_tokens": usage_completion,
+                         "total_tokens": usage_prompt + usage_completion}
+                if body.get("stream"):
+                    so = body.get("stream_options")
+                    include_usage = bool(isinstance(so, dict) and so.get("include_usage"))
+                    try:
+                        self._send_sse(str(model), cid, created, content, tool_calls, finish, usage, include_usage)
+                    except Exception:
+                        pass
+                    return
+                msg = {"role": "assistant", "content": content}
+                if tool_calls:
+                    msg["tool_calls"] = [{"id": tc["id"], "type": "function",
+                                          "function": {"name": tc["name"], "arguments": tc["arguments"]}} for tc in tool_calls]
+                self._send(200, {
+                    "id": cid,
+                    "object": "chat.completion",
+                    "created": created,
+                    "model": model,
+                    "choices": [{"index": 0, "message": msg, "finish_reason": finish}],
+                    "usage": usage,
+                    "arena_chat_url": chat_url,
+                })
+                return
+            self._send(404, {"error": {"message": "not found"}})
+
+    return Handler
+
+
+def main():
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--port", type=int,
+                    default=int(os.environ.get("ARENA_BRIDGE_PORT") or "8799"))
+    ap.add_argument("--chrome-port", type=int, default=9340)
+    args = ap.parse_args()
+    browser = LockedBrowser(args.chrome_port)
+    api_key = load_or_create_api_key()
+    bind = os.environ.get("ARENA_BRIDGE_BIND") or "127.0.0.1"
+    server = ThreadingHTTPServer((bind, args.port), make_handler(browser, api_key))
+    sys.stderr.write(f"[arena-api] listening on http://{bind}:{args.port} (Chrome CDP {args.chrome_port}, browser {CHROME_BIN}); API key file {API_KEY_FILE}\n")
+    server.serve_forever()
+
+
+if __name__ == "__main__":
+    main()

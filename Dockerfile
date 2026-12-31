@@ -172,6 +172,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
       arp-scan arping fping iproute2 netdiscover net-tools nfs-common \
       python3-impacket python3-paramiko python3-scapy rpcbind sqlite3 xxd \
       hashcat hydra john ncrack openssh-client openssh-server ssh-audit sshpass \
+      xvfb \
     && rm -f /etc/ssh/ssh_host_*_key /etc/ssh/ssh_host_*_key.pub \
     && rm -rf /var/lib/apt/lists/*
 # Python packages needed by agent-generated scripts, installed from a fully
@@ -179,7 +180,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
 COPY requirements-system.lock /tmp/requirements-system.lock
 RUN pip install --no-cache-dir --break-system-packages --require-hashes -r /tmp/requirements-system.lock \
     && rm -f /tmp/requirements-system.lock \
-    && python -c 'import requests, bs4, lxml, urllib3, yaml, jinja2, colorama, tqdm'
+    && python -c 'import requests, bs4, lxml, urllib3, yaml, jinja2, colorama, tqdm, websockets.sync.client'
 # Node 22 from the official nodejs.org tarball: bookworm's apt nodejs is 18,
 # Playwright requires >=20, and 20 is end-of-life. 22 matches the CI and release
 # workflows. Verified against a digest pinned here rather than against the fetched
@@ -369,6 +370,10 @@ RUN find / -xdev -perm /6000 -type f -exec chmod a-s {} +
 ENV PATH="/root/.local/bin:${PATH}"
 COPY scripts/lab/labctl.py scripts/lab/mcp_server.py /app/lab/
 COPY skills/ /app/skills/
+# Arena web-chat gateway (optional compose sidecar service, profile-gated):
+# drives the Playwright Chromium headed under Xvfb and serves the ARTEX
+# planner through an OpenAI-compatible endpoint. See arena-bridge/README.md.
+COPY arena-bridge/ /opt/arena-bridge/
 # Declared last: an ARG is part of the cache key of every RUN after it, and the
 # revision changes on each commit, so declaring it earlier rebuilt the whole stage.
 ARG ARTEX_VERSION=dev

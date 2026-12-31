@@ -30,6 +30,21 @@ on:
         required: false
         default: ""
         type: string
+      arena_planner:
+        description: "Route the ARTEX planner agent through the Arena bridge sidecar (DeepSeek V4.1 Flash web chats) via a pinned LLM profile binding"
+        required: false
+        default: false
+        type: boolean
+      arena_planner_model:
+        description: "Arena model id for planner calls (see arena-bridge GET /v1/models)"
+        required: false
+        default: "deepseek-v4.1-flash-high"
+        type: string
+      arena_api_key:
+        description: "Optional shared key for the arena-bridge gateway (empty = gateway generates one into data/arena-bridge/arena_api_key.txt and the seed step reads it back)"
+        required: false
+        default: ""
+        type: string
       bounty_create_backlog_task:
         description: "After the HackerOne refresh, create today's deduped Verify-Triage-Report backlog task"
         required: false
@@ -122,6 +137,7 @@ jobs:
           ARTEX_SSH_AUTHORIZED_KEY: ${{ secrets.ARTEX_SSH_AUTHORIZED_KEY }}
           HACKERONE_API_USERNAME: ${{ secrets.HACKERONE_API_USERNAME }}
           HACKERONE_API_TOKEN: ${{ secrets.HACKERONE_API_TOKEN }}
+          ARENA_API_KEY: ${{ inputs.arena_api_key }}
         run: |
           cd "$ARTEX_DIR"
           date +%s > /tmp/artex-run-start-ts
@@ -252,6 +268,7 @@ jobs:
           runner_tok="$(openssl rand -hex 24)"
           echo "::add-mask::$pg_pw"
           echo "::add-mask::$runner_tok"
+          if [ -n "${ARENA_API_KEY:-}" ]; then echo "::add-mask::$ARENA_API_KEY"; fi
 
           mkdir -p data/tasks data/egress-audit keys skills
           chmod 700 keys
@@ -262,6 +279,7 @@ jobs:
             "ARTEX_RUNNER_TOKEN=${runner_tok}" \
             "ARTEX_SHARED_BROWSER=true" \
             "ARTEX_LLM_MAX_IN_FLIGHT_PER_PROFILE=16" \
+            "ARENA_API_KEY=${ARENA_API_KEY:-}" \
             "ARTEX_HOST_WORKSPACE_ROOT=${PWD}/data/tasks" \
             "ARTEX_HOST_AUDIT_ROOT=${PWD}/data/egress-audit" \
             "TS_HOSTNAME=${TS_HOSTNAME}" \
@@ -518,10 +536,22 @@ jobs:
           APPLY_NUMES_CONFIG: ${{ inputs.apply_numes_config }}
           ENABLE_LABS: ${{ inputs.enable_labs }}
           ARTEX_LAB_PAT: ${{ secrets.ARTEX_LAB_PAT }}
+          ARENA_PLANNER: ${{ inputs.arena_planner }}
+          ARENA_PLANNER_MODEL: ${{ inputs.arena_planner_model }}
+          ARENA_API_KEY: ${{ inputs.arena_api_key }}
         run: |
           cd "$ARTEX_DIR"
           set -euo pipefail
-          docker compose -f "$ARTEX_COMPOSE_FILE" up -d artex-runner artex
+          bridge_services=()
+          if [ "$ARENA_PLANNER" = "true" ]; then bridge_services+=(arena-bridge); fi
+          docker compose -f "$ARTEX_COMPOSE_FILE" up -d artex-runner artex "${bridge_services[@]}"
+          if [ "$ARENA_PLANNER" = "true" ]; then
+            # Pin the planner agent to the Arena bridge profile (idempotent
+            # SQL upsert; failure only warns — planning falls back to the
+            # pool chain because no binding is written).
+            python3 scripts/arena_planner_seed.py --model "$ARENA_PLANNER_MODEL" \
+              || echo "::warning title=arena-planner::planner seed failed; planner binding unchanged"
+          fi
 
           boot_flags=()
           if [ "$APPLY_NUMES_CONFIG" = "true" ]; then

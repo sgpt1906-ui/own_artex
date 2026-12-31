@@ -96,6 +96,9 @@ jobs:
               "enable_labs": "true", "apply_numes_config": "false",
               "enable_tor_egress": "true", "tor_transparent_egress": "true",
               "image_tag": "latest", "h1_programs": "",
+              "arena_planner": "false",
+              "arena_planner_model": "deepseek-v4.1-flash-high",
+              "arena_api_key": "",
               "bounty_create_backlog_task": "false",
           }
           try:
@@ -127,6 +130,9 @@ jobs:
               "bounty_create_backlog_task": bv(str(cfg.get("bounty_create_backlog_task", "")).lower(), defaults["bounty_create_backlog_task"]),
               "image_tag": tag if re.fullmatch(r"[a-zA-Z0-9_][a-zA-Z0-9_.-]{0,127}", tag) else defaults["image_tag"],
               "h1_programs": "".join(c for c in str(cfg.get("h1_programs", "")) if re.match(r"[a-zA-Z0-9_,.\-]", c))[:500],
+              "arena_planner": bv(str(cfg.get("arena_planner", "")).lower(), defaults["arena_planner"]),
+              "arena_planner_model": (lambda m: m if re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]{0,63}", m) else defaults["arena_planner_model"])(str(cfg.get("arena_planner_model", "")).strip()),
+              "arena_api_key": "".join(c for c in str(cfg.get("arena_api_key", "")) if re.match(r"[A-Za-z0-9_\-]", c))[:128],
           }
           for k, v in out.items():
               print(f"{k}={v}")
