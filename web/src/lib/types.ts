@@ -2258,6 +2258,25 @@ export interface SharedBrowserInput {
   keyCode?: number;
 }
 
+// Arena bridge captcha surface (Function -> Browser "Arena captcha" panel):
+// a bridge tab parked on an Arena Security Verification check, held open
+// for the operator to solve through ARTEX. See server/arenacaptcha_api.go.
+export interface ArenaCaptchaSlot {
+  slot: number;
+  // Epoch seconds when the hold started.
+  since: number | null;
+  screenshot?: string | null;
+  viewport?: { w: number; h: number } | null;
+}
+
+export interface ArenaCaptchaState {
+  captcha_required: number;
+  slots: ArenaCaptchaSlot[];
+  // Bridge ARENA_CAPTCHA_WAIT: 0 = holding until solved, >0 = seconds bound.
+  wait_s?: number;
+  solver_configured?: boolean;
+}
+
 // Compact task/session badge data; full approval details are loaded on demand.
 export interface InterceptPendingSummary {
   total: number;

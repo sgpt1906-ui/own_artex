@@ -28,10 +28,17 @@ Configuration via environment (all optional):
                          Actively-generating long answers are unaffected.
     ARENA_CAPTCHA_WAIT   seconds to park a request on a Security
                          Verification check for in-tab solving before
-                         failing (default 180; 0 = fail fast)
+                         failing (default 180; 0 = hold until solved,
+                         for manual solving in the ARTEX UI; <0 = fail fast)
+    ARENA_CAPTCHA_NOTIFY_TOPIC/_SERVER/_TOKEN  ntfy topic (and optional
+                         server/token) pinged when a hold starts, so the
+                         operator knows to open ARTEX and solve the check
+    ARENA_BRIDGE_NAME    label used in notifications (default arena-bridge)
     ARENA_CAPTCHA_SOLVER_URL/_MODEL/_KEY  optional OpenAI-compatible
                          vision endpoint that suggests captcha click
-                         points from screenshots (unset = manual only)
+                         points from screenshots (unset = manual only;
+                         reCAPTCHA image challenges are not reliably
+                         solvable this way — manual solving is primary)
     ARENA_SLOT_WAIT_TIMEOUT seconds to wait for a free browser slot
                          (default: ARENA_CHAT_TIMEOUT + 120)
     ARENA_BROWSER_SLOTS  parallel tabs in the one Chromium (default 5)
@@ -108,11 +115,14 @@ CHAT_TIMEOUT = _int_env("ARENA_CHAT_TIMEOUT", "600")
 # button / growing text, so long answers still get CHAT_TIMEOUT.
 NO_PROGRESS_TIMEOUT = _int_env("ARENA_NO_PROGRESS_TIMEOUT", "60")
 # CAPTCHA hold: when Arena shows a Security Verification check, park the
-# request (tab stays open) for up to this many seconds so the check can
-# be solved in the tab itself — by the operator through ARTEX's browser
-# captcha surface (GET /captcha/state, GET /captcha/screenshot.jpg,
-# POST /captcha/click; proxied by ARTEX at /api/arena-captcha/*) or by
-# the optional vision-LLM solver below. 0 disables the hold (fail fast).
+# request (tab stays open) so the check can be solved in the tab itself —
+# primarily by the operator through ARTEX's browser captcha surface
+# (GET /captcha/state, GET /captcha/screenshot.jpg, POST /captcha/click;
+# proxied by ARTEX at /api/arena-captcha/*), optionally assisted by the
+# vision-LLM solver below. >0 bounds the hold to that many seconds;
+# 0 holds until the check clears (manual mode: the operator gets an ntfy
+# ping via _notify_captcha_hold and solves it in the ARTEX UI, however
+# long that takes); <0 disables the hold (fail fast).
 CAPTCHA_WAIT = _int_env("ARENA_CAPTCHA_WAIT", "180")
 SLOT_WAIT_TIMEOUT = _int_env("ARENA_SLOT_WAIT_TIMEOUT", str(CHAT_TIMEOUT + 120))
 # Hard ceiling for tabs in ONE Chromium process. The compose default of 20
@@ -131,6 +141,7 @@ _METRICS = {
     "tool_requests": 0,
     "errors": 0,
     "captcha_holds": 0,
+    "captcha_notifications": 0,
     "captcha_solver_attempts": 0,
     "captcha_solver_clicks": 0,
     "by_error_code": {},
@@ -141,6 +152,56 @@ _METRICS_LOCK = threading.Lock()
 def _metric_inc(name, amount=1):
     with _METRICS_LOCK:
         _METRICS[name] = int(_METRICS.get(name, 0)) + amount
+
+
+def _notify_captcha_hold(slot_index):
+    """Ping the operator's ntfy topic that a captcha hold just started.
+
+    Manual-first flow: reCAPTCHA Enterprise image challenges are not
+    reliably solvable by a vision LLM, so the bridge holds the tab open
+    and a human solves the check in the ARTEX UI (Function -> Browser ->
+    Arena captcha panel). This sends exactly one ntfy message per hold
+    (called from the hold-start branch only). Best-effort: every failure
+    is swallowed so notification problems can never break a chat.
+    Env: ARENA_CAPTCHA_NOTIFY_TOPIC (required), _SERVER (default
+    https://ntfy.sh), _TOKEN (optional Bearer), ARENA_BRIDGE_NAME
+    (default arena-bridge), ARENA_CAPTCHA_UI_URL (optional "Solve"
+    button link in the notification).
+    """
+    topic = (os.environ.get("ARENA_CAPTCHA_NOTIFY_TOPIC") or "").strip()
+    if not topic:
+        return False
+    bridge = (os.environ.get("ARENA_BRIDGE_NAME") or "arena-bridge").strip()
+    server = (os.environ.get("ARENA_CAPTCHA_NOTIFY_SERVER") or "https://ntfy.sh").rstrip("/")
+    body = {
+        "topic": topic,
+        "title": f"ARTEX captcha needed ({bridge})",
+        "message": (f"Arena Security Verification is holding {bridge} slot {slot_index}. "
+                    "Open ARTEX > Function > Browser > Arena captcha and click through the check."),
+        "priority": "high",
+        "tags": ["warning"],
+    }
+    ui_url = (os.environ.get("ARENA_CAPTCHA_UI_URL") or "").strip()
+    if ui_url:
+        body["actions"] = [{"action": "view", "label": "Solve in ARTEX", "url": ui_url}]
+    headers = {"Content-Type": "application/json"}
+    token = (os.environ.get("ARENA_CAPTCHA_NOTIFY_TOKEN") or "").strip()
+    if token:
+        headers["Authorization"] = f"Bearer {token}"
+    try:
+        req = urllib.request.Request(
+            server + "/", data=json.dumps(body).encode("utf-8"),
+            headers=headers, method="POST")
+        with urllib.request.urlopen(req, timeout=3) as resp:
+            status = getattr(resp, "status", 200)
+        if 200 <= int(status) < 300:
+            _metric_inc("captcha_notifications")
+            print(f"[captcha] ntfy sent: bridge={bridge} slot={slot_index}", flush=True)
+            return True
+        print(f"[captcha] ntfy status {status} for slot={slot_index}", flush=True)
+    except Exception as e:
+        print(f"[captcha] ntfy failed slot={slot_index}: {type(e).__name__}: {str(e)[:160]}", flush=True)
+    return False
 
 
 def _metric_error(code):
@@ -763,18 +824,22 @@ class ArenaBrowser:
             if state.get("lock"):
                 lock_streak += 1
                 if lock_streak >= 2:
-                    if CAPTCHA_WAIT <= 0:
+                    if CAPTCHA_WAIT < 0:
                         raise BrowserError(f"arena security verification required: {state.get('lock')}")
                     now = time.time()
                     if captcha_until is None:
-                        captcha_until = now + CAPTCHA_WAIT
+                        # 0 = hold until solved (manual mode; watchdog is
+                        # fed below, only an operator clear ends it).
+                        captcha_until = float("inf") if CAPTCHA_WAIT == 0 else now + CAPTCHA_WAIT
                         self.captcha_required = True
                         self.captcha_since = now
                         self._captcha_solver_tries = 0
                         self._captcha_last_solver = 0.0
                         _metric_inc("captcha_holds")
-                        print(f"[captcha] hold slot={getattr(self, 'slot_index', None)} up to {CAPTCHA_WAIT}s; lock={state.get('lock')!r}", flush=True)
+                        bound = "indefinitely (manual)" if CAPTCHA_WAIT == 0 else f"up to {CAPTCHA_WAIT}s"
+                        print(f"[captcha] hold slot={getattr(self, 'slot_index', None)} {bound}; lock={state.get('lock')!r}", flush=True)
                         self._captcha_refresh()
+                        _notify_captcha_hold(getattr(self, "slot_index", None))
                     if now > captcha_until:
                         shot = getattr(self, "captcha_screenshot_path", None) or ""
                         self.captcha_required = False

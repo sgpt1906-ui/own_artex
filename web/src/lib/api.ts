@@ -101,6 +101,7 @@ import type {
   SessionTokenUsage,
   Settings,
   Severity,
+  ArenaCaptchaState,
   SharedBrowserAction,
   SharedBrowserInput,
   SharedBrowserStatus,
@@ -585,6 +586,22 @@ export const api = {
   browserControl: (action: SharedBrowserAction, target?: string) =>
     post<SharedBrowserStatus>("/browser/control", { action, target: target ?? "" }),
   browserInput: (events: SharedBrowserInput[]) => post<void>("/browser/input", { events }),
+  // ---- arena bridge captcha (Function → Browser "Arena captcha" panel) ----
+  arenaCaptchaState: (bridge: number) =>
+    get<ArenaCaptchaState>(`/arena-captcha/state?bridge=${bridge}`).then((s) => ({
+      ...s,
+      captcha_required: s.captcha_required ?? 0,
+      slots: arr(s.slots),
+    })),
+  arenaCaptchaClick: (bridge: number, slot: number, x: number, y: number) =>
+    post<{ ok: boolean }>("/arena-captcha/click", { bridge, slot, x, y }),
+  arenaCaptchaScreenshot: async (bridge: number, slot: number): Promise<Blob> => {
+    const r = await apiFetch(`/arena-captcha/screenshot.jpg?bridge=${bridge}&slot=${slot}`);
+    if (!r.ok) {
+      throw new ApiError(await errorMessage(r, `GET arena-captcha screenshot: ${r.status}`), r.status);
+    }
+    return r.blob();
+  },
   controlTasksBatch: (taskIds: string[], action: "pause" | "resume") =>
     post<{ items: BatchControlItem[] }>("/tasks/control/batch", { task_ids: taskIds, action }),
   taskArchives: (input?: { page?: number; size?: number; q?: string; state?: string }) => {

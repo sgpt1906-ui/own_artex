@@ -39,7 +39,10 @@ services:
       ARENA_BROWSER_SLOTS: "${ARENA_FLEET_SLOTS:-5}"
       ARENA_CHAT_TIMEOUT: "600"
       ARENA_NO_PROGRESS_TIMEOUT: "60"
-      ARENA_CAPTCHA_WAIT: "180"
+      ARENA_CAPTCHA_WAIT: "0"
+      ARENA_BRIDGE_NAME: "arena-bridge-2"
+      ARENA_CAPTCHA_NOTIFY_TOPIC: "${ARENA_CAPTCHA_NOTIFY_TOPIC:-artex-cap-04bb4c18db9a}"
+      ARENA_CAPTCHA_NOTIFY_SERVER: "${ARENA_CAPTCHA_NOTIFY_SERVER:-https://ntfy.sh}"
     volumes:
       - ./data/arena-chrome-profile-2:/app/data/arena-chrome-profile-2
       - ./data/arena-bridge-2:/app/data/arena-bridge-2
@@ -69,7 +72,10 @@ services:
       ARENA_BROWSER_SLOTS: "${ARENA_FLEET_SLOTS:-5}"
       ARENA_CHAT_TIMEOUT: "600"
       ARENA_NO_PROGRESS_TIMEOUT: "60"
-      ARENA_CAPTCHA_WAIT: "180"
+      ARENA_CAPTCHA_WAIT: "0"
+      ARENA_BRIDGE_NAME: "arena-bridge-3"
+      ARENA_CAPTCHA_NOTIFY_TOPIC: "${ARENA_CAPTCHA_NOTIFY_TOPIC:-artex-cap-04bb4c18db9a}"
+      ARENA_CAPTCHA_NOTIFY_SERVER: "${ARENA_CAPTCHA_NOTIFY_SERVER:-https://ntfy.sh}"
     volumes:
       - ./data/arena-chrome-profile-3:/app/data/arena-chrome-profile-3
       - ./data/arena-bridge-3:/app/data/arena-bridge-3
@@ -99,7 +105,10 @@ services:
       ARENA_BROWSER_SLOTS: "${ARENA_FLEET_SLOTS:-5}"
       ARENA_CHAT_TIMEOUT: "600"
       ARENA_NO_PROGRESS_TIMEOUT: "60"
-      ARENA_CAPTCHA_WAIT: "180"
+      ARENA_CAPTCHA_WAIT: "0"
+      ARENA_BRIDGE_NAME: "arena-bridge-4"
+      ARENA_CAPTCHA_NOTIFY_TOPIC: "${ARENA_CAPTCHA_NOTIFY_TOPIC:-artex-cap-04bb4c18db9a}"
+      ARENA_CAPTCHA_NOTIFY_SERVER: "${ARENA_CAPTCHA_NOTIFY_SERVER:-https://ntfy.sh}"
     volumes:
       - ./data/arena-chrome-profile-4:/app/data/arena-chrome-profile-4
       - ./data/arena-bridge-4:/app/data/arena-bridge-4
@@ -129,7 +138,10 @@ services:
       ARENA_BROWSER_SLOTS: "${ARENA_FLEET_SLOTS:-5}"
       ARENA_CHAT_TIMEOUT: "600"
       ARENA_NO_PROGRESS_TIMEOUT: "60"
-      ARENA_CAPTCHA_WAIT: "180"
+      ARENA_CAPTCHA_WAIT: "0"
+      ARENA_BRIDGE_NAME: "arena-bridge-5"
+      ARENA_CAPTCHA_NOTIFY_TOPIC: "${ARENA_CAPTCHA_NOTIFY_TOPIC:-artex-cap-04bb4c18db9a}"
+      ARENA_CAPTCHA_NOTIFY_SERVER: "${ARENA_CAPTCHA_NOTIFY_SERVER:-https://ntfy.sh}"
     volumes:
       - ./data/arena-chrome-profile-5:/app/data/arena-chrome-profile-5
       - ./data/arena-bridge-5:/app/data/arena-bridge-5

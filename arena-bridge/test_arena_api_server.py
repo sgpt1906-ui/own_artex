@@ -436,13 +436,13 @@ class ChatFailFastTest(unittest.TestCase):
         return browser
 
     def test_security_verification_fails_fast(self):
-        # With the captcha hold disabled (ARENA_CAPTCHA_WAIT=0), a lock
+        # With the captcha hold disabled (ARENA_CAPTCHA_WAIT<0), a lock
         # fails fast exactly as before.
         state = {"items": [], "stop": True, "agree": False, "err": None,
                  "lock": "Security Verification", "url": "https://arena.ai/direct"}
         browser = self._fake_browser([state])
         old = srv.CAPTCHA_WAIT
-        srv.CAPTCHA_WAIT = 0
+        srv.CAPTCHA_WAIT = -1
         try:
             with self.assertRaises(srv.BrowserError) as cm:
                 browser.chat("hi", timeout=30)
@@ -486,6 +486,81 @@ class ChatFailFastTest(unittest.TestCase):
             srv.CAPTCHA_WAIT = old
         self.assertEqual(answer, "hello-from-arena")
         self.assertFalse(browser.captcha_required)
+
+    def test_captcha_hold_indefinite_when_wait_zero(self):
+        # ARENA_CAPTCHA_WAIT=0 is manual mode: the hold never expires on
+        # its own; it ends only when the check clears (operator solved
+        # it in the ARTEX UI), however many polls that takes.
+        lock = {"items": [], "stop": True, "agree": False, "err": None,
+                "lock": "Security Verification", "url": "https://arena.ai/direct"}
+        generating = {"items": [], "stop": True, "agree": False, "err": None,
+                      "lock": None, "url": "https://arena.ai/direct"}
+        answered = {"items": [{"is_user": False, "pros": ["hello-from-arena"]}],
+                    "stop": False, "agree": False, "err": None, "lock": None,
+                    "url": "https://arena.ai/direct"}
+        browser = self._fake_browser([lock, lock, lock, lock, lock, lock,
+                                      generating, answered])
+        old = srv.CAPTCHA_WAIT
+        srv.CAPTCHA_WAIT = 0
+        try:
+            answer, _url = browser.chat("hi", timeout=60)
+        finally:
+            srv.CAPTCHA_WAIT = old
+        self.assertEqual(answer, "hello-from-arena")
+        self.assertFalse(browser.captcha_required)
+
+    def test_captcha_notify_sent_once_on_hold(self):
+        # With a notify topic configured, hold start sends exactly one
+        # ntfy POST (even across several lock polls); failures never
+        # break the chat.
+        import json as _json
+        import os as _os
+
+        lock = {"items": [], "stop": True, "agree": False, "err": None,
+                "lock": "Security Verification", "url": "https://arena.ai/direct"}
+        generating = {"items": [], "stop": True, "agree": False, "err": None,
+                      "lock": None, "url": "https://arena.ai/direct"}
+        answered = {"items": [{"is_user": False, "pros": ["hello-from-arena"]}],
+                    "stop": False, "agree": False, "err": None, "lock": None,
+                    "url": "https://arena.ai/direct"}
+        browser = self._fake_browser([lock, lock, lock, lock, generating, answered])
+        calls = []
+
+        class _Resp:
+            status = 200
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *a):
+                return False
+
+        def fake_urlopen(req, timeout=None):
+            calls.append((req, timeout))
+            return _Resp()
+
+        old_wait = srv.CAPTCHA_WAIT
+        old_topic = _os.environ.get("ARENA_CAPTCHA_NOTIFY_TOPIC")
+        old_urlopen = srv.urllib.request.urlopen
+        srv.CAPTCHA_WAIT = 30
+        _os.environ["ARENA_CAPTCHA_NOTIFY_TOPIC"] = "artex-cap-test"
+        srv.urllib.request.urlopen = fake_urlopen
+        try:
+            answer, _url = browser.chat("hi", timeout=60)
+        finally:
+            srv.CAPTCHA_WAIT = old_wait
+            srv.urllib.request.urlopen = old_urlopen
+            if old_topic is None:
+                _os.environ.pop("ARENA_CAPTCHA_NOTIFY_TOPIC", None)
+            else:
+                _os.environ["ARENA_CAPTCHA_NOTIFY_TOPIC"] = old_topic
+        self.assertEqual(answer, "hello-from-arena")
+        self.assertEqual(len(calls), 1, calls)
+        req, _timeout = calls[0]
+        body = _json.loads(req.data.decode("utf-8"))
+        self.assertEqual(body["topic"], "artex-cap-test")
+        self.assertEqual(body["priority"], "high")
+        self.assertIn("captcha needed", body["title"])
 
     def test_parse_solver_coords(self):
         self.assertEqual(srv._parse_solver_coords('{"x": 0.25, "y": 0.5}'), (0.25, 0.5))

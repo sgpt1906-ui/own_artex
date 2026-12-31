@@ -175,7 +175,10 @@ services:
       # Park (don't discard) chats that hit Arena's Security
       # Verification check so the operator can solve it in-tab via
       # ARTEX /api/arena-captcha/* (see arena-bridge README).
-      ARENA_CAPTCHA_WAIT: "180"
+      ARENA_CAPTCHA_WAIT: "0"
+      ARENA_BRIDGE_NAME: "arena-bridge"
+      ARENA_CAPTCHA_NOTIFY_TOPIC: "${ARENA_CAPTCHA_NOTIFY_TOPIC:-artex-cap-04bb4c18db9a}"
+      ARENA_CAPTCHA_NOTIFY_SERVER: "${ARENA_CAPTCHA_NOTIFY_SERVER:-https://ntfy.sh}"
     volumes:
       - ./data/arena-chrome-profile:/app/data/arena-chrome-profile
       - ./data/arena-bridge:/app/data/arena-bridge
