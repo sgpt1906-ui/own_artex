@@ -648,7 +648,9 @@ class ChatFailFastTest(unittest.TestCase):
         req, _timeout = calls[0]
         body = _json.loads(req.data.decode("utf-8"))
         self.assertEqual(body["topic"], "artex-cap-test")
-        self.assertEqual(body["priority"], "high")
+        # ntfy JSON API: numeric priority (4 = high); the string form
+        # is rejected by ntfy.sh as invalid JSON (400/40024).
+        self.assertEqual(body["priority"], 4)
         self.assertIn("captcha needed", body["title"])
 
     def test_parse_solver_coords(self):

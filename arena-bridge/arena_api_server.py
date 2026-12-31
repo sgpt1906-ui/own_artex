@@ -178,7 +178,10 @@ def _notify_captcha_hold(slot_index):
         "title": f"ARTEX captcha needed ({bridge})",
         "message": (f"Arena Security Verification is holding {bridge} slot {slot_index}. "
                     "Open ARTEX > Function > Browser > Arena captcha and click through the check."),
-        "priority": "high",
+        # ntfy JSON publishing expects a NUMERIC priority (4 = high);
+        # the string "high" is only valid as an HTTP header and makes
+        # ntfy.sh reject the whole body as invalid JSON (400/40024).
+        "priority": 4,
         "tags": ["warning"],
     }
     ui_url = (os.environ.get("ARENA_CAPTCHA_UI_URL") or "").strip()
