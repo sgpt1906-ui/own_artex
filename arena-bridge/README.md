@@ -90,9 +90,15 @@ list is `GET /v1/models`.
 
 ## Structural limits (by design of a web-chat bridge)
 
-- **One browser, serialized requests** (~8–12 s per short prompt, longer for
-  planner-sized prompts). That is why the gateway is pinned to the planner
+- **One browser, parallel tabs** (default 5 slots, `ARENA_BROWSER_SLOTS`):
+  each request checks out its own Arena tab, so concurrent planner/compactor
+  calls proceed in parallel instead of serializing (~8–12 s per short prompt,
+  longer for planner-sized prompts). Arena-side per-account rate limits are
+  then the real ceiling. That is why the gateway is pinned to the planner
   role only — never add it to the general pool.
+- **Planner exclusivity**: the ARTEX seed binds the planner agent with
+  `llm_exclusive=true`, so planning uses this gateway alone and fails loudly
+  if it is down — it never falls back to the pool or other LLM profiles.
 - **Stateless per call**: each ARTEX turn re-flattens the whole transcript
   into a fresh Arena chat, so very long planner contexts get slower and may
   hit Arena's input limits. The profile sets a conservative 64K context
@@ -114,6 +120,7 @@ list is `GET /v1/models`.
 | `ARENA_BRIDGE_BIND` | `127.0.0.1` | HTTP bind (compose sets `0.0.0.0` on the private network) |
 | `ARENA_BRIDGE_PORT` | `8799` | HTTP port when `--port` absent |
 | `ARENA_CHAT_TIMEOUT` | `240` | seconds to wait for one Arena answer |
+| `ARENA_BROWSER_SLOTS` | `5` | parallel Arena tabs in the one Chromium (1–16) |
 | `DISPLAY` | `:99` | X display for headed Chromium |
 
 Run the tests (no Chromium needed — stub browser + pure protocol functions):

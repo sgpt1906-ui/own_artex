@@ -788,7 +788,8 @@ func (r *taskLLMRuntime) CompactionWindow() int {
 // (agents.llm_profile_id) — the highest-precedence level for task agents. ok=false
 // when the role has no binding or the bound profile no longer builds, so callers
 // fall through to the task chain. A bound profile stays exclusive unless
-// llm_pool_bind_fallback is on, which is what poolForBinding encodes. The
+// llm_pool_bind_fallback is on — and always when the binding is exclusive
+// (agents.llm_exclusive), which is what poolForBinding encodes. The
 // returned id is the binding's profile, used to key breaker health when the
 // returned provider is not the Pool.
 func (s *Server) agentBindingProvider(agentKey string) (llm.Provider, agent.Config, int64, bool) {
@@ -800,7 +801,7 @@ func (s *Server) agentBindingProvider(agentKey string) (llm.Provider, agent.Conf
 	if !ok {
 		return nil, agent.Config{}, 0, false
 	}
-	return s.poolForBinding(*id, prov, cfg), cfg, *id, true
+	return s.poolForBinding(*id, prov, cfg, s.agentLLMExclusive(agentKey, *id)), cfg, *id, true
 }
 
 // globalProvider returns the process-wide provider (persisted active profile or

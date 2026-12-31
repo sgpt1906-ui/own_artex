@@ -111,6 +111,7 @@ function AgentEditorTabs({ agentKey, onSaved }: { agentKey: string; onSaved?: ()
     maxTurns,
     runSecs,
     llmProfileId,
+    llmExclusive,
     webSearch,
     interactiveShell,
     wrapup,
@@ -227,6 +228,7 @@ function AgentEditorTabs({ agentKey, onSaved }: { agentKey: string; onSaved?: ()
       // Only submit the fields this agent actually displays, to avoid overwriting hidden items (such as max_turns for goals) with defaults.
       const patch: Parameters<typeof api.saveAgentConfig>[1] = {
         llm_profile_id: llmProfileId === "" ? null : Number(llmProfileId),
+        llm_exclusive: llmExclusive,
       };
       if (showConfig) {
         patch.max_turns = Math.max(0, Math.floor(Number(maxTurns) || 0));
@@ -236,7 +238,7 @@ function AgentEditorTabs({ agentKey, onSaved }: { agentKey: string; onSaved?: ()
       if (showInteractiveShell) patch.interactive_shell = interactiveShell;
       await api.saveAgentConfig(agentKey, patch);
       toast.success(t("Run config saved (effective immediately)"));
-      await reload({ llmProfileId, maxTurns, runSecs, webSearch, interactiveShell });
+      await reload({ llmProfileId, llmExclusive, maxTurns, runSecs, webSearch, interactiveShell });
     } catch (e) {
       toast.error(t("Save failed: {error}", { error: (e as Error).message }));
     }
@@ -398,6 +400,19 @@ function AgentEditorTabs({ agentKey, onSaved }: { agentKey: string; onSaved?: ()
                         'Bind a fixed LLM profile to this Agent (click "Save config" to apply). Priority: Agent binding > task/session override > global active.',
                       )}
                     </span>
+                  </div>
+                  <div className="flex items-center gap-2">
+                    <Checkbox
+                      id="llm-exclusive"
+                      checked={llmExclusive}
+                      disabled={!llmProfileId}
+                      onCheckedChange={(v) =>
+                        dispatch({ type: "formFieldChanged", patch: { llmExclusive: v === true } })
+                      }
+                    />
+                    <Label htmlFor="llm-exclusive" className="text-xs">
+                      {t("Exclusive binding — use only this profile, never fall back to others")}
+                    </Label>
                   </div>
                 </div>
               )}

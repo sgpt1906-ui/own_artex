@@ -15,7 +15,7 @@ test("agentLoaded fills the form, falling back on missing fields", () => {
       type: "agentLoaded",
       detail: {
         prompt: "hello",
-        agent: { max_turns: 7, llm_profile_id: 3, web_search: true },
+        agent: { max_turns: 7, llm_profile_id: 3, llm_exclusive: true, web_search: true },
         versions: null,
         variables: null,
         visibility: { mcp: [1], skill: null },
@@ -28,6 +28,7 @@ test("agentLoaded fills the form, falling back on missing fields", () => {
   assert.equal(s.form.maxTurns, "7");
   assert.equal(s.form.runSecs, "600");
   assert.equal(s.form.llmProfileId, "3");
+  assert.equal(s.form.llmExclusive, true);
   assert.equal(s.form.webSearch, true);
   assert.equal(s.form.interactiveShell, false);
   assert.equal(s.form.wrapupTurns, "2");

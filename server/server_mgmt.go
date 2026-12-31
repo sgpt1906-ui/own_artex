@@ -487,6 +487,8 @@ func (s *Server) pgSaveAgentConfig(w http.ResponseWriter, r *http.Request) {
 		InteractiveShell *bool `json:"interactive_shell"`
 		// llm_profile_id is tri-state: field omitted = leave unchanged; explicit null = unbind (follow task/global); number = bind that profile.
 		LLMProfileID json.RawMessage `json:"llm_profile_id"`
+		// llm_exclusive: pointer so omitted = leave unchanged. An exclusive binding never falls back to the pool.
+		LLMExclusive *bool `json:"llm_exclusive"`
 		// P3 post-trigger handling policy (the three are optional as a group; providing any one writes the whole set; none provided = leave unchanged).
 		TriggerRunMode     *string `json:"trigger_run_mode"`
 		TriggerMergeMode   *string `json:"trigger_merge_mode"`
@@ -513,6 +515,15 @@ func (s *Server) pgSaveAgentConfig(w http.ResponseWriter, r *http.Request) {
 			writeErr(w, 500, err.Error())
 			return
 		}
+		profileChanged = true
+	}
+	if req.LLMExclusive != nil {
+		if err := pg.SetAgentLLMExclusive(a.Key, *req.LLMExclusive); err != nil {
+			writeErr(w, 500, err.Error())
+			return
+		}
+		// Exclusivity changes how the binding resolves (pool-wrapped or not),
+		// so cached per-profile agents must be rebuilt like a rebind.
 		profileChanged = true
 	}
 	if req.MaxTurns != nil {
@@ -575,6 +586,9 @@ func (s *Server) pgSaveAgentConfig(w http.ResponseWriter, r *http.Request) {
 	}
 	if req.RunSeconds != nil {
 		resp["run_seconds"] = *req.RunSeconds
+	}
+	if req.LLMExclusive != nil {
+		resp["llm_exclusive"] = *req.LLMExclusive
 	}
 	writeJSON(w, 200, resp)
 }

@@ -1438,6 +1438,7 @@ export interface Agent {
   builtin: boolean;
   enabled: boolean;
   llm_profile_id?: number | null; // bound LLM profile; null/absent = follow task/session/global
+  llm_exclusive?: boolean; // exclusive binding: bound profile only, never the failover pool
   max_turns?: number; // 0 = unlimited
   run_seconds?: number; // worker per-run wall-clock cap (seconds); 0 = unlimited
   web_search?: boolean; // whether web search is enabled (gated by the global system switch)

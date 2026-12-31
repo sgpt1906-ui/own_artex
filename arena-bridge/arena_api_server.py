@@ -6,7 +6,7 @@ Drives a real, logged-in headed Chromium (CDP) on arena.ai's Direct chat:
 each POSTed request opens a fresh Direct chat, selects the requested model,
 types the prompt, submits it, waits for the streamed answer, extracts it from
 the DOM and returns it as an OpenAI-style chat completion. Requests are
-serialized through the single browser session.
+run through the pool slots (ARENA_BROWSER_SLOTS, default 5 parallel tabs).
 
 Usage:
     python3 arena_api_server.py [--port 8799] [--chrome-port 9340]
@@ -31,7 +31,7 @@ Endpoints:
     GET  /v1/models             model ids exposed by the Arena model picker
     GET  /health                {"ok": true, ...}
 """
-import argparse, hmac, json, os, re, secrets, subprocess, sys, threading, time, urllib.request, uuid
+import argparse, hmac, json, os, queue, re, secrets, subprocess, sys, threading, time, urllib.request, uuid
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 # websockets is imported lazily inside ArenaBrowser.ensure: the HTTP layer
@@ -107,14 +107,20 @@ class BrowserError(RuntimeError):
     pass
 
 
-class ArenaBrowser:
+class Chromium:
+    """Owns the single headed Chromium process and browser-level CDP.
+
+    One browser process serves every pool slot as its own tab/target, so all
+    slots share the one logged-in profile (one cookie jar, one login).
+    """
+
     def __init__(self, chrome_port=9340):
         self.port = chrome_port
-        self.ws = None
-        self._id = 0
         self.proc = None
+        self._bws = None
+        self._bid = 0
 
-    # ---------- CDP plumbing ----------
+    # ---------- CDP plumbing (browser level) ----------
     def _http_json(self, path):
         with urllib.request.urlopen(f"http://127.0.0.1:{self.port}{path}", timeout=3) as r:
             return json.loads(r.read())
@@ -126,7 +132,7 @@ class ArenaBrowser:
         except Exception:
             return False
 
-    def _launch_chrome(self):
+    def launch(self):
         env = dict(os.environ)
         env["DISPLAY"] = DISPLAY_VALUE
         os.makedirs(PROFILE, exist_ok=True)
@@ -153,6 +159,73 @@ class ArenaBrowser:
             "https://arena.ai/direct",
         ], env=env, stdout=open(LOG, "ab"), stderr=subprocess.STDOUT, start_new_session=True)
 
+    def _browser_call(self, method, **params):
+        self._bid += 1
+        mid = self._bid
+        self._bws.send(json.dumps({"id": mid, "method": method, "params": params}))
+        deadline = time.time() + 30
+        while time.time() < deadline:
+            raw = self._bws.recv(timeout=max(1, deadline - time.time()))
+            m = json.loads(raw)
+            if m.get("id") == mid:
+                if "error" in m:
+                    raise BrowserError(f"{method}: {m['error']}")
+                return m.get("result", {})
+        raise BrowserError(f"{method}: timeout")
+
+    def ensure_browser(self):
+        """Launch Chromium if needed and connect the browser-level websocket."""
+        if not self._chrome_alive():
+            self.launch()
+            for _ in range(80):
+                time.sleep(0.5)
+                if self._chrome_alive():
+                    break
+            if not self._chrome_alive():
+                raise BrowserError("Chromium did not start (CDP port not answering)")
+        if self._bws is None:
+            version = self._http_json("/json/version")
+            from websockets.sync.client import connect
+            self._bws = connect(version["webSocketDebuggerUrl"], max_size=50_000_000,
+                                  ping_timeout=None, close_timeout=3)
+
+    def create_target(self, url):
+        self.ensure_browser()
+        result = self._browser_call("Target.createTarget", url=url)
+        target_id = result.get("targetId")
+        if not target_id:
+            raise BrowserError(f"Target.createTarget returned no id: {result!r}")
+        return target_id
+
+    def page_ws_url(self, target_id, timeout=10):
+        end = time.time() + timeout
+        while time.time() < end:
+            try:
+                targets = self._http_json("/json")
+            except Exception:
+                targets = []
+            for t in targets:
+                if t.get("id") == target_id and t.get("webSocketDebuggerUrl"):
+                    return t["webSocketDebuggerUrl"]
+            time.sleep(0.25)
+        return None
+
+
+class ArenaBrowser:
+    """One pool slot: a single Arena tab driven over its own CDP websocket.
+
+    The page-driving methods below (send/eval/goto/select_model/chat) are
+    unchanged from the single-tab design; only connection ownership moved
+    to Chromium + per-slot targets.
+    """
+
+    def __init__(self, chromium=None, chrome_port=9340):
+        self.chromium = chromium or Chromium(chrome_port)
+        self.port = self.chromium.port
+        self.target_id = None
+        self.ws = None
+        self._id = 0
+
     def ensure(self):
         if self.ws is not None:
             try:
@@ -164,31 +237,15 @@ class ArenaBrowser:
                 except Exception:
                     pass
                 self.ws = None
-        if not self._chrome_alive():
-            self._launch_chrome()
-            for _ in range(80):
-                time.sleep(0.5)
-                if self._chrome_alive():
-                    break
-            if not self._chrome_alive():
-                raise BrowserError("Chromium did not start (CDP port not answering)")
-        target = None
-        for _ in range(30):
-            try:
-                targets = self._http_json("/json")
-            except Exception:
-                targets = []
-            pages = [t for t in targets if t.get("type") == "page" and "arena.ai" in t.get("url", "")]
-            if not pages:
-                pages = [t for t in targets if t.get("type") == "page"]
-            if pages:
-                target = pages[0]
-                break
-            time.sleep(0.5)
-        if not target:
+        self.chromium.ensure_browser()
+        ws_url = self.chromium.page_ws_url(self.target_id) if self.target_id else None
+        if not ws_url:
+            self.target_id = self.chromium.create_target("https://arena.ai/direct")
+            ws_url = self.chromium.page_ws_url(self.target_id)
+        if not ws_url:
             raise BrowserError("no page target in Chrome")
         from websockets.sync.client import connect
-        self.ws = connect(target["webSocketDebuggerUrl"], max_size=50_000_000,
+        self.ws = connect(ws_url, max_size=50_000_000,
                           ping_timeout=None, close_timeout=3)
         self.ws.send(json.dumps({"id": 0, "method": "Page.enable", "params": {}}))
 
@@ -621,20 +678,74 @@ def parse_tool_reply(text, specs):
     return None
 
 
-class LockedBrowser:
-    def __init__(self, chrome_port):
-        self.browser = ArenaBrowser(chrome_port=chrome_port)
-        self.lock = threading.Lock()
+def _slot_count():
+    try:
+        n = int(os.environ.get("ARENA_BROWSER_SLOTS") or "5")
+    except ValueError:
+        n = 5
+    return max(1, min(16, n))
 
-    def chat(self, prompt, model):
-        with self.lock:
-            return self.browser.chat(prompt, model, timeout=CHAT_TIMEOUT)
+
+class BrowserPool:
+    """Fixed pool of Arena tab slots over one Chromium process.
+
+    chat() checks out an idle slot (waiting up to wait_timeout), runs the
+    chat on that tab, and returns the slot. This replaces the old
+    LockedBrowser, which serialized every request through a single tab;
+    with the default 5 slots, independent planner/compactor calls proceed
+    in parallel. Arena-side per-account rate limits still apply and remain
+    the real ceiling — the pool only removes local serialization.
+    """
+
+    def __init__(self, chrome_port=9340, slots=5, slot_factory=None):
+        self.chromium = Chromium(chrome_port)
+        try:
+            n = int(slots)
+        except (TypeError, ValueError):
+            n = 5
+        self.n = max(1, min(16, n))
+        self._factory = slot_factory or (lambda i: ArenaBrowser(self.chromium))
+        self._idle = queue.Queue()
+        self._slots = []
+        self._init_lock = threading.Lock()
+        self._ready = False
+
+    def _ensure_slots(self):
+        if self._ready:
+            return
+        with self._init_lock:
+            if self._ready:
+                return
+            for i in range(self.n):
+                slot = self._factory(i)
+                self._slots.append(slot)
+                self._idle.put(slot)
+            self._ready = True
+
+    def chat(self, prompt, model, wait_timeout=None):
+        self._ensure_slots()
+        wt = (CHAT_TIMEOUT + 120) if wait_timeout is None else wait_timeout
+        try:
+            slot = self._idle.get(timeout=wt)
+        except queue.Empty:
+            raise BrowserError(
+                f"all {self.n} arena browser slots busy (waited {wt:.0f}s); "
+                "raise ARENA_BROWSER_SLOTS or reduce planner concurrency")
+        try:
+            return slot.chat(prompt, model, timeout=CHAT_TIMEOUT)
+        finally:
+            self._idle.put(slot)
 
     def health(self):
-        with self.lock:
-            self.browser.ensure()
-            url = self.browser.eval("location.href")
-            return {"ok": True, "page": url}
+        self._ensure_slots()
+        slot = self._idle.get(timeout=30)
+        try:
+            slot.ensure()
+            url = slot.eval("location.href")
+            return {"ok": True, "page": url, "slots": self.n,
+                    "idle": self._idle.qsize()}
+        finally:
+            self._idle.put(slot)
 
 
 UI_HTML_PATH = os.path.join(os.path.dirname(os.path.abspath(__file__)), "ui.html")
@@ -650,7 +761,7 @@ def _load_ui():
 UI_HTML = _load_ui()
 
 
-def make_handler(browser: LockedBrowser, api_key: str):
+def make_handler(browser: BrowserPool, api_key: str):
     class Handler(BaseHTTPRequestHandler):
         protocol_version = "HTTP/1.1"
 
@@ -866,7 +977,7 @@ def main():
                     default=int(os.environ.get("ARENA_BRIDGE_PORT") or "8799"))
     ap.add_argument("--chrome-port", type=int, default=9340)
     args = ap.parse_args()
-    browser = LockedBrowser(args.chrome_port)
+    browser = BrowserPool(args.chrome_port, slots=_slot_count())
     api_key = load_or_create_api_key()
     bind = os.environ.get("ARENA_BRIDGE_BIND") or "127.0.0.1"
     server = ThreadingHTTPServer((bind, args.port), make_handler(browser, api_key))

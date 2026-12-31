@@ -568,12 +568,13 @@ func TestProfileChatCacheRejectsLateBuild(t *testing.T) {
 	before := s.provCacheGen
 	stale, fresh := new(agent.ChatAgent), new(agent.ChatAgent)
 	s.invalidateProfileAgents() // save completes while the old chat is being built
-	s.publishProfileChat(1, before, stale)
-	if s.profChatAgents[1] != nil {
+	key := profileChatKey{id: 1}
+	s.publishProfileChat(key, before, stale)
+	if s.profChatAgents[key] != nil {
 		t.Fatal("a late build repopulated the cache after a profile save")
 	}
-	s.publishProfileChat(1, s.provCacheGen, fresh)
-	if got := s.publishProfileChat(1, before, stale); got != fresh || s.profChatAgents[1] != fresh {
+	s.publishProfileChat(key, s.provCacheGen, fresh)
+	if got := s.publishProfileChat(key, before, stale); got != fresh || s.profChatAgents[key] != fresh {
 		t.Fatal("a late build displaced the current chat")
 	}
 }

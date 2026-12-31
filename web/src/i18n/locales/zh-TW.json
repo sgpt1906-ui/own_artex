@@ -8,6 +8,7 @@
   "Captured from": "捕獲開始時間",
   "Captured until": "捕獲結束時間",
   "Downloading and verifying": "正在下載並校驗",
+  "Exclusive binding — use only this profile, never fall back to others": "獨占綁定 — 僅使用此設定檔，絕不回退到其他設定檔",
   "Local storage": "本地儲存",
   "Object storage": "物件儲存",
   "Storage type": "儲存類型",

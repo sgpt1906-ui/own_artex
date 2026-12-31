@@ -9,6 +9,8 @@ export type AgentEditorForm = {
   runSecs: string;
   /** "" = follow (unbound); otherwise a profile id string. */
   llmProfileId: string;
+  /** Exclusive binding: bound profile only, never the failover pool. */
+  llmExclusive: boolean;
   webSearch: boolean;
   interactiveShell: boolean;
   wrapup: string;
@@ -48,6 +50,7 @@ const emptyForm: AgentEditorForm = {
   maxTurns: "0",
   runSecs: "600",
   llmProfileId: "",
+  llmExclusive: false,
   webSearch: false,
   interactiveShell: false,
   wrapup: "",
@@ -63,6 +66,7 @@ function formOf(d: AgentDetail): AgentEditorForm {
     maxTurns: String(d.agent?.max_turns ?? 0),
     runSecs: String(d.agent?.run_seconds ?? 600),
     llmProfileId: d.agent?.llm_profile_id != null ? String(d.agent.llm_profile_id) : "",
+    llmExclusive: !!d.agent?.llm_exclusive,
     webSearch: !!d.agent?.web_search,
     interactiveShell: !!d.agent?.interactive_shell,
     wrapup: d.wrapup_prompt ?? "",

@@ -219,8 +219,7 @@ def main():
             raise
         # Local CDP down: launch the gateway browser (same flags/profile).
         print("[arena-seed] Chromium not running; launching it via the gateway profile")
-        browser = srv.ArenaBrowser(chrome_port=args.chrome_port)
-        browser._launch_chrome()
+        srv.Chromium(chrome_port=args.chrome_port).launch()
         client.connect()
 
     ok, fail = client.set_cookies(cookies)
