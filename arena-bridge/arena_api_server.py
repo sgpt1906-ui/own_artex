@@ -767,7 +767,7 @@ class ArenaBrowser:
             const stop = [...document.querySelectorAll('button')].some(b => /stop generation/i.test(b.getAttribute('aria-label') || (b.textContent || '')));
             const agree = [...document.querySelectorAll('button')].some(b => (b.textContent || '').trim() === 'Agree');
             const body = document.body ? document.body.innerText : '';
-            const err = (body.match(/(?:something went wrong|too many requests|rate limit|an error occurred)[^\\n]{0,140}/i) || [null])[0];
+            const err = (body.match(/(?:something went wrong|too many requests|rate limit|an error occurred|not permitted|choose another model)[^\\n]{0,140}/i) || [null])[0];
             const lock = (body.match(/(?:security verification|security check|verify (?:you are|that you're) human|are you a robot)[^\\n]{0,120}/i) || [null])[0];
             const login = /Continue with Google/.test(body) || /Log in|Sign in|Sign up for free/.test(body.slice(0, 3000));
             return JSON.stringify({items, stop, agree, err, lock, login, url: location.href, href: location.pathname});
@@ -1103,6 +1103,8 @@ class ArenaBrowser:
                 err_streak += 1
                 if err_streak >= 3:
                     low_err = err_txt.lower()
+                    if "not permitted" in low_err or "choose another model" in low_err:
+                        raise BrowserError(f"arena model not permitted: {err_txt}")
                     if "rate limit" in low_err or "too many requests" in low_err:
                         raise BrowserError(f"arena rate limit: {err_txt}")
                     raise BrowserError(f"arena generation error: {err_txt}")
@@ -1425,6 +1427,9 @@ def classify_browser_error(exc):
     if "security verification" in low or "security_check" in low or "captcha" in low:
         return ApiError(503, "security_check_required", "upstream_error",
                         msg, retryable=True, retry_after=120)
+    if "not permitted" in low or "choose another model" in low:
+        return ApiError(502, "arena_model_not_permitted", "upstream_error",
+                        msg, retryable=True, retry_after=5)
     if "generation error" in low:
         return ApiError(502, "arena_generation_error", "upstream_error",
                         msg, retryable=True, retry_after=10)
@@ -1480,6 +1485,26 @@ try:
     RL_COOLDOWN_S = max(0, int(os.environ.get("ARENA_RL_COOLDOWN_S", "1800")))
 except ValueError:
     RL_COOLDOWN_S = 1800
+
+
+def _model_fallbacks(model):
+    """Models to retry on when Arena refuses the requested model.
+
+    Arena answers some requests with "This model is not permitted to
+    handle this type of question. Please choose another model."
+    (seen live on deepseek-v4.1-flash-max for an Auto agent turn;
+    frame 188-190 probes: tiny, tools-style and 71k-char prompts all
+    pass on the same account, so the gate is per-request content,
+    not model tier or prompt length).
+    """
+    m = (model or "").strip()
+    chain = []
+    if m != "deepseek-v4.1-flash-high":
+        chain.append("deepseek-v4.1-flash-high")
+    if m != "Max":
+        chain.append("Max")
+    return chain
+
 
 
 def _supports_kw(fn, name):
@@ -1734,40 +1759,67 @@ class BrowserPool:
             def prefer(s):
                 return _continuation_suffix(
                     getattr(s, "_cont", None), messages) is not None
-        try:
-            slot = self._idle.get(timeout=wt, prefer=prefer)
-        except queue.Empty:
-            raise BrowserError(
-                f"all {self.n} arena browser slots busy (waited {wt:.0f}s); "
-                "raise ARENA_BROWSER_SLOTS or reduce planner concurrency")
-        try:
-            kwargs = {"timeout": CHAT_TIMEOUT}
-            if on_event is not None and _supports_on_event(slot.chat):
-                kwargs["on_event"] = on_event
-            if messages is not None and _supports_kw(slot.chat, "messages"):
-                kwargs["messages"] = messages
-            if tools_flow and _supports_kw(slot.chat, "tools_flow"):
-                kwargs["tools_flow"] = tools_flow
-            return slot.chat(prompt, model, **kwargs)
-        except Exception as e:
-            self._note_rate_limit(e)
-            # A failed chat can leave the tab mid-generation / on an error
-            # page / with a dead websocket. Recycle it before reuse; the
-            # next chat lazily creates a fresh target on this slot.
-            reset = getattr(slot, "reset", None)
-            if callable(reset):
+        emitted = {"any": False}
+
+        def _on_event(state):
+            if not emitted["any"]:
                 try:
-                    reset()
+                    if _assistant_text_from_state(state):
+                        emitted["any"] = True
                 except Exception:
                     pass
-            raise
-        finally:
+            on_event(state)
+
+        attempts = [model] + _model_fallbacks(model)
+        for idx, attempt_model in enumerate(attempts):
             try:
-                slot.activity = "idle"
-                slot.activity_since = None
-            except Exception:
-                pass
-            self._idle.put(slot)
+                slot = self._idle.get(timeout=wt, prefer=prefer)
+            except queue.Empty:
+                raise BrowserError(
+                    f"all {self.n} arena browser slots busy (waited {wt:.0f}s); "
+                    "raise ARENA_BROWSER_SLOTS or reduce planner concurrency")
+            try:
+                kwargs = {"timeout": CHAT_TIMEOUT}
+                if on_event is not None and _supports_on_event(slot.chat):
+                    kwargs["on_event"] = _on_event
+                if messages is not None and _supports_kw(slot.chat, "messages"):
+                    kwargs["messages"] = messages
+                if tools_flow and _supports_kw(slot.chat, "tools_flow"):
+                    kwargs["tools_flow"] = tools_flow
+                return slot.chat(prompt, attempt_model, **kwargs)
+            except Exception as e:
+                self._note_rate_limit(e)
+                # A failed chat can leave the tab mid-generation / on an error
+                # page / with a dead websocket. Recycle it before reuse; the
+                # next chat lazily creates a fresh target on this slot.
+                reset = getattr(slot, "reset", None)
+                if callable(reset):
+                    try:
+                        reset()
+                    except Exception:
+                        pass
+                low = str(e).lower()
+                if (idx < len(attempts) - 1 and not emitted["any"]
+                        and ("not permitted" in low
+                             or "choose another model" in low)):
+                    # Arena refused this model for the request ("This
+                    # model is not permitted to handle this type of
+                    # question. Please choose another model."): retry
+                    # the turn on the next model in the fallback chain
+                    # instead of failing the whole agent turn. Only
+                    # before any answer text was streamed, so a
+                    # fallback can never duplicate a partial reply.
+                    print(f"[pool] model {attempt_model!r} not permitted; "
+                          f"retrying with {attempts[idx + 1]!r}", flush=True)
+                    continue
+                raise
+            finally:
+                try:
+                    slot.activity = "idle"
+                    slot.activity_since = None
+                except Exception:
+                    pass
+                self._idle.put(slot)
 
     def stats(self):
         """Non-blocking pool snapshot for /health/deep and /metrics."""
