@@ -295,6 +295,55 @@ class CookieParserTest(unittest.TestCase):
         self.assertNotIn("expires", cookies[1])
 
 
+class _FakeSeedClient(seed.CdpClient):
+    def __init__(self, body, editor, auth):
+        self._body = body
+        self._editor = editor
+        self._auth = auth
+
+    def send(self, method, **params):
+        if method == "Network.getAllCookies":
+            cookies = ([{"name": "arena-auth-prod-v1.1", "domain": "arena.ai"}]
+                       if self._auth else [])
+            return {"cookies": cookies}
+        return {}
+
+    def eval(self, expr):
+        if "innerText" in expr:
+            return self._body
+        if "contenteditable" in expr:
+            return self._editor
+        return None
+
+
+class SeedVerdictTest(unittest.TestCase):
+    # Anonymous /direct also renders an editor, so editor presence alone
+    # must not count as logged in (frame 228: the server strips rejected
+    # auth cookies on navigation, and the old verdict still said LOGGED
+    # IN and deleted the cookies file).
+    def _verdict(self, body, editor, auth, timeout=5):
+        client = _FakeSeedClient(body, editor, auth)
+        orig_sleep = seed.time.sleep
+        seed.time.sleep = lambda s: None
+        try:
+            return client.logged_in_verdict(timeout=timeout)
+        finally:
+            seed.time.sleep = orig_sleep
+
+    def test_logged_in_with_auth_cookie(self):
+        self.assertEqual(
+            self._verdict("New Chat\nLeaderboard\n", True, True), "LOGGED IN")
+
+    def test_rejected_when_server_strips_auth(self):
+        body = "Sign up for free to access the world's top AI models\nLog in\n"
+        self.assertTrue(
+            self._verdict(body, True, False).startswith("NOT logged in"))
+
+    def test_editor_without_auth_cookie_is_not_logged_in(self):
+        self.assertNotEqual(
+            self._verdict("New Chat\n", True, False, timeout=1), "LOGGED IN")
+
+
 class _FakeSlot:
     def __init__(self, idx, delay, counter):
         self.idx = idx
