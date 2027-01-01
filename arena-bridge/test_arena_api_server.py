@@ -933,6 +933,39 @@ class SubmitRetryTest(unittest.TestCase):
         self.assertEqual(st["js_clicks"], 1)
         self.assertEqual(st["clicks"], 0)
 
+    def test_waits_for_ready_beyond_attempt_count(self):
+        # Frames 194-199: after a huge insert Send can stay disabled
+        # longer than the old fixed attempt budget; the ready-wait
+        # must keep polling past `attempts` Nones and still land.
+        b, st = self._browser(1)
+        calls = {"n": 0}
+        orig_eval = b.eval
+
+        def flaky_eval(expr, await_promise=True):
+            if "getBoundingClientRect" in expr:
+                calls["n"] += 1
+                if calls["n"] <= 6:
+                    return None
+            return orig_eval(expr)
+
+        b.eval = flaky_eval
+        self.assertTrue(b._try_submit(attempts=3, settle_s=0.05, poll_s=0.01))
+        self.assertEqual(st["clicks"], 1)
+        self.assertGreaterEqual(calls["n"], 7)
+
+    def test_insert_text_chunked(self):
+        b = srv.ArenaBrowser.__new__(srv.ArenaBrowser)
+        sent = []
+        b.send = lambda method, **params: sent.append((method, params.get("text")))
+        b._insert_text_chunked("hello")
+        self.assertEqual(sent, [("Input.insertText", "hello")])
+        sent.clear()
+        text = "x" * 30000
+        b._insert_text_chunked(text)
+        parts = [t for m, t in sent if m == "Input.insertText"]
+        self.assertEqual([len(p) for p in parts], [12000, 12000, 6000])
+        self.assertEqual("".join(parts), text)
+
 
 class ChatFailFastTest(unittest.TestCase):
     """chat() must fail fast on Arena-side blocks, not burn the full timeout."""

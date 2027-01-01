@@ -880,7 +880,26 @@ class ArenaBrowser:
         except Exception:
             return False
 
-    def _try_submit(self, attempts=5, settle_s=3.0, poll_s=0.4):
+    def _insert_text_chunked(self, text, chunk_chars=12000, gap_s=0.25):
+        """Insert prompt text in chunks so Lexical commits each piece.
+
+        A single huge Input.insertText (188k chars; live probes
+        frames 194-199) leaves Arena's editor state uncommitted:
+        the DOM shows the text, but Send stays disabled forever and
+        trusted clicks / Enter silently no-op, so every slot burned
+        on arena_ui_changed. ~16k-char chunks commit immediately
+        (frame 199: enabled right after chunk 0, click submitted).
+        Small prompts keep the single-insert fast path.
+        """
+        if len(text) <= chunk_chars:
+            self.send("Input.insertText", text=text)
+            return
+        for i in range(0, len(text), chunk_chars):
+            self.send("Input.insertText", text=text[i:i + chunk_chars])
+            if i + chunk_chars < len(text):
+                time.sleep(gap_s)
+
+    def _try_submit(self, attempts=5, settle_s=3.0, poll_s=0.4, ready_timeout_s=45.0):
         """Click Send (trusted mouse) until the submit actually lands.
 
         A JS .click() races React hydration on a cold profile: the
@@ -892,23 +911,34 @@ class ArenaBrowser:
         clears / Stop appears makes the submit independent of
         hydration timing.
         """
-        # A huge prompt (200k+ chars) keeps re-rendering in the
-        # editor for seconds after insertText: Send keeps shifting
-        # and clicks land beside it (frame 193: 290k-char prompt,
-        # clicks hit the composer container on all 5 slots). Wait
-        # for the editor text length to stop changing (max ~15s)
-        # before the first click; small prompts settle at once.
-        _last_len = -1
-        _settle_deadline = time.time() + 15
-        while time.time() < _settle_deadline:
-            try:
-                _n = self.eval("(() => { const e = document.querySelector('[contenteditable=true]'); return e ? (e.innerText || '').length : -1; })()")
-            except Exception:
-                _n = -1
-            if _n == _last_len and isinstance(_n, (int, float)) and _n >= 0:
-                break
-            _last_len = _n
+        # Wait for Send to be present, enabled and positionally
+        # stable before burning click attempts. After a huge insert
+        # the button can stay disabled (editor state still
+        # committing; frames 194-199) or shift while the composer
+        # re-renders; the old fixed attempt count burned all tries
+        # in ~2s against a disabled button. Small prompts satisfy
+        # this on the first polls, so the fast path is unchanged.
+        _ready_start = time.time()
+        _ready_deadline = _ready_start + ready_timeout_s
+        _last_pt = None
+        while time.time() < _ready_deadline:
+            pt = self._send_button_point()
+            if pt is not None:
+                _key = (round(pt[0]), round(pt[1]))
+                if _key == _last_pt:
+                    break
+                _last_pt = _key
+            elif self._submit_landed():
+                # Editor already cleared / generation running (e.g.
+                # a resend during the answer poll): nothing to wait for.
+                return True
+            else:
+                _last_pt = None
             time.sleep(poll_s)
+        _waited = time.time() - _ready_start
+        if _waited > 2:
+            print(f"[chat] send-ready wait {_waited:.1f}s "
+                  f"slot={getattr(self, 'slot_index', None)}", flush=True)
         for i in range(attempts):
             pt = self._send_button_point()
             if pt is None:
@@ -1005,7 +1035,7 @@ class ArenaBrowser:
                 _last = _n
                 time.sleep(0.7)
             base_n = max(_last, 0)
-        self.send("Input.insertText", text=send_text)
+        self._insert_text_chunked(send_text)
         time.sleep(0.25)
         # Submit with trusted clicks, retried until it lands (see
         # _try_submit: a JS .click() can be lost pre-hydration).
@@ -1064,7 +1094,7 @@ class ArenaBrowser:
                 time.sleep(0.4)
                 # re-send if the prompt is still sitting in the editor
                 try:
-                    self._try_submit(attempts=2)
+                    self._try_submit(attempts=2, ready_timeout_s=3.0)
                 except Exception:
                     pass
                 start = time.time()
@@ -1126,7 +1156,7 @@ class ArenaBrowser:
                     # If the prompt is still sitting in the editor (Arena
                     # did not auto-submit after the check), resend it once.
                     try:
-                        self._try_submit(attempts=2)
+                        self._try_submit(attempts=2, ready_timeout_s=3.0)
                     except Exception:
                         pass
             err_txt = state.get("err") or ""
