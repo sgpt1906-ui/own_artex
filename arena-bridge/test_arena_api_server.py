@@ -781,26 +781,42 @@ class SubmitRetryTest(unittest.TestCase):
 
     Regression: a JS .click() on Send is silently lost when it races
     React hydration on a cold profile; the prompt then sits in the
-    editor until the no-progress watchdog fires."""
+    editor until the no-progress watchdog fires. Trusted clicks can
+    also be eaten by a modal backdrop (cookie-consent dialog,
+    frames 184-186): _try_submit must then dismiss overlays and, if
+    a backdrop persists, fall back to a programmatic click."""
 
-    def _browser(self, land_after_clicks):
+    def _browser(self, land_after_clicks, blocked=False, dismissible=True):
         b = srv.ArenaBrowser.__new__(srv.ArenaBrowser)
         b.slot_index = 0
-        state = {"clicks": 0, "points": []}
+        state = {"clicks": 0, "points": [], "js_clicks": 0,
+                 "blocked": blocked, "dismissible": dismissible,
+                 "dismissed": False}
 
         def fake_eval(expr, await_promise=True):
             if "getBoundingClientRect" in expr:
                 return json.dumps({"x": 100, "y": 200})
+            if "elementFromPoint" in expr:
+                return state["blocked"]
             if "stop generation" in expr:
-                return state["clicks"] >= land_after_clicks
+                return (state["clicks"] + state["js_clicks"]) >= land_after_clicks
+            if ".click()" in expr:
+                state["js_clicks"] += 1
+                return True
             return None
 
         def fake_click(x, y):
             state["clicks"] += 1
             state["points"].append((x, y))
 
+        def fake_dismiss():
+            state["dismissed"] = True
+            if state["dismissible"]:
+                state["blocked"] = False
+
         b.eval = fake_eval
         b.dispatch_click = fake_click
+        b._dismiss_overlays = fake_dismiss
         return b, state
 
     def test_lands_on_second_click(self):
@@ -829,6 +845,19 @@ class SubmitRetryTest(unittest.TestCase):
         b.eval = flaky_eval
         self.assertTrue(b._try_submit(attempts=5, settle_s=0.05, poll_s=0.01))
         self.assertEqual(st["clicks"], 1)
+
+    def test_blocked_then_dismissed_uses_trusted_click(self):
+        b, st = self._browser(1, blocked=True, dismissible=True)
+        self.assertTrue(b._try_submit(attempts=3, settle_s=0.05, poll_s=0.01))
+        self.assertTrue(st["dismissed"])
+        self.assertEqual(st["js_clicks"], 0)
+        self.assertEqual(st["clicks"], 1)
+
+    def test_persistent_block_falls_back_to_js_click(self):
+        b, st = self._browser(1, blocked=True, dismissible=False)
+        self.assertTrue(b._try_submit(attempts=3, settle_s=0.05, poll_s=0.01))
+        self.assertEqual(st["js_clicks"], 1)
+        self.assertEqual(st["clicks"], 0)
 
 
 class ChatFailFastTest(unittest.TestCase):
