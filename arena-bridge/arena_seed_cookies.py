@@ -170,17 +170,43 @@ class CdpClient:
                 fail += 1
         return ok, fail
 
+    def _auth_cookie_present(self):
+        """True/False from the browser cookie store, None when unavailable."""
+        try:
+            r = self.send("Network.getAllCookies")
+        except Exception:  # noqa: BLE001
+            return None
+        names = {c.get("name") for c in r.get("cookies", [])
+                 if "arena.ai" in (c.get("domain") or "")}
+        return bool(names & {"arena-auth-prod-v1.1", "arena-auth-prod-v1.0"})
+
     def logged_in_verdict(self, timeout=25):
         self.send("Page.navigate", url="https://arena.ai/direct")
         end = time.time() + timeout
         verdict = "unknown"
         while time.time() < end:
             time.sleep(1.0)
-            body = self.eval("(document.body.innerText||'').slice(0,2000)") or ""
-            if "Continue with Google" in body and "Log in" in body[:200]:
-                verdict = "NOT logged in (cookies rejected or incomplete)"
+            body = self.eval("(document.body.innerText||'').slice(0,3000)") or ""
+            landing = ("Continue with Google" in body
+                       or "Sign up for free" in body)
+            if landing:
+                # The server strips auth cookies it rejects, so the
+                # store is the ground truth: a surviving auth cookie
+                # means the session was accepted despite promo copy.
+                if self._auth_cookie_present():
+                    verdict = "LOGGED IN"
+                else:
+                    verdict = "NOT logged in (cookies rejected or incomplete)"
                 break
             if self.eval("!!document.querySelector('[contenteditable=true]')"):
+                auth = self._auth_cookie_present()
+                if auth is False:
+                    # Anonymous /direct also renders an editor, so its
+                    # presence alone proves nothing. Without a surviving
+                    # auth cookie the seed did not take; keep polling
+                    # until timeout and report unknown (the caller then
+                    # keeps cookies.txt for a later retry).
+                    continue
                 verdict = "LOGGED IN"
                 break
         return verdict
