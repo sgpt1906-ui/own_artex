@@ -6,7 +6,9 @@ from arena_seed_cookies. Run: python3 arena-bridge/test_arena_api_server.py
 import importlib.util
 import json
 import os
+import re
 import threading
+import time
 import unittest
 import urllib.error
 import urllib.request
@@ -1283,6 +1285,211 @@ class ChromeDiscoveryTest(unittest.TestCase):
             with mock.patch.dict(os.environ, env, clear=True), \
                     mock.patch("os.path.exists", return_value=False):
                 self.assertEqual(srv._find_chrome_bin(), chrome)
+
+
+class ApiSubmitTest(unittest.TestCase):
+    """Page-context API submission: uuid7/cx, chunking, model-id
+    resolution, submit sequencing and error mapping (frames 207-213)."""
+
+    def _bare(self, cache=None):
+        b = srv.ArenaBrowser.__new__(srv.ArenaBrowser)
+        b.slot_index = 0
+        if cache is not None:
+            b._api_model_ids_cache = cache
+        return b
+
+    def test_uuid7_format_and_uniqueness(self):
+        pat = re.compile(r"^[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$")
+        seen = set()
+        for _ in range(200):
+            u = srv._uuid7()
+            self.assertTrue(pat.match(u), u)
+            seen.add(u)
+        self.assertEqual(len(seen), 200)
+        # timestamp-ordered: prefix decodes to ~now in ms
+        ms = int(srv._uuid7().replace("-", "")[:12], 16)
+        self.assertAlmostEqual(ms / 1000.0, time.time(), delta=5)
+
+    def test_cx20_charset(self):
+        for _ in range(50):
+            c = srv._cx20()
+            self.assertEqual(len(c), 20)
+            self.assertTrue(set(c) <= set(srv._CX_ALPHABET))
+
+    def test_split_under_cap_single(self):
+        self.assertEqual(srv._split_for_api("hello"), ["hello"])
+        at_cap = "x" * srv.API_MSG_CAP
+        self.assertEqual(srv._split_for_api(at_cap), [at_cap])
+
+    def test_split_over_cap_rejoins_and_respects_cap(self):
+        text = "a" * 250000
+        chunks = srv._split_for_api(text)
+        self.assertEqual("".join(chunks), text)
+        self.assertTrue(all(len(c) <= srv.API_MSG_CAP for c in chunks))
+        self.assertGreater(len(chunks), 1)
+
+    def test_split_prefers_newline_boundary(self):
+        text = ("x" * 60000 + "\n") * 3 + "tail"
+        chunks = srv._split_for_api(text)
+        self.assertEqual("".join(chunks), text)
+        self.assertTrue(chunks[0].endswith("\n"))
+        self.assertGreater(len(chunks[0]), srv.API_MSG_CAP // 2)
+
+    def test_frame_chunks(self):
+        self.assertEqual(srv._frame_api_chunks(["only"]), ["only"])
+        framed = srv._frame_api_chunks(["one", "two", "three"])
+        self.assertTrue(framed[0].startswith("[Note: this prompt exceeds"))
+        self.assertIn("3 consecutive messages", framed[0])
+        self.assertTrue(framed[0].endswith("\n\none"))
+        self.assertEqual(framed[1], "two")
+        self.assertTrue(framed[2].startswith("three\n\n[End of the prompt."))
+
+    def test_conv_id_from_url(self):
+        u = "01a2d10f-0b6c-79e4-998c-887922282d89"
+        self.assertEqual(srv._conv_id_from_url("https://arena.ai/c/" + u), u)
+        self.assertEqual(srv._conv_id_from_url("https://arena.ai/c/" + u.upper()), u)
+        self.assertIsNone(srv._conv_id_from_url("https://arena.ai/direct"))
+        self.assertIsNone(srv._conv_id_from_url(""))
+        self.assertIsNone(srv._conv_id_from_url(None))
+
+    def test_api_model_id_resolution(self):
+        b = self._bare({"Max": "id-max", "deepseek-v4.1-flash-high": "id-fh"})
+        self.assertEqual(b._api_model_id("deepseek-v4.1-flash-high"), "id-fh")
+        self.assertEqual(b._api_model_id("Max"), "id-max")
+        self.assertEqual(b._api_model_id("default"), "id-max")
+        self.assertEqual(b._api_model_id("max"), "id-max")
+        self.assertEqual(b._api_model_id("Router"), "id-max")
+        self.assertEqual(b._api_model_id("DeepSeek-V4.1-Flash-High"), "id-fh")
+        self.assertEqual(b._api_model_id("deepseek-v4.1-flash"), "id-fh")
+        self.assertIsNone(b._api_model_id("nope-model-xyz"))
+
+    def test_api_submit_unavailable_without_grecaptcha(self):
+        b = self._bare({"Max": "id-max"})
+        b.eval = lambda expr, await_promise=True: False
+        b._api_post = lambda *a, **k: self.fail("must not post")
+        self.assertIsNone(b._api_submit("hi", "Max", False, "", None))
+
+    def test_api_submit_chunked_sequence(self):
+        b = self._bare({"deepseek-v4.1-flash-high": "id-fh"})
+        b.eval = lambda expr, await_promise=True: True
+        calls = []
+
+        def fake_post(url, payload, sitekey):
+            calls.append((url, payload))
+            return {"status": 200, "done": True}
+
+        b._api_post = fake_post
+        conv, model_id = b._api_submit("a" * 250000, "deepseek-v4.1-flash-high",
+                                       False, "", None)
+        self.assertEqual(model_id, "id-fh")
+        self.assertGreaterEqual(len(calls), 3)
+        url0, p0 = calls[0]
+        self.assertTrue(url0.endswith("/stream/create-evaluation"))
+        self.assertEqual(p0["mode"], "direct-battle")
+        self.assertEqual(p0["id"], conv)
+        self.assertEqual(p0["modelAId"], "id-fh")
+        for url, p in calls[1:]:
+            self.assertEqual(url, "https://arena.ai/nextjs-api/stream/post-to-evaluation/" + conv)
+            self.assertNotIn("mode", p)
+            self.assertEqual(p["id"], conv)
+        contents = [p["userMessage"]["content"] for _u, p in calls]
+        self.assertTrue(all(len(c) <= srv.API_MSG_CAP for c in contents))
+        self.assertTrue(contents[0].startswith("[Note: this prompt exceeds"))
+        self.assertTrue(contents[-1].endswith("respond to it now.]"))
+        joined = "".join(contents)
+        self.assertIn("a" * 1000, joined)
+
+    def test_api_submit_continuation_same_model(self):
+        conv = "01a2d10f-0b6c-79e4-998c-887922282d89"
+        b = self._bare({"deepseek-v4.1-flash-high": "id-fh"})
+        b.eval = lambda expr, await_promise=True: True
+        calls = []
+        b._api_post = lambda url, payload, sitekey: calls.append((url, payload)) or {"status": 200}
+        cont = {"model_id": "id-fh", "url": "https://arena.ai/c/" + conv}
+        got, mid = b._api_submit("delta text", "deepseek-v4.1-flash-high",
+                                 True, cont["url"], cont)
+        self.assertEqual((got, mid), (conv, "id-fh"))
+        self.assertEqual(len(calls), 1)
+        self.assertEqual(calls[0][0],
+                         "https://arena.ai/nextjs-api/stream/post-to-evaluation/" + conv)
+        self.assertNotIn("mode", calls[0][1])
+
+    def test_api_submit_model_switch_falls_back(self):
+        conv = "01a2d10f-0b6c-79e4-998c-887922282d89"
+        b = self._bare({"deepseek-v4.1-flash-high": "id-fh", "Max": "id-max"})
+        b.eval = lambda expr, await_promise=True: True
+        b._api_post = lambda *a, **k: self.fail("must not post on model switch")
+        cont = {"model_id": "id-fh", "url": "https://arena.ai/c/" + conv}
+        self.assertIsNone(b._api_submit("delta", "Max", True, cont["url"], cont))
+
+    def test_api_post_error_mapping(self):
+        b = self._bare()
+        b._captcha_lock_text = lambda: None
+        b._api_post_once = lambda url, payload, sitekey: {
+            "status": 400, "done": True, "finished": False, "err": None,
+            "head": '{"error":"Invalid user message content"}'}
+        with self.assertRaises(srv.BrowserError) as cm:
+            b._api_post("https://arena.ai/x", {}, "k")
+        self.assertIn("send did not land", str(cm.exception))
+
+        b._api_post_once = lambda url, payload, sitekey: {
+            "status": 429, "done": True, "finished": False, "err": None,
+            "head": '{"error":"prompt failed"}'}
+        with self.assertRaises(srv.BrowserError) as cm:
+            b._api_post("https://arena.ai/x", {}, "k")
+        self.assertIn("generation error", str(cm.exception))
+
+    def test_api_post_captcha_retry(self):
+        b = self._bare()
+        states = [{"status": 403, "done": True, "err": "mint blocked", "head": ""},
+                  {"status": 200, "done": True, "finished": True, "err": None, "head": "ok"}]
+        b._api_post_once = lambda url, payload, sitekey: states.pop(0)
+        locks = ["security verification shown"]
+
+        def fake_lock():
+            return locks.pop(0) if locks else None
+
+        b._captcha_lock_text = fake_lock
+        waits = []
+        b._wait_out_captcha = lambda: waits.append(1) or True
+        st = b._api_post("https://arena.ai/x", {}, "k")
+        self.assertEqual(st["status"], 200)
+        self.assertEqual(len(waits), 1)
+
+    def test_chat_api_path_skips_editor(self):
+        conv = "01a2d10f-0b6c-79e4-998c-887922282d89"
+        browser = srv.ArenaBrowser.__new__(srv.ArenaBrowser)
+        browser.ensure = lambda: None
+        gotos = []
+        browser.goto = lambda url, *a, **k: gotos.append(url)
+        browser._dismiss_overlays = lambda: None
+        browser._api_submit = lambda *a, **k: (conv, "mid-xyz")
+
+        def boom(*a, **k):
+            raise AssertionError("editor path must be skipped in api mode")
+
+        browser.select_model = boom
+        browser._clear_editor = boom
+        browser._insert_text_chunked = boom
+
+        def fake_eval(expr, await_promise=True):
+            if "document.body.innerText.slice(0, 2000)" in expr:
+                return "logged in home"
+            return True
+
+        browser.eval = fake_eval
+        seq = [{"items": [], "stop": True, "agree": False, "err": None,
+                "lock": None, "url": "https://arena.ai/c/" + conv},
+               {"items": [{"is_user": False, "pros": ["api-answer"]}],
+                "stop": False, "agree": False, "err": None, "lock": None,
+                "url": "https://arena.ai/c/" + conv}]
+        browser._transcript_state = lambda: seq.pop(0) if len(seq) > 1 else seq[0]
+        msgs = [{"role": "user", "content": "remember 7319"}]
+        answer, url = browser.chat("hi", model="Max", timeout=30, messages=msgs)
+        self.assertEqual(answer, "api-answer")
+        self.assertTrue(gotos and gotos[-1].endswith("/c/" + conv))
+        self.assertEqual(browser._cont["model_id"], "mid-xyz")
+        self.assertEqual(browser._cont["url"], "https://arena.ai/c/" + conv)
 
 
 if __name__ == "__main__":
