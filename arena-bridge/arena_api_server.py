@@ -784,13 +784,15 @@ class ArenaBrowser:
         """Click away promo/onboarding overlays that cover the composer.
 
         Arena intermittently shows a "1 of 4" onboarding carousel /
-        sign-up promo over the Direct chat; the editor exists in the DOM
+        sign-up promo / cookie-consent dialog over the Direct chat; the
+        editor exists in the DOM
         (nav looks ready) but Send is unreachable and no answer ever
         generates. Dismiss by button text/aria-label, a few rounds for
         multi-step carousels. Best-effort: any failure is swallowed.
         """
         words = ("hide this", "skip", "not now", "maybe later", "dismiss",
-                 "get started", "close")
+                 "get started", "close", "accept cookies", "accept",
+                 "got it", "allow all", "i agree", "no thanks", "continue")
         for _ in range(6):
             try:
                 clicked = self.eval("""(() => {
@@ -799,7 +801,7 @@ class ArenaBrowser:
                     const hit = els.find(b => {
                         const t = (b.textContent || '').trim().toLowerCase();
                         const a = (b.getAttribute('aria-label') || '').trim().toLowerCase();
-                        return words.includes(t) || a === 'close' || a === 'dismiss';
+                        return words.includes(t) || a.includes('close') || a.includes('dismiss');
                     });
                     if (hit) { hit.click(); return true; }
                     return false;
@@ -841,6 +843,29 @@ class ArenaBrowser:
         except Exception:
             return False
 
+    def _point_blocked(self, pt):
+        """True if an overlay (not the Send button) is topmost at pt."""
+        try:
+            return bool(self.eval("""(() => {
+                const b = document.querySelector('button[aria-label="Send message"]');
+                if (!b) return false;
+                const top = document.elementFromPoint(%r, %r);
+                return !(top === b || b.contains(top));
+            })()""" % (pt[0], pt[1])))
+        except Exception:
+            return False
+
+    def _js_click_send(self):
+        """Programmatic Send click (bypasses overlay hit-testing)."""
+        try:
+            return bool(self.eval("""(() => {
+                const b = document.querySelector('button[aria-label="Send message"]');
+                if (b && !b.disabled) { b.click(); return true; }
+                return false;
+            })()"""))
+        except Exception:
+            return False
+
     def _try_submit(self, attempts=5, settle_s=3.0, poll_s=0.4):
         """Click Send (trusted mouse) until the submit actually lands.
 
@@ -858,7 +883,22 @@ class ArenaBrowser:
             if pt is None:
                 time.sleep(poll_s)
                 continue
-            self.dispatch_click(pt[0], pt[1])
+            if self._point_blocked(pt):
+                # A modal backdrop (e.g. the cookie-consent dialog,
+                # frames 184-186) covers the button, so trusted clicks
+                # would land on the backdrop. Dismiss overlays and
+                # re-check; if a backdrop still covers Send, fall back
+                # to a programmatic click, which bypasses hit-testing
+                # (how the bridge submitted before trusted clicks).
+                self._dismiss_overlays()
+                time.sleep(0.6)
+                pt = self._send_button_point() or pt
+                if self._point_blocked(pt):
+                    self._js_click_send()
+                else:
+                    self.dispatch_click(pt[0], pt[1])
+            else:
+                self.dispatch_click(pt[0], pt[1])
             deadline = time.time() + settle_s
             while time.time() < deadline:
                 if self._submit_landed():
