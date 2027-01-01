@@ -479,6 +479,56 @@ class BrowserPoolTest(unittest.TestCase):
                 self.assertEqual(slot.calls, 2)
 
 
+    def test_model_not_permitted_falls_back(self):
+        class _RefusingSlot:
+            def __init__(self):
+                self.models = []
+
+            def chat(self, prompt, model, timeout=600, on_event=None, **kw):
+                self.models.append(model)
+                if model == "deepseek-v4.1-flash-max":
+                    raise srv.BrowserError(
+                        "arena model not permitted: This model is not "
+                        "permitted to handle this type of question. "
+                        "Please choose another model.")
+                return ("ok-fallback", "https://arena.ai/c/x")
+
+            def reset(self):
+                pass
+
+        slot = _RefusingSlot()
+        pool = srv.BrowserPool(slots=1, slot_factory=lambda i: slot)
+        ans, _url = pool.chat("p", "deepseek-v4.1-flash-max")
+        self.assertEqual(ans, "ok-fallback")
+        self.assertEqual(slot.models, ["deepseek-v4.1-flash-max",
+                                       "deepseek-v4.1-flash-high"])
+
+    def test_no_fallback_after_streamed_text(self):
+        class _StreamRefuseSlot:
+            def __init__(self):
+                self.models = []
+
+            def chat(self, prompt, model, timeout=600, on_event=None, **kw):
+                self.models.append(model)
+                if on_event:
+                    on_event({"items": [{"is_user": False,
+                                         "pros": ["partial"]}],
+                              "stop": True})
+                raise srv.BrowserError(
+                    "arena model not permitted: choose another model")
+
+            def reset(self):
+                pass
+
+        slot = _StreamRefuseSlot()
+        pool = srv.BrowserPool(slots=1, slot_factory=lambda i: slot)
+        seen = []
+        with self.assertRaises(srv.BrowserError):
+            pool.chat("p", "deepseek-v4.1-flash-max", on_event=seen.append)
+        self.assertEqual(slot.models, ["deepseek-v4.1-flash-max"])
+        self.assertEqual(len(seen), 1)
+
+
 class SlotStatesTest(unittest.TestCase):
     """slot_states()/captcha_states() feed the operator panel."""
 
@@ -1134,6 +1184,23 @@ class ChatFailFastTest(unittest.TestCase):
         self.assertIn("not logged in", str(cm.exception).lower())
         api_err = srv.classify_browser_error(cm.exception)
         self.assertEqual((api_err.status, api_err.code), (401, "session_expired"))
+
+
+    def test_model_not_permitted_fails_fast(self):
+        # Arena's per-model refusal must fail fast (not burn the
+        # no-progress watchdog): err_streak>=3 raises, and the error
+        # classifies to arena_model_not_permitted for pool failover.
+        err = ("This model is not permitted to handle this type of "
+               "question. Please choose another model.")
+        state = {"items": [], "stop": False, "agree": False, "err": err,
+                 "lock": None, "url": "https://arena.ai/direct"}
+        browser = self._fake_browser([state])
+        with self.assertRaises(srv.BrowserError) as cm:
+            browser.chat("hi", timeout=30)
+        self.assertIn("not permitted", str(cm.exception).lower())
+        api_err = srv.classify_browser_error(cm.exception)
+        self.assertEqual((api_err.status, api_err.code),
+                         (502, "arena_model_not_permitted"))
 
 
 class ChromeDiscoveryTest(unittest.TestCase):
