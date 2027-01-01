@@ -3214,5 +3214,10 @@
   "waiting since {when}": "wartet seit {when}",
   "Held Arena tab screenshot": "Screenshot des gehaltenen Arena-Tabs",
   "Loading screenshot…": "Screenshot wird geladen…",
-  "Click the checkbox or challenge tiles in the screenshot — each click lands in the real bridge tab. Use Refresh if the page changed.": "Klicke auf die Checkbox oder die Challenge-Kacheln im Screenshot — jeder Klick landet im echten Bridge-Tab. Nutze Aktualisieren, wenn sich die Seite geändert hat."
+  "Click the checkbox or challenge tiles in the screenshot — each click lands in the real bridge tab. Use Refresh if the page changed.": "Klicke auf die Checkbox oder die Challenge-Kacheln im Screenshot — jeder Klick landet im echten Bridge-Tab. Nutze Aktualisieren, wenn sich die Seite geändert hat.",
+  "Take control": "Steuerung übernehmen",
+  "Release control": "Steuerung freigeben",
+  "Full control: clicks and typing land in the real bridge tab. The running chat continues in the background — your clicks can disturb it. Release control when done.": "Volle Kontrolle: Klicks und Eingaben landen im echten Bridge-Tab. Der laufende Chat läuft im Hintergrund weiter – deine Klicks können ihn stören. Gib die Kontrolle danach wieder frei.",
+  "Type into the tab…": "In den Tab tippen…",
+  "Type + Enter": "Tippen + Enter"
 }

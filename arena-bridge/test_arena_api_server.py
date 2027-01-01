@@ -782,6 +782,30 @@ class LiveCaptureTest(unittest.TestCase):
         self.assertEqual(events[0][1].get("x"), 120.0)
         self.assertEqual(events[0][1].get("y"), 45.0)
 
+    def test_type_text_dispatches_insert_and_enter(self):
+        browser = self._bare_browser()
+        events = []
+
+        def fake_send(method, **params):
+            events.append((method, params))
+            return {}
+
+        browser.send = fake_send
+        browser.type_text("hello", enter=True)
+        kinds = [m for m, _ in events]
+        self.assertEqual(
+            kinds,
+            ["Input.insertText", "Input.dispatchKeyEvent",
+             "Input.dispatchKeyEvent"])
+        self.assertEqual(events[0][1].get("text"), "hello")
+        self.assertEqual(events[1][1].get("type"), "keyDown")
+        self.assertEqual(events[1][1].get("key"), "Enter")
+        self.assertEqual(events[2][1].get("type"), "keyUp")
+        browser.type_text("x")
+        # Without enter: insert only, no key events.
+        self.assertEqual(len(events), 4)
+        self.assertEqual(events[3][0], "Input.insertText")
+
     def test_send_serializes_concurrent_calls(self):
         import json as _json
         import threading as _t

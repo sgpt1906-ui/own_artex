@@ -600,6 +600,8 @@ export const api = {
     apiFetch(`/arena-captcha/live.mjpg?bridge=${bridge}&slot=${slot}`, { signal }),
   arenaCaptchaClick: (bridge: number, slot: number, x: number, y: number) =>
     post<{ ok: boolean }>("/arena-captcha/click", { bridge, slot, x, y }),
+  arenaCaptchaType: (bridge: number, slot: number, text: string, enter = false) =>
+    post<{ ok: boolean }>("/arena-captcha/type", { bridge, slot, text, enter }),
   arenaCaptchaScreenshot: async (bridge: number, slot: number): Promise<Blob> => {
     const r = await apiFetch(`/arena-captcha/screenshot.jpg?bridge=${bridge}&slot=${slot}`);
     if (!r.ok) {

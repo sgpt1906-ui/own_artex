@@ -594,6 +594,19 @@ class ArenaBrowser:
         self.send("Input.dispatchMouseEvent", type="mouseReleased", x=fx, y=fy,
                   button="left", clickCount=1, buttons=0)
 
+    def type_text(self, text, enter=False):
+        """Type into the tab's focused element (panel full-control).
+
+        insertText goes to the currently focused editable; the
+        operator clicks the composer in the panel first, then types.
+        """
+        self.send("Input.insertText", text=text)
+        if enter:
+            self.send("Input.dispatchKeyEvent", type="keyDown",
+                      key="Enter", code="Enter", windowsVirtualKeyCode=13)
+            self.send("Input.dispatchKeyEvent", type="keyUp",
+                      key="Enter", code="Enter", windowsVirtualKeyCode=13)
+
     def _captcha_refresh(self):
         """Screenshot the held tab (+ optional vision-LLM solver click)."""
         self._captcha_last_shot = time.time()
@@ -818,6 +831,7 @@ class ArenaBrowser:
             r = self.eval("""(() => {
                 const b = document.querySelector('button[aria-label="Send message"]');
                 if (!b || b.disabled) return null;
+                b.scrollIntoView({block: 'center', inline: 'center'});
                 const rc = b.getBoundingClientRect();
                 if (!rc.width || !rc.height) return null;
                 return JSON.stringify({x: rc.x + rc.width / 2, y: rc.y + rc.height / 2});
@@ -878,6 +892,23 @@ class ArenaBrowser:
         clears / Stop appears makes the submit independent of
         hydration timing.
         """
+        # A huge prompt (200k+ chars) keeps re-rendering in the
+        # editor for seconds after insertText: Send keeps shifting
+        # and clicks land beside it (frame 193: 290k-char prompt,
+        # clicks hit the composer container on all 5 slots). Wait
+        # for the editor text length to stop changing (max ~15s)
+        # before the first click; small prompts settle at once.
+        _last_len = -1
+        _settle_deadline = time.time() + 15
+        while time.time() < _settle_deadline:
+            try:
+                _n = self.eval("(() => { const e = document.querySelector('[contenteditable=true]'); return e ? (e.innerText || '').length : -1; })()")
+            except Exception:
+                _n = -1
+            if _n == _last_len and isinstance(_n, (int, float)) and _n >= 0:
+                break
+            _last_len = _n
+            time.sleep(poll_s)
         for i in range(attempts):
             pt = self._send_button_point()
             if pt is None:
@@ -1889,6 +1920,11 @@ class BrowserPool:
         slot.dispatch_click(float(x), float(y))
         return {"slot": int(idx), "x": float(x), "y": float(y)}
 
+    def captcha_type(self, idx, text, enter=False):
+        slot = self._slot_at(idx)
+        slot.type_text(str(text), bool(enter))
+        return {"slot": int(idx), "len": len(str(text))}
+
     def health(self):
         self._ensure_slots()
         slot = self._idle.get(timeout=30)
@@ -2234,6 +2270,18 @@ def make_handler(browser: BrowserPool, api_key: str):
                     res = browser.captcha_click(body.get("slot", 0),
                                                   float(body.get("x", 0)),
                                                   float(body.get("y", 0)))
+                    self._send(200, {"ok": True, **res})
+                except Exception as e:
+                    self._send(500, {"error": {"message": str(e)}})
+                return
+            if path == "/captcha/type":
+                text = body.get("text") or ""
+                if not isinstance(text, str) or len(text) > 4000:
+                    self._send(400, {"error": {"message": "text must be a string of at most 4000 chars"}})
+                    return
+                try:
+                    res = browser.captcha_type(body.get("slot", 0), text,
+                                               bool(body.get("enter")))
                     self._send(200, {"ok": True, **res})
                 except Exception as e:
                     self._send(500, {"error": {"message": str(e)}})
