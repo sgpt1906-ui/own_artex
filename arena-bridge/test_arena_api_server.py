@@ -1363,6 +1363,28 @@ class ApiSubmitTest(unittest.TestCase):
         self.assertEqual(b._api_model_id("deepseek-v4.1-flash"), "id-fh")
         self.assertIsNone(b._api_model_id("nope-model-xyz"))
 
+    def test_harvest_js_escape_intact(self):
+        # Regression (frame 218): the harvest JS contains split('\\n');
+        # if the Python literal in arena_api_server.py holds a single
+        # backslash, the string handed to the page contains a literal
+        # newline inside the JS string -> SyntaxError in-page and the
+        # harvest silently falls back to the editor path forever.
+        b = self._bare()
+        b._click_composer_model = lambda: None
+        b._wait_picker = lambda want=True, timeout=6: True
+        captured = []
+
+        def fake_eval(expr, await_promise=True):
+            captured.append(expr)
+            return "{}"
+
+        b.eval = fake_eval
+        b.send = lambda *a, **k: None
+        b._api_model_ids()
+        self.assertTrue(captured)
+        self.assertIn("split('" + chr(92) + "n')", captured[0])
+        self.assertNotIn("split('" + chr(10) + "')", captured[0])
+
     def test_api_submit_unavailable_without_grecaptcha(self):
         b = self._bare({"Max": "id-max"})
         b.eval = lambda expr, await_promise=True: False

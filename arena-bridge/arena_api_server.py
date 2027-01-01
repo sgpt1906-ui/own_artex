@@ -1171,7 +1171,7 @@ class ArenaBrowser:
                     const out = {};
                     for (const o of document.querySelectorAll('[role="option"]')) {
                         const id = o.getAttribute('data-model-id');
-                        const label = ((o.innerText || '').trim().split('\n')[0] || '').trim();
+                        const label = ((o.innerText || '').trim().split('\\n')[0] || '').trim();
                         if (id && label) out[label] = id;
                     }
                     return out;
