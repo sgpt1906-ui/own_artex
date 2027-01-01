@@ -964,7 +964,7 @@ class ArenaBrowser:
                 # Continued thread: expose only this turn's items so
                 # answer extraction / streaming deltas see the new
                 # reply, not earlier answers in the same conversation.
-                state = {**state, "items": (state.get("items") or [])[base_n:]}
+                state = {**state, "items": _turn_items(state.get("items"), base_n)}
             self._dismiss_overlays()
             # Operator-panel activity (see BrowserPool.slot_states).
             if state.get("lock"):
@@ -1479,6 +1479,22 @@ def _continuation_suffix(cont, messages):
     if not isinstance(nxt, dict) or nxt.get("role") != "assistant":
         return None
     return messages[len(prev) + 1:]
+
+
+def _turn_items(items, base_n):
+    """Items belonging to the current turn of a continued thread.
+
+    Arena renders the transcript newest-first (live dump, frame 180:
+    DOM order is [newest answer, newest question, ..., first turn]),
+    so after `base_n` pre-existing items were counted at settle
+    time, this turn's items are the FRONT len(items)-base_n entries;
+    the pre-existing items trail at the end. (base_n=0 -> all items,
+    i.e. a fresh thread.)
+    """
+    items = items or []
+    if not base_n:
+        return items
+    return items[:max(0, len(items) - base_n)]
 
 
 def _render_delta(suffix, tools_flow):

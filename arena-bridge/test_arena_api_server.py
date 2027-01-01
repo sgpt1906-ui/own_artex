@@ -575,6 +575,24 @@ class ContinuationTest(unittest.TestCase):
         return {"messages": messages, "assistant": "OK42",
                 "url": "https://arena.ai/c/abc", "tools_flow": True}
 
+    def test_turn_items_newest_first(self):
+        # Arena renders the transcript newest-first; after 2
+        # pre-existing items, this turn's items are the front slice.
+        a2 = {"is_user": False, "pros": ["7319"]}
+        u2 = {"is_user": True, "pros": ["what number?"]}
+        a1 = {"is_user": False, "pros": ["READY"]}
+        u1 = {"is_user": True, "pros": ["remember 7319"]}
+        items = [a2, u2, a1, u1]
+        self.assertEqual(srv._turn_items(items, 2), [a2, u2])
+        self.assertEqual(srv._turn_items(items, 0), items)
+        self.assertEqual(srv._turn_items(items, 9), [])
+        self.assertEqual(srv._turn_items(None, 2), [])
+        # ...and first-assistant extraction on the slice sees a2,
+        # not the replayed a1 (frame 180 live regression).
+        self.assertEqual(srv.ArenaBrowser._assistant_answer(
+            srv.ArenaBrowser.__new__(srv.ArenaBrowser),
+            {"items": srv._turn_items(items, 2)})[0], "7319")
+
     def test_suffix_match_tool_result(self):
         prev = [{"role": "system", "content": "sys"},
                 {"role": "user", "content": "do it"}]
