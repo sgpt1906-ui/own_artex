@@ -23,6 +23,14 @@ Configuration via environment (all optional):
                          compose sidecar sets 0.0.0.0 on its private network)
     ARENA_BRIDGE_PORT    HTTP port when --port is not given (default 8799)
     ARENA_CHAT_TIMEOUT   seconds to wait for one Arena answer (default 600)
+    ARENA_API_SUBMIT     submit via Arena's streaming API from page context
+                         (create-evaluation / post-to-evaluation with a fresh
+                         reCAPTCHA v3 token) instead of the editor; oversized
+                         prompts are split into sequential same-thread messages
+                         (default 1; 0 = classic editor submit only)
+    ARENA_API_MSG_CAP    max chars per API message before chunking (default
+                         100000; server rejects ~120k+, frames 211-213)
+    ARENA_API_STREAM_WAIT_S  per-chunk stream wait cap in seconds (default 180)
     ARENA_NO_PROGRESS_TIMEOUT  abort when no generating/answer progress is
                          seen for this many seconds (default 60; 0 = off).
                          Actively-generating long answers are unaffected.
@@ -125,6 +133,17 @@ NO_PROGRESS_TIMEOUT = _int_env("ARENA_NO_PROGRESS_TIMEOUT", "60")
 # long that takes); <0 disables the hold (fail fast).
 CAPTCHA_WAIT = _int_env("ARENA_CAPTCHA_WAIT", "180")
 SLOT_WAIT_TIMEOUT = _int_env("ARENA_SLOT_WAIT_TIMEOUT", str(CHAT_TIMEOUT + 120))
+# Page-context API submission (see ArenaBrowser._api_submit): the Arena
+# editor silently stops committing past ~110-120k chars (frames 194-205)
+# and the server rejects single messages above ~120k chars (frames
+# 211-213), so prompts are POSTed to Arena's own streaming endpoints and
+# oversized ones split into sequential <=CAP-char messages in one thread.
+API_SUBMIT = os.environ.get("ARENA_API_SUBMIT", "1") not in ("0", "false", "False", "no")
+try:
+    API_MSG_CAP = max(10000, int(os.environ.get("ARENA_API_MSG_CAP", "100000")))
+except ValueError:
+    API_MSG_CAP = 100000
+API_STREAM_WAIT_S = _int_env("ARENA_API_STREAM_WAIT_S", "180")
 # Hard ceiling for tabs in ONE Chromium process. The compose default of 20
 # is honored; beyond ~32 tabs a single Chromium becomes the fragile part,
 # so scale-out belongs to extra bridge containers/accounts (see
@@ -251,6 +270,81 @@ MODELS = [
     "gpt-6.3-astra-medium", "kimi-k3", "hy4-flash", "gpt-6.1-terra-low",
     "muse-spark-1.3-xhigh", "claude-sonnet-5-5-high", "muse-ember-max",
 ]
+
+
+def _uuid7():
+    """Random UUIDv7 (time-ordered) as lowercase hyphenated hex.
+
+    Arena's create-evaluation validates id fields as UUIDs (frame 210:
+    ULID-shaped strings earn a 400 ZodError), and the UI generates
+    v7s, so the bridge does the same.
+    """
+    ms = int(time.time() * 1000)
+    b = bytearray(os.urandom(16))
+    b[0] = (ms >> 40) & 0xFF
+    b[1] = (ms >> 32) & 0xFF
+    b[2] = (ms >> 24) & 0xFF
+    b[3] = (ms >> 16) & 0xFF
+    b[4] = (ms >> 8) & 0xFF
+    b[5] = ms & 0xFF
+    b[6] = (b[6] & 0x0F) | 0x70
+    b[8] = (b[8] & 0x3F) | 0x80
+    h = b.hex()
+    return "%s-%s-%s-%s-%s" % (h[:8], h[8:12], h[12:16], h[16:20], h[20:])
+
+
+_CX_ALPHABET = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_"
+
+
+def _cx20():
+    """Random 20-char token like the `cx` field the Arena UI sends."""
+    return "".join(secrets.choice(_CX_ALPHABET) for _ in range(20))
+
+
+def _split_for_api(text, cap=None):
+    """Split `text` into <=cap-char pieces (newline-boundary preferred).
+
+    Single message when it fits under the server's content limit;
+    otherwise pieces sized cap-512 so the framing notes added by
+    _frame_api_chunks cannot push a piece over the limit.
+    """
+    cap = API_MSG_CAP if cap is None else cap
+    if len(text) <= cap:
+        return [text]
+    step = max(1000, cap - 512)
+    chunks = []
+    i = 0
+    n = len(text)
+    while i < n:
+        end = min(n, i + step)
+        if end < n:
+            nl = text.rfind("\n", i + step // 2, end)
+            if nl >= i:
+                end = nl + 1
+        chunks.append(text[i:end])
+        i = end
+    return chunks
+
+
+def _frame_api_chunks(chunks):
+    """Add join-up notes to a multi-message prompt (no-op for one chunk)."""
+    if len(chunks) <= 1:
+        return chunks
+    n = len(chunks)
+    out = list(chunks)
+    out[0] = ("[Note: this prompt exceeds a per-message length limit, so it is "
+              "delivered in %d consecutive messages. Treat all %d parts as one "
+              "continuous prompt; do not reply until the last part.]\n\n%s"
+              % (n, n, out[0]))
+    out[-1] = (out[-1] + "\n\n[End of the prompt. The preceding parts form one "
+               "complete prompt \u2014 respond to it now.]")
+    return out
+
+
+def _conv_id_from_url(url):
+    """Conversation UUID from an Arena thread URL, or None."""
+    m = re.search(r"/c/([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})", url or "")
+    return m.group(1).lower() if m else None
 
 
 class BrowserError(RuntimeError):
@@ -469,6 +563,9 @@ class ArenaBrowser:
         # Last completed turn {messages, assistant, url, tools_flow} for
         # same-thread continuation; cleared by reset().
         self._cont = None
+        # Picker label -> Arena model UUID cache for page-context API
+        # submission (harvested lazily; cleared by reset()).
+        self._api_model_ids_cache = None
 
     def ensure(self):
         if self.ws is not None:
@@ -521,6 +618,7 @@ class ArenaBrowser:
         self._captcha_last_solver = 0.0
         self._captcha_solver_tries = 0
         self._cont = None
+        self._api_model_ids_cache = None
         close = getattr(getattr(self, "chromium", None), "close_target", None)
         if callable(close):
             try:
@@ -880,7 +978,26 @@ class ArenaBrowser:
         except Exception:
             return False
 
-    def _try_submit(self, attempts=5, settle_s=3.0, poll_s=0.4):
+    def _insert_text_chunked(self, text, chunk_chars=12000, gap_s=0.25):
+        """Insert prompt text in chunks so Lexical commits each piece.
+
+        A single huge Input.insertText (188k chars; live probes
+        frames 194-199) leaves Arena's editor state uncommitted:
+        the DOM shows the text, but Send stays disabled forever and
+        trusted clicks / Enter silently no-op, so every slot burned
+        on arena_ui_changed. ~16k-char chunks commit immediately
+        (frame 199: enabled right after chunk 0, click submitted).
+        Small prompts keep the single-insert fast path.
+        """
+        if len(text) <= chunk_chars:
+            self.send("Input.insertText", text=text)
+            return
+        for i in range(0, len(text), chunk_chars):
+            self.send("Input.insertText", text=text[i:i + chunk_chars])
+            if i + chunk_chars < len(text):
+                time.sleep(gap_s)
+
+    def _try_submit(self, attempts=5, settle_s=3.0, poll_s=0.4, ready_timeout_s=45.0):
         """Click Send (trusted mouse) until the submit actually lands.
 
         A JS .click() races React hydration on a cold profile: the
@@ -892,23 +1009,34 @@ class ArenaBrowser:
         clears / Stop appears makes the submit independent of
         hydration timing.
         """
-        # A huge prompt (200k+ chars) keeps re-rendering in the
-        # editor for seconds after insertText: Send keeps shifting
-        # and clicks land beside it (frame 193: 290k-char prompt,
-        # clicks hit the composer container on all 5 slots). Wait
-        # for the editor text length to stop changing (max ~15s)
-        # before the first click; small prompts settle at once.
-        _last_len = -1
-        _settle_deadline = time.time() + 15
-        while time.time() < _settle_deadline:
-            try:
-                _n = self.eval("(() => { const e = document.querySelector('[contenteditable=true]'); return e ? (e.innerText || '').length : -1; })()")
-            except Exception:
-                _n = -1
-            if _n == _last_len and isinstance(_n, (int, float)) and _n >= 0:
-                break
-            _last_len = _n
+        # Wait for Send to be present, enabled and positionally
+        # stable before burning click attempts. After a huge insert
+        # the button can stay disabled (editor state still
+        # committing; frames 194-199) or shift while the composer
+        # re-renders; the old fixed attempt count burned all tries
+        # in ~2s against a disabled button. Small prompts satisfy
+        # this on the first polls, so the fast path is unchanged.
+        _ready_start = time.time()
+        _ready_deadline = _ready_start + ready_timeout_s
+        _last_pt = None
+        while time.time() < _ready_deadline:
+            pt = self._send_button_point()
+            if pt is not None:
+                _key = (round(pt[0]), round(pt[1]))
+                if _key == _last_pt:
+                    break
+                _last_pt = _key
+            elif self._submit_landed():
+                # Editor already cleared / generation running (e.g.
+                # a resend during the answer poll): nothing to wait for.
+                return True
+            else:
+                _last_pt = None
             time.sleep(poll_s)
+        _waited = time.time() - _ready_start
+        if _waited > 2:
+            print(f"[chat] send-ready wait {_waited:.1f}s "
+                  f"slot={getattr(self, 'slot_index', None)}", flush=True)
         for i in range(attempts):
             pt = self._send_button_point()
             if pt is None:
@@ -940,6 +1068,332 @@ class ArenaBrowser:
                 time.sleep(poll_s)
         return self._submit_landed()
 
+    # ---------- page-context API submission ----------
+    # Arena's web UI submits through POST /nextjs-api/stream/
+    # create-evaluation (fresh) and .../post-to-evaluation/<conv>
+    # (continuation), each with a fresh reCAPTCHA v3 token minted at
+    # action "chat_submit" (captured frames 207-209). Replaying those
+    # calls from page context (fetch with credentials) bypasses the
+    # Lexical editor, which stops committing past ~110-120k chars
+    # (frames 194-205), and lets us split oversized prompts into
+    # sequential same-thread messages under the server's per-message
+    # content limit (~120k; 110k proven, frame 213). Chunks are posted
+    # strictly sequentially, each stream read to its finish marker
+    # before the next post: concurrent posts earn 429 "prompt failed"
+    # (frame 213), while sequential 60k chunks all land and the model
+    # answers the assembled prompt (frame 212).
+
+    def _snapshot_base_n(self):
+        """Count settled transcript items (continuation base for _turn_items)."""
+        deadline = time.time() + 10
+        last = -1
+        while time.time() < deadline:
+            try:
+                n = len(self._transcript_state().get("items") or [])
+            except Exception:
+                n = 0
+            if n == last and n > 0:
+                break
+            last = n
+            time.sleep(0.7)
+        return max(last, 0)
+
+    def _captcha_lock_text(self):
+        try:
+            return (self._transcript_state() or {}).get("lock")
+        except Exception:
+            return None
+
+    def _wait_out_captcha(self):
+        """Park on a Security Verification lock seen during API submit.
+
+        Mirrors the poll-loop hold in chat(): sets the same panel
+        flags, refreshes screenshots, sends the ntfy ping, and waits
+        for the operator/solver to clear the check. Returns True when
+        cleared; False when no lock is showing; raises BrowserError
+        on fail-fast settings or hold expiry.
+        """
+        lock = self._captcha_lock_text()
+        if not lock:
+            return False
+        if CAPTCHA_WAIT < 0:
+            raise BrowserError(f"arena security verification required: {lock}")
+        now = time.time()
+        deadline = None if CAPTCHA_WAIT == 0 else now + CAPTCHA_WAIT
+        self.captcha_required = True
+        self.captcha_since = now
+        self._captcha_solver_tries = 0
+        self._captcha_last_solver = 0.0
+        _metric_inc("captcha_holds")
+        print(f"[captcha] hold slot={getattr(self, 'slot_index', None)} (api submit) lock={lock!r}", flush=True)
+        self._captcha_refresh()
+        _notify_captcha_hold(getattr(self, "slot_index", None))
+        while True:
+            time.sleep(1.0)
+            lock = self._captcha_lock_text()
+            if not lock:
+                self.captcha_required = False
+                self.captcha_since = None
+                print(f"[captcha] cleared (api submit) slot={getattr(self, 'slot_index', None)}", flush=True)
+                try:
+                    self._dismiss_overlays()
+                except Exception:
+                    pass
+                return True
+            if deadline is not None and time.time() > deadline:
+                shot = getattr(self, "captcha_screenshot_path", None) or ""
+                self.captcha_required = False
+                self.captcha_since = None
+                raise BrowserError(
+                    f"arena security verification required: {lock} "
+                    f"(captcha hold expired after {CAPTCHA_WAIT}s; screenshot={shot})")
+            if time.time() - getattr(self, "_captcha_last_shot", 0.0) >= 15:
+                self._captcha_refresh()
+
+    def _api_model_ids(self):
+        """Harvest picker label -> Arena model UUID (data-model-id attrs).
+
+        Cached per slot; the picker is opened/closed once. Returns {}
+        when the harvest is unavailable (caller falls back to the
+        editor submit path).
+        """
+        cached = getattr(self, "_api_model_ids_cache", None)
+        if cached:
+            return cached
+        slot = getattr(self, "slot_index", None)
+        for attempt in range(2):
+            try:
+                self._click_composer_model()
+                if not self._wait_picker(True):
+                    print(f"[api] model harvest: picker did not open (attempt {attempt}) slot={slot}", flush=True)
+                    continue
+                raw = self.eval("""JSON.stringify((() => {
+                    const out = {};
+                    for (const o of document.querySelectorAll('[role="option"]')) {
+                        const id = o.getAttribute('data-model-id');
+                        const label = ((o.innerText || '').trim().split('\\n')[0] || '').trim();
+                        if (id && label) out[label] = id;
+                    }
+                    return out;
+                })())""")
+                ids = json.loads(raw) if isinstance(raw, str) else {}
+                self.send("Input.dispatchKeyEvent", type="keyDown", key="Escape",
+                          code="Escape", windowsVirtualKeyCode=27)
+                self.send("Input.dispatchKeyEvent", type="keyUp", key="Escape",
+                          code="Escape", windowsVirtualKeyCode=27)
+                if isinstance(ids, dict) and ids:
+                    self._api_model_ids_cache = ids
+                    print(f"[api] harvested {len(ids)} model ids slot={slot}", flush=True)
+                    return ids
+                print(f"[api] model harvest: empty result (attempt {attempt}) slot={slot}", flush=True)
+            except Exception as e:
+                print(f"[api] model harvest failed (attempt {attempt}): {type(e).__name__}: {str(e)[:160]} slot={slot}", flush=True)
+            time.sleep(0.8)
+        return {}
+
+    def _api_model_id(self, model):
+        """Arena model UUID for a bridge model name, or None."""
+        m = (model or "Max").strip() or "Max"
+        if m.lower() in ("default", "max"):
+            m = "Max"
+        ids = self._api_model_ids() or {}
+        if m in ids:
+            return ids[m]
+        if m.lower() == "router" and "Max" in ids:
+            return ids["Max"]
+        low = m.lower()
+        for k, v in ids.items():
+            if k.lower() == low:
+                return v
+        for k, v in ids.items():
+            kl = k.lower()
+            if kl.startswith(low) or low in kl:
+                return v
+        return None
+
+    def _thread_model_id(self):
+        """Model UUID the current thread page is set to (composer label)."""
+        try:
+            cur = json.loads(self._composer_model() or "{}")
+        except Exception:
+            return None
+        label = ((cur or {}).get("label") or "").strip()
+        if not label or label == "Model":
+            return None
+        ids = self._api_model_ids() or {}
+        if label in ids:
+            return ids[label]
+        return ids.get(label.split("\n")[0].strip())
+
+    def _api_sitekey(self):
+        """reCAPTCHA Enterprise sitekey from the loaded script URL."""
+        try:
+            k = self.eval("""(() => {
+                const m = [...document.querySelectorAll('script[src*="recaptcha/enterprise.js"]')]
+                    .map(s => (s.src || '').match(/render=([A-Za-z0-9_-]+)/)).find(Boolean);
+                return m ? m[1] : null;
+            })()""")
+            if isinstance(k, str) and k:
+                return k
+        except Exception:
+            pass
+        return "6LeTGMcsAAAAALuIlkVwIxaAuZA8VledA6d3Nnb0"
+
+    def _api_post_once(self, url, payload, sitekey):
+        """POST one evaluation payload via page fetch; poll its stream.
+
+        The fetch (token mint -> POST -> stream drain) runs as a
+        floating async in the page; Python polls the accumulated state
+        until done or API_STREAM_WAIT_S. Returns the state dict
+        {done, status, finished, err, head}.
+        """
+        handle = "apipost-%d-%s" % (int(time.time() * 1000), secrets.token_hex(3))
+        self.eval("""(() => {
+            const handle = %s;
+            const url = %s;
+            const payload = %s;
+            const sitekey = %s;
+            window.__artexApiPosts = window.__artexApiPosts || {};
+            const st = window.__artexApiPosts[handle] = {done: false, status: null, finished: false, err: null, head: ''};
+            (async () => {
+                try {
+                    const token = await window.grecaptcha.enterprise.execute(sitekey, {action: 'chat_submit'});
+                    const p = Object.assign({}, payload, {recaptchaV3Token: token});
+                    const resp = await fetch(url, {method: 'POST', credentials: 'include', headers: {'Content-Type': 'text/plain;charset=UTF-8'}, body: JSON.stringify(p)});
+                    st.status = resp.status;
+                    if (resp.body) {
+                        const reader = resp.body.getReader();
+                        const dec = new TextDecoder();
+                        while (true) {
+                            const c = await reader.read();
+                            if (c.done) break;
+                            const txt = dec.decode(c.value, {stream: true});
+                            if (txt.includes('finishReason')) st.finished = true;
+                            st.head = (st.head + txt).slice(-6000);
+                        }
+                    }
+                } catch (e) {
+                    st.err = String(e && e.message || e).slice(0, 240);
+                }
+                st.done = true;
+            })();
+            return handle;
+        })()""" % (json.dumps(handle), json.dumps(url), json.dumps(payload), json.dumps(sitekey)))
+        deadline = time.time() + API_STREAM_WAIT_S
+        state = {}
+        while True:
+            raw = self.eval("""(() => {
+                const st = (window.__artexApiPosts || {})[%s];
+                if (!st) return JSON.stringify({done: true, err: 'api post state missing'});
+                return JSON.stringify({done: st.done, status: st.status, finished: st.finished, err: st.err, head: (st.head || '').slice(0, 800)});
+            })()""" % json.dumps(handle))
+            try:
+                state = json.loads(raw) if isinstance(raw, str) else (raw or {})
+            except Exception:
+                state = {}
+            if state.get("done") or time.time() >= deadline:
+                break
+            time.sleep(0.7)
+        if not state.get("done"):
+            print(f"[api] stream still running after {API_STREAM_WAIT_S}s status={state.get('status')} url={url[:80]}", flush=True)
+        return state
+
+    def _api_post(self, url, payload, sitekey):
+        """POST with one captcha-hold retry; map rejections to BrowserError."""
+        state = {}
+        for attempt in range(2):
+            state = self._api_post_once(url, payload, sitekey)
+            if state.get("status") == 200:
+                return state
+            if attempt == 0 and self._captcha_lock_text():
+                # A Security Verification is up (token mint or POST was
+                # challenged): park like the poll loop does, then retry
+                # once with a fresh token.
+                if self._wait_out_captcha():
+                    continue
+            break
+        status = state.get("status")
+        head = (state.get("head") or "")[:200]
+        err = state.get("err") or ""
+        low = (head + " " + err).lower()
+        if "invalid user message content" in low or "invalid_string" in low:
+            raise BrowserError(f"send did not land (arena api rejected message content): {head}")
+        if status == 429 or "prompt failed" in low:
+            raise BrowserError(f"arena generation error: prompt failed (api submit status={status} {head})")
+        if "captcha" in low or "recaptcha" in low or "verification" in low or "challenge" in low:
+            raise BrowserError(f"arena security verification required: api submit: {err or head}")
+        raise BrowserError(f"arena api submit failed status={status} err={err} head={head}")
+
+    def _api_submit(self, text, model, use_cont, cont_url, cont):
+        """Submit `text` via Arena's streaming API from page context.
+
+        Returns (conv_id, model_id) on success, None when the API path
+        is unavailable and the caller should use the classic editor
+        submit. Raises BrowserError for definite API rejections once
+        posting has begun (a silent fallback would double-post).
+        """
+        if not API_SUBMIT:
+            return None
+        posted_any = False
+        slot = getattr(self, "slot_index", None)
+        try:
+            model_id = self._api_model_id(model)
+            if not model_id:
+                print(f"[api] no model id for {model!r}; editor path slot={slot}", flush=True)
+                return None
+            # grecaptcha loads async; on a cold tab it can lag the
+            # editor by seconds — poll briefly instead of one check.
+            _cap_deadline = time.time() + 10
+            while not self.eval("!!(window.grecaptcha && window.grecaptcha.enterprise && window.grecaptcha.enterprise.execute)"):
+                if time.time() >= _cap_deadline:
+                    print(f"[api] grecaptcha unavailable after 10s; editor path slot={slot}", flush=True)
+                    return None
+                time.sleep(0.5)
+            sitekey = self._api_sitekey()
+            create_url = None
+            if use_cont:
+                conv = _conv_id_from_url(cont_url)
+                if not conv:
+                    print(f"[api] no conv id in cont url {cont_url!r}; editor path slot={slot}", flush=True)
+                    return None
+                cont_model_id = (cont or {}).get("model_id") or self._thread_model_id()
+                if cont_model_id and cont_model_id != model_id:
+                    # The API rejects a model switch mid-thread (429
+                    # "prompt failed", frame 213); let the editor path
+                    # handle model-switch turns exactly as before.
+                    print(f"[api] model switch on continuation ({cont_model_id[:8]} -> {model_id[:8]}); editor path slot={slot}", flush=True)
+                    return None
+            else:
+                conv = _uuid7()
+                create_url = "https://arena.ai/nextjs-api/stream/create-evaluation"
+            post_url = "https://arena.ai/nextjs-api/stream/post-to-evaluation/" + conv
+            chunks = _frame_api_chunks(_split_for_api(text))
+            for idx, chunk in enumerate(chunks):
+                posted_any = True
+                fresh = idx == 0 and create_url is not None
+                payload = {
+                    "id": conv,
+                    "userMessageId": _uuid7(),
+                    "modelAMessageId": _uuid7(),
+                    "modelAId": model_id,
+                    "userMessage": {"content": chunk,
+                                    "experimental_attachments": [], "metadata": {}},
+                    "modality": "chat",
+                    "cx": _cx20(),
+                }
+                if fresh:
+                    payload["mode"] = "direct-battle"
+                self._api_post(create_url if fresh else post_url, payload, sitekey)
+            if len(chunks) > 1:
+                print(f"[api] submitted {len(chunks)} chunks chars={len(text)} conv={conv[:8]} slot={getattr(self, 'slot_index', None)}", flush=True)
+            return conv, model_id
+        except BrowserError:
+            raise
+        except Exception as e:
+            if posted_any:
+                raise BrowserError(f"arena api submit failed mid-send: {e}")
+            print(f"[api] submit unavailable ({type(e).__name__}: {str(e)[:160]}); editor path slot={slot}", flush=True)
+            return None
 
     def chat(self, prompt, model="Max", timeout=600, on_event=None,
              messages=None, tools_flow=False):
@@ -985,36 +1439,41 @@ class ArenaBrowser:
         body_txt = self.eval("document.body.innerText.slice(0, 2000)") or ""
         if "Continue with Google" in body_txt or "Sign up for free" in body_txt:
             raise BrowserError("Arena session not logged in (login dialog/landing shown)")
-        self.select_model(model)
-        if not self._clear_editor():
-            raise BrowserError("chat editor not found")
-        base_n = 0
-        if use_cont:
-            # Snapshot how many transcript items the thread already has
-            # (wait for the reload to settle) so polling below only sees
-            # THIS turn's answer, not earlier ones in the same thread.
-            _deadline = time.time() + 10
-            _last = -1
-            while time.time() < _deadline:
-                try:
-                    _n = len(self._transcript_state().get("items") or [])
-                except Exception:
-                    _n = 0
-                if _n == _last and _n > 0:
-                    break
-                _last = _n
-                time.sleep(0.7)
-            base_n = max(_last, 0)
-        self.send("Input.insertText", text=send_text)
-        time.sleep(0.25)
-        # Submit with trusted clicks, retried until it lands (see
-        # _try_submit: a JS .click() can be lost pre-hydration).
-        if not self._try_submit():
-            # maybe a consent dialog is eating the clicks; agree, retry
-            self.eval("""(() => { const b=[...document.querySelectorAll('button')].find(x=>(x.textContent||'').trim()==='Agree'); if(b) b.click(); return !!b; })()""")
-            time.sleep(0.5)
+        # Snapshot how many transcript items the thread already has
+        # (wait for the reload to settle) so polling below only sees
+        # THIS turn's answer, not earlier ones in the same thread.
+        base_n = self._snapshot_base_n() if use_cont else 0
+        # Preferred submit: Arena's own streaming API from page context
+        # (see _api_submit). It bypasses the editor (which stops
+        # committing past ~120k chars) and chunks oversized prompts
+        # under the server's per-message limit. None -> classic editor
+        # path below, unchanged.
+        api_res = self._api_submit(send_text, model, use_cont, cont_url, cont)
+        api_conv = api_res[0] if api_res else None
+        api_model_id = api_res[1] if api_res else None
+        if api_conv:
+            thread_url = cont_url if use_cont else "https://arena.ai/c/" + api_conv
+            try:
+                self.goto(thread_url, ready_js, timeout=30)
+            except BrowserError:
+                self._dismiss_overlays()
+                self.goto(thread_url, ready_js)
+            time.sleep(0.6)
+            self._dismiss_overlays()
+        else:
+            self.select_model(model)
+            if not self._clear_editor():
+                raise BrowserError("chat editor not found")
+            self._insert_text_chunked(send_text)
+            time.sleep(0.25)
+            # Submit with trusted clicks, retried until it lands (see
+            # _try_submit: a JS .click() can be lost pre-hydration).
             if not self._try_submit():
-                raise BrowserError("send did not land (prompt still in editor after retries)")
+                # maybe a consent dialog is eating the clicks; agree, retry
+                self.eval("""(() => { const b=[...document.querySelectorAll('button')].find(x=>(x.textContent||'').trim()==='Agree'); if(b) b.click(); return !!b; })()""")
+                time.sleep(0.5)
+                if not self._try_submit():
+                    raise BrowserError("send did not land (prompt still in editor after retries)")
         start = time.time()
         saw_stop = False
         err_streak = 0
@@ -1064,7 +1523,7 @@ class ArenaBrowser:
                 time.sleep(0.4)
                 # re-send if the prompt is still sitting in the editor
                 try:
-                    self._try_submit(attempts=2)
+                    self._try_submit(attempts=2, ready_timeout_s=3.0)
                 except Exception:
                     pass
                 start = time.time()
@@ -1126,7 +1585,7 @@ class ArenaBrowser:
                     # If the prompt is still sitting in the editor (Arena
                     # did not auto-submit after the check), resend it once.
                     try:
-                        self._try_submit(attempts=2)
+                        self._try_submit(attempts=2, ready_timeout_s=3.0)
                     except Exception:
                         pass
             err_txt = state.get("err") or ""
@@ -1215,6 +1674,7 @@ class ArenaBrowser:
                     "assistant": answer.strip(),
                     "url": chat_url,
                     "tools_flow": bool(tools_flow),
+                    "model_id": api_model_id,
                 }
             except Exception:
                 self._cont = None
