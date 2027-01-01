@@ -575,6 +575,24 @@ class ContinuationTest(unittest.TestCase):
         return {"messages": messages, "assistant": "OK42",
                 "url": "https://arena.ai/c/abc", "tools_flow": True}
 
+    def test_turn_items_newest_first(self):
+        # Arena renders the transcript newest-first; after 2
+        # pre-existing items, this turn's items are the front slice.
+        a2 = {"is_user": False, "pros": ["7319"]}
+        u2 = {"is_user": True, "pros": ["what number?"]}
+        a1 = {"is_user": False, "pros": ["READY"]}
+        u1 = {"is_user": True, "pros": ["remember 7319"]}
+        items = [a2, u2, a1, u1]
+        self.assertEqual(srv._turn_items(items, 2), [a2, u2])
+        self.assertEqual(srv._turn_items(items, 0), items)
+        self.assertEqual(srv._turn_items(items, 9), [])
+        self.assertEqual(srv._turn_items(None, 2), [])
+        # ...and first-assistant extraction on the slice sees a2,
+        # not the replayed a1 (frame 180 live regression).
+        self.assertEqual(srv.ArenaBrowser._assistant_answer(
+            srv.ArenaBrowser.__new__(srv.ArenaBrowser),
+            {"items": srv._turn_items(items, 2)})[0], "7319")
+
     def test_suffix_match_tool_result(self):
         prev = [{"role": "system", "content": "sys"},
                 {"role": "user", "content": "do it"}]
@@ -756,6 +774,61 @@ class LiveCaptureTest(unittest.TestCase):
         t2.join(5)
         self.assertEqual(len(sent), 2)
         self.assertEqual(results, [{"ok": True}, {"ok": True}])
+
+
+class SubmitRetryTest(unittest.TestCase):
+    """_try_submit must retry trusted clicks until the submit lands.
+
+    Regression: a JS .click() on Send is silently lost when it races
+    React hydration on a cold profile; the prompt then sits in the
+    editor until the no-progress watchdog fires."""
+
+    def _browser(self, land_after_clicks):
+        b = srv.ArenaBrowser.__new__(srv.ArenaBrowser)
+        b.slot_index = 0
+        state = {"clicks": 0, "points": []}
+
+        def fake_eval(expr, await_promise=True):
+            if "getBoundingClientRect" in expr:
+                return json.dumps({"x": 100, "y": 200})
+            if "stop generation" in expr:
+                return state["clicks"] >= land_after_clicks
+            return None
+
+        def fake_click(x, y):
+            state["clicks"] += 1
+            state["points"].append((x, y))
+
+        b.eval = fake_eval
+        b.dispatch_click = fake_click
+        return b, state
+
+    def test_lands_on_second_click(self):
+        b, st = self._browser(2)
+        self.assertTrue(b._try_submit(attempts=3, settle_s=0.05, poll_s=0.01))
+        self.assertEqual(st["clicks"], 2)
+        self.assertEqual(st["points"][0], (100.0, 200.0))
+
+    def test_never_lands(self):
+        b, st = self._browser(99)
+        self.assertFalse(b._try_submit(attempts=3, settle_s=0.05, poll_s=0.01))
+        self.assertEqual(st["clicks"], 3)
+
+    def test_missing_button_then_appears(self):
+        b, st = self._browser(1)
+        calls = {"n": 0}
+        orig_eval = b.eval
+
+        def flaky_eval(expr, await_promise=True):
+            if "getBoundingClientRect" in expr:
+                calls["n"] += 1
+                if calls["n"] <= 2:
+                    return None
+            return orig_eval(expr)
+
+        b.eval = flaky_eval
+        self.assertTrue(b._try_submit(attempts=5, settle_s=0.05, poll_s=0.01))
+        self.assertEqual(st["clicks"], 1)
 
 
 class ChatFailFastTest(unittest.TestCase):

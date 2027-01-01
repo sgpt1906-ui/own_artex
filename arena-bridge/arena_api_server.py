@@ -810,6 +810,66 @@ class ArenaBrowser:
                 return
             time.sleep(0.7)
 
+    def _send_button_point(self):
+        """Center of the enabled Send button, or None (missing/disabled)."""
+        try:
+            r = self.eval("""(() => {
+                const b = document.querySelector('button[aria-label="Send message"]');
+                if (!b || b.disabled) return null;
+                const rc = b.getBoundingClientRect();
+                if (!rc.width || !rc.height) return null;
+                return JSON.stringify({x: rc.x + rc.width / 2, y: rc.y + rc.height / 2});
+            })()""")
+            if not r:
+                return None
+            d = json.loads(r)
+            return float(d["x"]), float(d["y"])
+        except Exception:
+            return None
+
+    def _submit_landed(self):
+        """True once Arena accepted the prompt: the editor cleared or a
+        Stop-generation button appeared."""
+        try:
+            return bool(self.eval("""(() => {
+                const ed = document.querySelector('[contenteditable=true]');
+                const edEmpty = !ed || !(ed.innerText || '').trim();
+                const stop = [...document.querySelectorAll('button')].some(
+                    b => /stop generation/i.test(b.getAttribute('aria-label') || (b.textContent || '')));
+                return edEmpty || stop;
+            })()"""))
+        except Exception:
+            return False
+
+    def _try_submit(self, attempts=5, settle_s=3.0, poll_s=0.4):
+        """Click Send (trusted mouse) until the submit actually lands.
+
+        A JS .click() races React hydration on a cold profile: the
+        button exists and is enabled before the root handler is
+        attached, so the synthetic click is silently lost and the
+        prompt sits in the editor while the no-progress watchdog
+        burns its full window (seen live on bridge-3's freshly
+        seeded profile). Retrying trusted clicks until the editor
+        clears / Stop appears makes the submit independent of
+        hydration timing.
+        """
+        for i in range(attempts):
+            pt = self._send_button_point()
+            if pt is None:
+                time.sleep(poll_s)
+                continue
+            self.dispatch_click(pt[0], pt[1])
+            deadline = time.time() + settle_s
+            while time.time() < deadline:
+                if self._submit_landed():
+                    if i:
+                        print(f"[chat] submit landed after {i + 1} clicks "
+                              f"slot={getattr(self, 'slot_index', None)}", flush=True)
+                    return True
+                time.sleep(poll_s)
+        return self._submit_landed()
+
+
     def chat(self, prompt, model="Max", timeout=600, on_event=None,
              messages=None, tools_flow=False):
         """Send one turn and return (answer, chat_url).
@@ -876,23 +936,14 @@ class ArenaBrowser:
             base_n = max(_last, 0)
         self.send("Input.insertText", text=send_text)
         time.sleep(0.25)
-        # submit
-        clicked = self.eval("""(() => {
-            const b = document.querySelector('button[aria-label="Send message"]');
-            if (b && !b.disabled) { b.click(); return true; }
-            return false;
-        })()""")
-        if not clicked:
-            # maybe a dialog; try Agree then click again
+        # Submit with trusted clicks, retried until it lands (see
+        # _try_submit: a JS .click() can be lost pre-hydration).
+        if not self._try_submit():
+            # maybe a consent dialog is eating the clicks; agree, retry
             self.eval("""(() => { const b=[...document.querySelectorAll('button')].find(x=>(x.textContent||'').trim()==='Agree'); if(b) b.click(); return !!b; })()""")
             time.sleep(0.5)
-            clicked = self.eval("""(() => {
-                const b = document.querySelector('button[aria-label="Send message"]');
-                if (b && !b.disabled) { b.click(); return true; }
-                return false;
-            })()""")
-        if not clicked:
-            raise BrowserError("send button not available")
+            if not self._try_submit():
+                raise BrowserError("send did not land (prompt still in editor after retries)")
         start = time.time()
         saw_stop = False
         err_streak = 0
@@ -913,7 +964,7 @@ class ArenaBrowser:
                 # Continued thread: expose only this turn's items so
                 # answer extraction / streaming deltas see the new
                 # reply, not earlier answers in the same conversation.
-                state = {**state, "items": (state.get("items") or [])[base_n:]}
+                state = {**state, "items": _turn_items(state.get("items"), base_n)}
             self._dismiss_overlays()
             # Operator-panel activity (see BrowserPool.slot_states).
             if state.get("lock"):
@@ -941,13 +992,10 @@ class ArenaBrowser:
                 self.eval("""(() => { const b=[...document.querySelectorAll('button')].find(x=>(x.textContent||'').trim()==='Agree'); if(b){b.click(); return true;} return false; })()""")
                 time.sleep(0.4)
                 # re-send if the prompt is still sitting in the editor
-                self.eval("""(() => {
-                    const ed = document.querySelector('[contenteditable=true]');
-                    if (ed && (ed.innerText||'').trim()) {
-                        const b = document.querySelector('button[aria-label=\"Send message\"]');
-                        if (b && !b.disabled) b.click();
-                    }
-                })()""")
+                try:
+                    self._try_submit(attempts=2)
+                except Exception:
+                    pass
                 start = time.time()
                 if NO_PROGRESS_TIMEOUT > 0:
                     progress_deadline = start + NO_PROGRESS_TIMEOUT
@@ -1007,13 +1055,7 @@ class ArenaBrowser:
                     # If the prompt is still sitting in the editor (Arena
                     # did not auto-submit after the check), resend it once.
                     try:
-                        self.eval("""(() => {
-                            const ed = document.querySelector('[contenteditable=true]');
-                            if (ed && (ed.innerText||'').trim()) {
-                                const b = document.querySelector('button[aria-label="Send message"]');
-                                if (b && !b.disabled) b.click();
-                            }
-                        })()""")
+                        self._try_submit(attempts=2)
                     except Exception:
                         pass
             err_txt = state.get("err") or ""
@@ -1361,7 +1403,7 @@ def classify_browser_error(exc):
     if "did not become ready" in low:
         return ApiError(502, "arena_navigation_failed", "upstream_error",
                         msg, retryable=True, retry_after=5)
-    if "chat editor not found" in low or "send button not available" in low:
+    if "chat editor not found" in low or ("send button not available" in low or "send did not land" in low or "still in editor" in low):
         return ApiError(502, "arena_ui_changed", "upstream_error",
                         msg, retryable=True, retry_after=5)
     if "chromium did not start" in low or "no page target" in low or "cdp" in low:
@@ -1437,6 +1479,22 @@ def _continuation_suffix(cont, messages):
     if not isinstance(nxt, dict) or nxt.get("role") != "assistant":
         return None
     return messages[len(prev) + 1:]
+
+
+def _turn_items(items, base_n):
+    """Items belonging to the current turn of a continued thread.
+
+    Arena renders the transcript newest-first (live dump, frame 180:
+    DOM order is [newest answer, newest question, ..., first turn]),
+    so after `base_n` pre-existing items were counted at settle
+    time, this turn's items are the FRONT len(items)-base_n entries;
+    the pre-existing items trail at the end. (base_n=0 -> all items,
+    i.e. a fresh thread.)
+    """
+    items = items or []
+    if not base_n:
+        return items
+    return items[:max(0, len(items) - base_n)]
 
 
 def _render_delta(suffix, tools_flow):
