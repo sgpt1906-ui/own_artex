@@ -1160,29 +1160,35 @@ class ArenaBrowser:
         cached = getattr(self, "_api_model_ids_cache", None)
         if cached:
             return cached
-        try:
-            self._click_composer_model()
-            if not self._wait_picker(True):
-                return {}
-            raw = self.eval("""JSON.stringify((() => {
-                const out = {};
-                for (const o of document.querySelectorAll('[role="option"]')) {
-                    const id = o.getAttribute('data-model-id');
-                    const label = ((o.innerText || '').trim().split('\n')[0] || '').trim();
-                    if (id && label) out[label] = id;
-                }
-                return out;
-            })())""")
-            ids = json.loads(raw) if isinstance(raw, str) else {}
-            self.send("Input.dispatchKeyEvent", type="keyDown", key="Escape",
-                      code="Escape", windowsVirtualKeyCode=27)
-            self.send("Input.dispatchKeyEvent", type="keyUp", key="Escape",
-                      code="Escape", windowsVirtualKeyCode=27)
-        except Exception:
-            return {}
-        if isinstance(ids, dict) and ids:
-            self._api_model_ids_cache = ids
-            return ids
+        slot = getattr(self, "slot_index", None)
+        for attempt in range(2):
+            try:
+                self._click_composer_model()
+                if not self._wait_picker(True):
+                    print(f"[api] model harvest: picker did not open (attempt {attempt}) slot={slot}", flush=True)
+                    continue
+                raw = self.eval("""JSON.stringify((() => {
+                    const out = {};
+                    for (const o of document.querySelectorAll('[role="option"]')) {
+                        const id = o.getAttribute('data-model-id');
+                        const label = ((o.innerText || '').trim().split('\n')[0] || '').trim();
+                        if (id && label) out[label] = id;
+                    }
+                    return out;
+                })())""")
+                ids = json.loads(raw) if isinstance(raw, str) else {}
+                self.send("Input.dispatchKeyEvent", type="keyDown", key="Escape",
+                          code="Escape", windowsVirtualKeyCode=27)
+                self.send("Input.dispatchKeyEvent", type="keyUp", key="Escape",
+                          code="Escape", windowsVirtualKeyCode=27)
+                if isinstance(ids, dict) and ids:
+                    self._api_model_ids_cache = ids
+                    print(f"[api] harvested {len(ids)} model ids slot={slot}", flush=True)
+                    return ids
+                print(f"[api] model harvest: empty result (attempt {attempt}) slot={slot}", flush=True)
+            except Exception as e:
+                print(f"[api] model harvest failed (attempt {attempt}): {type(e).__name__}: {str(e)[:160]} slot={slot}", flush=True)
+            time.sleep(0.8)
         return {}
 
     def _api_model_id(self, model):
@@ -1329,23 +1335,33 @@ class ArenaBrowser:
         if not API_SUBMIT:
             return None
         posted_any = False
+        slot = getattr(self, "slot_index", None)
         try:
             model_id = self._api_model_id(model)
             if not model_id:
+                print(f"[api] no model id for {model!r}; editor path slot={slot}", flush=True)
                 return None
-            if not self.eval("!!(window.grecaptcha && window.grecaptcha.enterprise && window.grecaptcha.enterprise.execute)"):
-                return None
+            # grecaptcha loads async; on a cold tab it can lag the
+            # editor by seconds — poll briefly instead of one check.
+            _cap_deadline = time.time() + 10
+            while not self.eval("!!(window.grecaptcha && window.grecaptcha.enterprise && window.grecaptcha.enterprise.execute)"):
+                if time.time() >= _cap_deadline:
+                    print(f"[api] grecaptcha unavailable after 10s; editor path slot={slot}", flush=True)
+                    return None
+                time.sleep(0.5)
             sitekey = self._api_sitekey()
             create_url = None
             if use_cont:
                 conv = _conv_id_from_url(cont_url)
                 if not conv:
+                    print(f"[api] no conv id in cont url {cont_url!r}; editor path slot={slot}", flush=True)
                     return None
                 cont_model_id = (cont or {}).get("model_id") or self._thread_model_id()
                 if cont_model_id and cont_model_id != model_id:
                     # The API rejects a model switch mid-thread (429
                     # "prompt failed", frame 213); let the editor path
                     # handle model-switch turns exactly as before.
+                    print(f"[api] model switch on continuation ({cont_model_id[:8]} -> {model_id[:8]}); editor path slot={slot}", flush=True)
                     return None
             else:
                 conv = _uuid7()
@@ -1376,6 +1392,7 @@ class ArenaBrowser:
         except Exception as e:
             if posted_any:
                 raise BrowserError(f"arena api submit failed mid-send: {e}")
+            print(f"[api] submit unavailable ({type(e).__name__}: {str(e)[:160]}); editor path slot={slot}", flush=True)
             return None
 
     def chat(self, prompt, model="Max", timeout=600, on_event=None,
