@@ -3214,5 +3214,10 @@
   "waiting since {when}": "{when} tarihinden beri bekleniyor",
   "Held Arena tab screenshot": "Tutulan Arena sekmesinin ekran görüntüsü",
   "Loading screenshot…": "Ekran görüntüsü yükleniyor…",
-  "Click the checkbox or challenge tiles in the screenshot — each click lands in the real bridge tab. Use Refresh if the page changed.": "Ekran görüntüsündeki onay kutusuna veya mücadele kutucuklarına tıklayın — her tıklama gerçek köprü sekmesine ulaşır. Sayfa değiştiyse Yenile'yi kullanın."
+  "Click the checkbox or challenge tiles in the screenshot — each click lands in the real bridge tab. Use Refresh if the page changed.": "Ekran görüntüsündeki onay kutusuna veya mücadele kutucuklarına tıklayın — her tıklama gerçek köprü sekmesine ulaşır. Sayfa değiştiyse Yenile'yi kullanın.",
+  "Take control": "Kontrolü al",
+  "Release control": "Kontrolü bırak",
+  "Full control: clicks and typing land in the real bridge tab. The running chat continues in the background — your clicks can disturb it. Release control when done.": "Tam kontrol: tıklamalar ve yazma, gerçek köprü sekmesine gider. Çalışan sohbet arka planda sürer — tıklamalarınız onu bozabilir. İşiniz bitince kontrolü bırakın.",
+  "Type into the tab…": "Sekmeye yaz…",
+  "Type + Enter": "Yaz + Enter"
 }

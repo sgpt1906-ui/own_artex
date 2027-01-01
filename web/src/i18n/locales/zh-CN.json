@@ -3214,5 +3214,10 @@
   "waiting since {when}": "自 {when} 起等待",
   "Held Arena tab screenshot": "已保持打开的 Arena 标签页截图",
   "Loading screenshot…": "正在加载截图…",
-  "Click the checkbox or challenge tiles in the screenshot — each click lands in the real bridge tab. Use Refresh if the page changed.": "点击截图中的复选框或挑战方块——每次点击都会作用于真实的桥标签页。若页面已变化，请使用刷新。"
+  "Click the checkbox or challenge tiles in the screenshot — each click lands in the real bridge tab. Use Refresh if the page changed.": "点击截图中的复选框或挑战方块——每次点击都会作用于真实的桥标签页。若页面已变化，请使用刷新。",
+  "Take control": "接管控制",
+  "Release control": "释放控制",
+  "Full control: clicks and typing land in the real bridge tab. The running chat continues in the background — your clicks can disturb it. Release control when done.": "完全控制：点击和输入会进入真实的桥接标签页。正在运行的对话会在后台继续——您的点击可能会干扰它。完成后请释放控制。",
+  "Type into the tab…": "输入到标签页…",
+  "Type + Enter": "输入 + 回车"
 }

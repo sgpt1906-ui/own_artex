@@ -3214,5 +3214,10 @@
   "waiting since {when}": "menunggu sejak {when}",
   "Held Arena tab screenshot": "Tangkapan layar tab Arena yang ditahan",
   "Loading screenshot…": "Memuat tangkapan layar…",
-  "Click the checkbox or challenge tiles in the screenshot — each click lands in the real bridge tab. Use Refresh if the page changed.": "Klik kotak centang atau ubin tantangan pada tangkapan layar — setiap klik masuk ke tab bridge yang sebenarnya. Gunakan Muat ulang jika halaman berubah."
+  "Click the checkbox or challenge tiles in the screenshot — each click lands in the real bridge tab. Use Refresh if the page changed.": "Klik kotak centang atau ubin tantangan pada tangkapan layar — setiap klik masuk ke tab bridge yang sebenarnya. Gunakan Muat ulang jika halaman berubah.",
+  "Take control": "Ambil kendali",
+  "Release control": "Lepaskan kendali",
+  "Full control: clicks and typing land in the real bridge tab. The running chat continues in the background — your clicks can disturb it. Release control when done.": "Kendali penuh: klik dan ketikan mendarat di tab bridge asli. Chat yang berjalan terus di latar belakang — klik Anda dapat mengganggunya. Lepaskan kendali setelah selesai.",
+  "Type into the tab…": "Ketik ke tab…",
+  "Type + Enter": "Ketik + Enter"
 }

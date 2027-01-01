@@ -6,6 +6,7 @@ import { Loader2Icon, RotateCwIcon, ShieldAlertIcon, ZoomInIcon } from "lucide-r
 
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
+import { Input } from "@/components/ui/input";
 import { t } from "@/i18n";
 import { api } from "@/lib/api";
 import { MOCK } from "@/lib/mock/enabled";
@@ -239,6 +240,8 @@ export function ArenaCaptchaPanel() {
   const [viewSlot, setViewSlot] = React.useState<number | null>(null);
   const [liveNonce, setLiveNonce] = React.useState<Record<string, number>>({});
   const [zoomSlots, setZoomSlots] = React.useState<Record<string, boolean>>({});
+  const [controlSlots, setControlSlots] = React.useState<Record<string, boolean>>({});
+  const [controlText, setControlText] = React.useState("");
   const [busy, setBusy] = React.useState<Record<string, boolean>>({});
   const lastAutoKey = React.useRef("");
 
@@ -317,14 +320,14 @@ export function ArenaCaptchaPanel() {
     }
   };
 
-  // Clicks only ever land on captcha tabs — never disturb a chat
-  // that is mid-generation.
+  // Clicks land only on captcha tabs or slots the operator has
+  // explicitly taken full control of.
   const onViewClick = (e: React.MouseEvent<HTMLCanvasElement>, s: PanelSlot) => {
-    if (!s.captcha) return;
+    const key = `${bridge}:${s.slot}`;
+    if (!s.captcha && !controlSlots[key]) return;
     const canvas = e.currentTarget;
     const rect = canvas.getBoundingClientRect();
     if (!rect.width || !rect.height) return;
-    const key = `${bridge}:${s.slot}`;
     const w = s.viewport?.w || canvas.width || 1280;
     const h = s.viewport?.h || canvas.height || 900;
     const x = Math.round(((e.clientX - rect.left) / rect.width) * w);
@@ -342,17 +345,35 @@ export function ArenaCaptchaPanel() {
       .finally(() => setBusy((p) => ({ ...p, [key]: false })));
   };
 
+  // Full-control typing: text lands in the tab's focused element
+  // (click the composer first), Enter optionally submits it.
+  const sendControlText = (s: PanelSlot, enter: boolean) => {
+    const key = `${bridge}:${s.slot}`;
+    if (!controlText || busy[key]) return;
+    setBusy((p) => ({ ...p, [key]: true }));
+    void api
+      .arenaCaptchaType(bridge, s.slot, controlText, enter)
+      .then(() => {
+        if (enter) setControlText("");
+      })
+      .catch(() => {
+        // The 3s state poll surfaces persistent problems.
+      })
+      .finally(() => setBusy((p) => ({ ...p, [key]: false })));
+  };
+
   const slotCard = (s: PanelSlot, mode: "captcha" | "live") => {
     const key = `${bridge}:${s.slot}`;
     const isBusy = busy[key];
     const isCaptcha = mode === "captcha";
+    const control = !!controlSlots[key];
     let sinceText: string | null = null;
     if (s.since) {
       sinceText = isCaptcha
         ? t("waiting since {when}", { when: sinceLabel(s.since) })
         : t("working since {when}", { when: sinceLabel(s.since) });
     }
-    const caption = isCaptcha
+    let caption = isCaptcha
       ? t(
           "Click the checkbox or challenge tiles in the live view — each click lands in the real bridge tab. Use Refresh if the page changed.",
         )
@@ -360,6 +381,11 @@ export function ArenaCaptchaPanel() {
           "Live view of the working tab (bridge {bridge} · slot {slot}). Clicks are only sent on captcha tabs so a running answer is not disturbed.",
           { bridge, slot: s.slot },
         );
+    if (!isCaptcha && control) {
+      caption = t(
+        "Full control: clicks and typing land in the real bridge tab. The running chat continues in the background — your clicks can disturb it. Release control when done.",
+      );
+    }
     return (
       <div key={s.slot} className={cn("rounded-md border p-3", isCaptcha && "border-red-500/60")}>
         <div className="mb-2 flex flex-wrap items-center gap-2">
@@ -382,7 +408,7 @@ export function ArenaCaptchaPanel() {
             {isBusy ? <Loader2Icon className="size-3.5 animate-spin" /> : <RotateCwIcon className="size-3.5" />}
             {t("Refresh")}
           </Button>
-          {isCaptcha ? (
+          {isCaptcha || control ? (
             <Button
               size="sm"
               variant="outline"
@@ -393,16 +419,57 @@ export function ArenaCaptchaPanel() {
               {zoomSlots[key] ? t("Fit width") : t("Zoom 1:1")}
             </Button>
           ) : null}
+          {!isCaptcha ? (
+            <Button
+              size="sm"
+              variant={control ? "default" : "outline"}
+              className="h-7"
+              onClick={() => setControlSlots((p) => ({ ...p, [key]: !p[key] }))}
+            >
+              {control ? t("Release control") : t("Take control")}
+            </Button>
+          ) : null}
         </div>
         <LiveView
           key={`${bridge}:${s.slot}:${liveNonce[key] ?? 0}`}
           bridge={bridge}
           slot={s.slot}
-          interactive={isCaptcha}
+          interactive={isCaptcha || control}
           zoomed={!!zoomSlots[key]}
-          onCanvasClick={isCaptcha ? (e) => onViewClick(e, s) : undefined}
+          onCanvasClick={isCaptcha || control ? (e) => onViewClick(e, s) : undefined}
         />
         <p className="mt-2 text-muted-foreground text-xs">{caption}</p>
+        {!isCaptcha && control ? (
+          <div className="mt-2 flex gap-2">
+            <Input
+              value={controlText}
+              onChange={(e) => setControlText(e.target.value)}
+              onKeyDown={(e) => {
+                if (e.key === "Enter") sendControlText(s, true);
+              }}
+              placeholder={t("Type into the tab…")}
+              disabled={isBusy}
+              className="h-8"
+            />
+            <Button
+              size="sm"
+              variant="outline"
+              className="h-8 shrink-0"
+              disabled={isBusy || !controlText}
+              onClick={() => sendControlText(s, false)}
+            >
+              {t("Type")}
+            </Button>
+            <Button
+              size="sm"
+              className="h-8 shrink-0"
+              disabled={isBusy || !controlText}
+              onClick={() => sendControlText(s, true)}
+            >
+              {t("Type + Enter")}
+            </Button>
+          </div>
+        ) : null}
       </div>
     );
   };

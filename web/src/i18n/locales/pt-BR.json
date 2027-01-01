@@ -3214,5 +3214,10 @@
   "waiting since {when}": "aguardando desde {when}",
   "Held Arena tab screenshot": "Captura de tela da guia do Arena aguardando",
   "Loading screenshot…": "Carregando captura de tela…",
-  "Click the checkbox or challenge tiles in the screenshot — each click lands in the real bridge tab. Use Refresh if the page changed.": "Clique na caixa de seleção ou nos blocos do desafio na captura de tela — cada clique chega à guia real da ponte. Use Atualizar se a página mudou."
+  "Click the checkbox or challenge tiles in the screenshot — each click lands in the real bridge tab. Use Refresh if the page changed.": "Clique na caixa de seleção ou nos blocos do desafio na captura de tela — cada clique chega à guia real da ponte. Use Atualizar se a página mudou.",
+  "Take control": "Assumir o controle",
+  "Release control": "Liberar o controle",
+  "Full control: clicks and typing land in the real bridge tab. The running chat continues in the background — your clicks can disturb it. Release control when done.": "Controle total: cliques e digitação vão para a aba real da bridge. O chat em andamento continua em segundo plano — seus cliques podem atrapalhá-lo. Libere o controle ao terminar.",
+  "Type into the tab…": "Digitar na aba…",
+  "Type + Enter": "Digitar + Enter"
 }

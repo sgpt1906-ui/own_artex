@@ -33,6 +33,7 @@ func (s *Server) registerArenaCaptchaRoutes(mux *apiMux) {
 	s.handle(mux, "GET /api/arena-captcha/screenshot.jpg", perm.Authenticated, s.arenaCaptchaScreenshot)
 	s.handle(mux, "GET /api/arena-captcha/live.mjpg", perm.Authenticated, s.arenaCaptchaLive)
 	s.handle(mux, "POST /api/arena-captcha/click", perm.Authenticated, s.arenaCaptchaClick)
+	s.handle(mux, "POST /api/arena-captcha/type", perm.Authenticated, s.arenaCaptchaType)
 }
 
 func arenaBridgeIndex(r *http.Request) int {
@@ -218,6 +219,49 @@ func (s *Server) arenaCaptchaLive(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
+}
+
+func (s *Server) arenaCaptchaType(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		Bridge int    `json:"bridge"`
+		Slot   int    `json:"slot"`
+		Text   string `json:"text"`
+		Enter  bool   `json:"enter"`
+	}
+	if err := json.NewDecoder(io.LimitReader(r.Body, 20000)).Decode(&req); err != nil {
+		writeErr(w, 400, "invalid JSON")
+		return
+	}
+	n := req.Bridge
+	if n == 0 {
+		n = 1
+	}
+	if n < 1 || n > 3 {
+		writeErr(w, 400, "bridge must be 1, 2 or 3")
+		return
+	}
+	if len(req.Text) > 4000 {
+		writeErr(w, 400, "text too long (max 4000 chars)")
+		return
+	}
+	payload, err := json.Marshal(map[string]any{"slot": req.Slot, "text": req.Text, "enter": req.Enter})
+	if err != nil {
+		writeErr(w, 400, "invalid type payload")
+		return
+	}
+	status, data, err := s.arenaBridgeCall(r, n, http.MethodPost, "/captcha/type", payload, 20*time.Second)
+	if err != nil {
+		writeErr(w, 502, "arena bridge unreachable: "+err.Error())
+		return
+	}
+	if status != http.StatusOK {
+		writeErr(w, 502, "arena bridge captcha/type status "+strconv.Itoa(status)+": "+string(data))
+		return
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.Header().Set("Cache-Control", "no-store")
+	w.WriteHeader(http.StatusOK)
+	_, _ = w.Write(data)
 }
 
 func (s *Server) arenaCaptchaClick(w http.ResponseWriter, r *http.Request) {

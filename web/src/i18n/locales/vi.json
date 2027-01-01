@@ -3214,5 +3214,10 @@
   "waiting since {when}": "đang chờ từ {when}",
   "Held Arena tab screenshot": "Ảnh chụp thẻ Arena đang được giữ",
   "Loading screenshot…": "Đang tải ảnh chụp…",
-  "Click the checkbox or challenge tiles in the screenshot — each click lands in the real bridge tab. Use Refresh if the page changed.": "Nhấp vào hộp kiểm hoặc các ô thử thách trong ảnh chụp — mỗi cú nhấp đều đến thẻ cầu nối thực. Dùng Làm mới nếu trang đã thay đổi."
+  "Click the checkbox or challenge tiles in the screenshot — each click lands in the real bridge tab. Use Refresh if the page changed.": "Nhấp vào hộp kiểm hoặc các ô thử thách trong ảnh chụp — mỗi cú nhấp đều đến thẻ cầu nối thực. Dùng Làm mới nếu trang đã thay đổi.",
+  "Take control": "Tiếp quản điều khiển",
+  "Release control": "Thả điều khiển",
+  "Full control: clicks and typing land in the real bridge tab. The running chat continues in the background — your clicks can disturb it. Release control when done.": "Toàn quyền điều khiển: cú nhấp và thao tác gõ sẽ vào tab bridge thật. Cuộc trò chuyện đang chạy tiếp tục ở nền — cú nhấp của bạn có thể làm gián đoạn. Hãy thả điều khiển khi xong.",
+  "Type into the tab…": "Gõ vào tab…",
+  "Type + Enter": "Gõ + Enter"
 }
