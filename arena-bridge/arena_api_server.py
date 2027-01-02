@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-Arena.ai web-chat -> local HTTP API wrapper.
+ArenPi (Arena.ai web-chat -> local HTTP API wrapper).
 
 Drives a real, logged-in headed Chromium (CDP) on arena.ai's Direct chat:
 each POSTed request opens a fresh Direct chat, selects the requested model,
@@ -301,6 +301,29 @@ def _cx20():
     return "".join(secrets.choice(_CX_ALPHABET) for _ in range(20))
 
 
+_A0_TOKEN_RE = re.compile(r'a0:"((?:\\.|[^"\\])*)"')
+
+
+def _api_answer_from_stream(raw):
+    """Assistant answer text from a captured Arena stream body.
+
+    The stream carries `ag:"..."` reasoning deltas and `a0:"..."`
+    answer deltas (JSON-escaped strings, possibly split across reads
+    — callers pass the accumulated buffer). Concatenates every
+    complete a0 token's unescaped value. An a0-looking fragment
+    inside an ag string is escaped (\"a0:..) and cannot match.
+    """
+    if not raw:
+        return ""
+    parts = []
+    for m in _A0_TOKEN_RE.finditer(raw):
+        try:
+            parts.append(json.loads('"' + m.group(1) + '"'))
+        except Exception:
+            pass
+    return "".join(parts)
+
+
 def _split_for_api(text, cap=None):
     """Split `text` into <=cap-char pieces (newline-boundary preferred).
 
@@ -537,6 +560,11 @@ class ArenaBrowser:
     to Chromium + per-slot targets.
     """
 
+    # Picker label -> model UUID harvest, shared across slots of this
+    # bridge process (same account catalog): harvested once, reused by
+    # every slot. Instance caches still win when set (tests, reset()).
+    _shared_api_model_ids = None
+
     def __init__(self, chromium=None, chrome_port=9340):
         self.chromium = chromium or Chromium(chrome_port)
         self.port = self.chromium.port
@@ -761,6 +789,33 @@ class ArenaBrowser:
 
     def js(self, expr):
         return self.eval(expr)
+
+    def _on_page(self, url):
+        """True when the tab already shows `url`'s path (skip navigation)."""
+        try:
+            path = url.split("arena.ai", 1)[-1] or "/"
+            return self.eval("location.pathname") == path
+        except Exception:
+            return False
+
+    def _goto_fast(self, url, wait_ready_js, timeout=90):
+        """goto() that skips the navigation when already on the page.
+
+        Arena tabs spend seconds re-loading /direct or the same
+        thread on every turn; when the tab is already there, just
+        wait for the ready marker instead.
+        """
+        if self._on_page(url):
+            end = time.time() + timeout
+            while time.time() < end:
+                try:
+                    if self.eval(wait_ready_js):
+                        return True
+                except Exception:
+                    pass
+                time.sleep(0.25)
+            raise BrowserError(f"navigation to {url} did not become ready")
+        return self.goto(url, wait_ready_js, timeout=timeout)
 
     def goto(self, url, wait_ready_js, timeout=90):
         self.send("Page.navigate", url=url)
@@ -1160,6 +1215,10 @@ class ArenaBrowser:
         cached = getattr(self, "_api_model_ids_cache", None)
         if cached:
             return cached
+        shared = getattr(type(self), "_shared_api_model_ids", None)
+        if shared:
+            self._api_model_ids_cache = shared
+            return shared
         slot = getattr(self, "slot_index", None)
         for attempt in range(2):
             try:
@@ -1183,6 +1242,7 @@ class ArenaBrowser:
                           code="Escape", windowsVirtualKeyCode=27)
                 if isinstance(ids, dict) and ids:
                     self._api_model_ids_cache = ids
+                    type(self)._shared_api_model_ids = ids
                     print(f"[api] harvested {len(ids)} model ids slot={slot}", flush=True)
                     return ids
                 print(f"[api] model harvest: empty result (attempt {attempt}) slot={slot}", flush=True)
@@ -1226,7 +1286,10 @@ class ArenaBrowser:
         return ids.get(label.split("\n")[0].strip())
 
     def _api_sitekey(self):
-        """reCAPTCHA Enterprise sitekey from the loaded script URL."""
+        """reCAPTCHA Enterprise sitekey from the loaded script URL (cached)."""
+        cached = getattr(self, "_api_sitekey_cache", None)
+        if cached:
+            return cached
         try:
             k = self.eval("""(() => {
                 const m = [...document.querySelectorAll('script[src*="recaptcha/enterprise.js"]')]
@@ -1234,18 +1297,21 @@ class ArenaBrowser:
                 return m ? m[1] : null;
             })()""")
             if isinstance(k, str) and k:
+                self._api_sitekey_cache = k
                 return k
         except Exception:
             pass
         return "6LeTGMcsAAAAALuIlkVwIxaAuZA8VledA6d3Nnb0"
 
-    def _api_post_once(self, url, payload, sitekey):
+    def _api_post_once(self, url, payload, sitekey, on_delta=None):
         """POST one evaluation payload via page fetch; poll its stream.
 
         The fetch (token mint -> POST -> stream drain) runs as a
-        floating async in the page; Python polls the accumulated state
-        until done or API_STREAM_WAIT_S. Returns the state dict
-        {done, status, finished, err, head}.
+        floating async in the page; Python polls until done or
+        API_STREAM_WAIT_S, incrementally collecting the raw stream
+        body. Returns the state dict {done, status, finished, err,
+        head, answer} where `answer` is the a0-concatenated assistant
+        text; on_delta(partial_answer) fires as it grows.
         """
         handle = "apipost-%d-%s" % (int(time.time() * 1000), secrets.token_hex(3))
         self.eval("""(() => {
@@ -1254,7 +1320,7 @@ class ArenaBrowser:
             const payload = %s;
             const sitekey = %s;
             window.__artexApiPosts = window.__artexApiPosts || {};
-            const st = window.__artexApiPosts[handle] = {done: false, status: null, finished: false, err: null, head: ''};
+            const st = window.__artexApiPosts[handle] = {done: false, status: null, finished: false, err: null, head: '', raw: ''};
             (async () => {
                 try {
                     const token = await window.grecaptcha.enterprise.execute(sitekey, {action: 'chat_submit'});
@@ -1270,6 +1336,7 @@ class ArenaBrowser:
                             const txt = dec.decode(c.value, {stream: true});
                             if (txt.includes('finishReason')) st.finished = true;
                             st.head = (st.head + txt).slice(-6000);
+                            if (st.raw.length < 8000000) st.raw += txt;
                         }
                     }
                 } catch (e) {
@@ -1280,29 +1347,43 @@ class ArenaBrowser:
             return handle;
         })()""" % (json.dumps(handle), json.dumps(url), json.dumps(payload), json.dumps(sitekey)))
         deadline = time.time() + API_STREAM_WAIT_S
+        rawbuf = ""
+        emitted = 0
         state = {}
         while True:
             raw = self.eval("""(() => {
                 const st = (window.__artexApiPosts || {})[%s];
                 if (!st) return JSON.stringify({done: true, err: 'api post state missing'});
-                return JSON.stringify({done: st.done, status: st.status, finished: st.finished, err: st.err, head: (st.head || '').slice(0, 800)});
-            })()""" % json.dumps(handle))
+                return JSON.stringify({done: st.done, status: st.status, finished: st.finished, err: st.err, head: (st.head || '').slice(0, 800), chunk: st.raw ? st.raw.slice(%d) : ''});
+            })()""" % (json.dumps(handle), len(rawbuf)))
             try:
                 state = json.loads(raw) if isinstance(raw, str) else (raw or {})
             except Exception:
                 state = {}
+            chunk = state.get("chunk") or ""
+            if chunk:
+                rawbuf += chunk
+            if on_delta:
+                ans_now = _api_answer_from_stream(rawbuf)
+                if len(ans_now) > emitted:
+                    emitted = len(ans_now)
+                    try:
+                        on_delta(ans_now)
+                    except Exception:
+                        pass
             if state.get("done") or time.time() >= deadline:
                 break
-            time.sleep(0.7)
+            time.sleep(0.25)
+        state["answer"] = _api_answer_from_stream(rawbuf)
         if not state.get("done"):
             print(f"[api] stream still running after {API_STREAM_WAIT_S}s status={state.get('status')} url={url[:80]}", flush=True)
         return state
 
-    def _api_post(self, url, payload, sitekey):
+    def _api_post(self, url, payload, sitekey, on_delta=None):
         """POST with one captcha-hold retry; map rejections to BrowserError."""
         state = {}
         for attempt in range(2):
-            state = self._api_post_once(url, payload, sitekey)
+            state = self._api_post_once(url, payload, sitekey, on_delta)
             if state.get("status") == 200:
                 return state
             if attempt == 0 and self._captcha_lock_text():
@@ -1324,13 +1405,17 @@ class ArenaBrowser:
             raise BrowserError(f"arena security verification required: api submit: {err or head}")
         raise BrowserError(f"arena api submit failed status={status} err={err} head={head}")
 
-    def _api_submit(self, text, model, use_cont, cont_url, cont):
+    def _api_submit(self, text, model, use_cont, cont_url, cont, on_delta=None):
         """Submit `text` via Arena's streaming API from page context.
 
-        Returns (conv_id, model_id) on success, None when the API path
-        is unavailable and the caller should use the classic editor
-        submit. Raises BrowserError for definite API rejections once
-        posting has begun (a silent fallback would double-post).
+        Returns (conv_id, model_id, answer) on success — answer is
+        the final chunk's streamed assistant text ("" when the stream
+        did not finish cleanly; caller then falls back to DOM
+        polling) — or None when the API path is unavailable and the
+        caller should use the classic editor submit. Raises
+        BrowserError for definite API rejections once posting has
+        begun (a silent fallback would double-post). on_delta fires
+        with the growing answer of the FINAL chunk only.
         """
         if not API_SUBMIT:
             return None
@@ -1368,6 +1453,8 @@ class ArenaBrowser:
                 create_url = "https://arena.ai/nextjs-api/stream/create-evaluation"
             post_url = "https://arena.ai/nextjs-api/stream/post-to-evaluation/" + conv
             chunks = _frame_api_chunks(_split_for_api(text))
+            last_answer = ""
+            last_finished = False
             for idx, chunk in enumerate(chunks):
                 posted_any = True
                 fresh = idx == 0 and create_url is not None
@@ -1383,10 +1470,14 @@ class ArenaBrowser:
                 }
                 if fresh:
                     payload["mode"] = "direct-battle"
-                self._api_post(create_url if fresh else post_url, payload, sitekey)
+                st = self._api_post(create_url if fresh else post_url, payload, sitekey,
+                                    on_delta if idx == len(chunks) - 1 else None)
+                if idx == len(chunks) - 1:
+                    last_answer = (st or {}).get("answer") or ""
+                    last_finished = bool((st or {}).get("finished"))
             if len(chunks) > 1:
                 print(f"[api] submitted {len(chunks)} chunks chars={len(text)} conv={conv[:8]} slot={getattr(self, 'slot_index', None)}", flush=True)
-            return conv, model_id
+            return conv, model_id, (last_answer if last_finished else "")
         except BrowserError:
             raise
         except Exception as e:
@@ -1427,13 +1518,13 @@ class ArenaBrowser:
               f"delta_chars={len(send_text) if use_cont else 0}", flush=True)
         target_url = cont_url if use_cont else "https://arena.ai/direct"
         try:
-            self.goto(target_url, ready_js, timeout=30)
+            self._goto_fast(target_url, ready_js, timeout=30)
         except BrowserError:
             # The onboarding/promo overlay can keep the composer from
             # mounting at all; dismiss it and navigate once more.
             self._dismiss_overlays()
-            self.goto(target_url, ready_js)
-        time.sleep(0.6)
+            self._goto_fast(target_url, ready_js)
+        time.sleep(0.2)
         self._dismiss_overlays()
         # logged-in check
         body_txt = self.eval("document.body.innerText.slice(0, 2000)") or ""
@@ -1448,17 +1539,45 @@ class ArenaBrowser:
         # committing past ~120k chars) and chunks oversized prompts
         # under the server's per-message limit. None -> classic editor
         # path below, unchanged.
-        api_res = self._api_submit(send_text, model, use_cont, cont_url, cont)
+        def _api_delta(partial):
+            if on_event and partial:
+                on_event({"items": [{"is_user": False, "pros": [partial]}],
+                          "stop": True, "url": cont_url})
+        api_res = self._api_submit(send_text, model, use_cont, cont_url, cont,
+                                   on_delta=_api_delta if on_event else None)
         api_conv = api_res[0] if api_res else None
-        api_model_id = api_res[1] if api_res else None
+        api_model_id = api_res[1] if api_res and len(api_res) > 1 else None
+        api_answer = api_res[2] if api_res and len(api_res) > 2 else ""
+        if api_conv and api_answer:
+            # Fast path: the API stream already delivered the full
+            # answer — skip the thread goto and DOM polling entirely.
+            thread_url = cont_url if use_cont else "https://arena.ai/c/" + api_conv
+            self.current_url = thread_url
+            self.activity = "idle"
+            self.activity_since = None
+            if on_event:
+                on_event({"items": [{"is_user": False, "pros": [api_answer]}],
+                          "stop": False, "url": thread_url})
+            if isinstance(messages, list) and messages:
+                try:
+                    self._cont = {
+                        "messages": _copy_messages(messages),
+                        "assistant": api_answer.strip(),
+                        "url": thread_url,
+                        "tools_flow": bool(tools_flow),
+                        "model_id": api_model_id,
+                    }
+                except Exception:
+                    self._cont = None
+            return api_answer.strip(), thread_url
         if api_conv:
             thread_url = cont_url if use_cont else "https://arena.ai/c/" + api_conv
             try:
-                self.goto(thread_url, ready_js, timeout=30)
+                self._goto_fast(thread_url, ready_js, timeout=30)
             except BrowserError:
                 self._dismiss_overlays()
-                self.goto(thread_url, ready_js)
-            time.sleep(0.6)
+                self._goto_fast(thread_url, ready_js)
+            time.sleep(0.2)
             self._dismiss_overlays()
         else:
             self.select_model(model)
