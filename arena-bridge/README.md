@@ -1,18 +1,37 @@
-# Arena bridge — DeepSeek V4.1 Flash planner for ARTEX
+# ArenPi — Arena AI web chats as an OpenAI-compatible API
 
-Turns a logged-in [arena.ai](https://arena.ai) Direct Chat web session into
-the OpenAI-compatible API ARTEX already speaks, so ARTEX's **planner agent**
-can run on Arena web chats (default model `deepseek-v4.1-flash-high`) while
-workers keep using the normal LLM pool.
+**ArenPi** turns logged-in [arena.ai](https://arena.ai) Direct Chat web
+sessions into the OpenAI-compatible API ARTEX already speaks, so ARTEX's
+**planner agent** can run on Arena web chats (default model
+`deepseek-v4.1-flash-high`) while workers keep using the normal LLM pool.
+(The historical `arena-bridge` service and `ARENA_*` env names are kept
+for deployment compatibility; ArenPi is the name of this system.)
 
-Each request opens a fresh Direct chat in a headed Chromium, selects the
-requested model in Arena's picker, types the flattened prompt (system +
-transcript + tool specs, with tool results fed back as `TOOL RESULT` blocks),
-waits for the streamed answer to finish, extracts the final assistant text,
-and returns it as a chat completion — including prompt-based tool calling:
-with `tools` present the model must answer with one JSON object
-(`{"tool_calls":[...]}` or `{"content":"..."}`), which the server parses back
-into OpenAI `tool_calls` / `content` frames (streaming SSE supported).
+Prompts are submitted by replicating Arena's own streaming API from the
+page context (`POST /nextjs-api/stream/create-evaluation` for a fresh
+chat, `POST /nextjs-api/stream/post-to-evaluation/<convId>` to continue
+a thread) with a fresh reCAPTCHA Enterprise token per post, and the
+answer is captured directly from the response stream — no editor typing
+on the happy path. This matters because the web editor stops committing
+past ~120k characters and the server rejects single API messages of
+~125k+ chars: oversized prompts are therefore split into sequential
+same-thread messages of at most `ARENA_API_MSG_CAP` (default 100,000)
+chars, each stream fully drained before the next post. Continuation
+turns send only the new delta into the same Arena thread (the thread's
+original model is kept — the API rejects mid-thread model switches),
+so a continuing ARTEX conversation stays one Arena chat. The classic
+editor submit (type + trusted click) remains as fallback when the API
+path is unavailable before posting (`ARENA_API_SUBMIT=0` disables the
+API path entirely).
+
+Each request checks out a pool slot (a tab in the headed Chromium),
+submits the flattened prompt (system + transcript delta + tool specs,
+with tool results fed back as `TOOL RESULT` blocks), and returns the
+assistant text as a chat completion — including prompt-based tool
+calling: with `tools` present the model must answer with one JSON object
+(`{"tool_calls":[...]}` or `{"content":"..."}`), which the server parses
+back into OpenAI `tool_calls` / `content` frames (streaming SSE
+supported).
 
 ## How it is paired with ARTEX
 
@@ -62,8 +81,11 @@ arena.ai with:
 docker compose exec -T arena-bridge python3 /opt/arena-bridge/arena_seed_cookies.py /app/data/arena-bridge/cookies.txt
 ```
 
-The seeder prints a `LOGGED IN` verdict when `arena.ai/direct` shows the
-composer. The profile lives in `data/arena-chrome-profile`, so the login
+The seeder only reports `LOGGED IN` when an `arena-auth-prod-*` cookie
+survives navigation to `arena.ai/direct` — the server strips the auth
+cookies of rejected/rotated sessions, and the anonymous page shows a
+composer too, so editor presence alone proves nothing. On rejection the
+cookies file is kept for a later retry. The profile lives in `data/arena-chrome-profile`, so the login
 rides normal Drive snapshots (full checkpoints). When Arena expires the
 session, planner calls start failing with "Arena session not logged in" and
 planning falls back to the pool — just re-seed.
@@ -104,8 +126,8 @@ list is `GET /v1/models`.
 
 - **One browser, parallel tabs** (`ARENA_BROWSER_SLOTS`, hard cap 32 in one
   Chromium; compose sets 20): each request checks out its own Arena tab, so
-  concurrent calls proceed in parallel instead of serializing (~8–12 s per
-  short prompt, longer for planner-sized prompts). Failed chats recycle
+  concurrent calls proceed in parallel instead of serializing (a few seconds per short prompt via the streaming API;
+  longer for planner-sized generations). Failed chats recycle
   their tab. Arena-side per-account rate limits are then the real ceiling.
   To scale beyond one account, run one bridge per account
   (`docker-compose.arena-fleet.yml` adds bridges 2–5, each with its own
@@ -114,10 +136,12 @@ list is `GET /v1/models`.
 - **Planner exclusivity**: the ARTEX seed binds the planner agent with
   `llm_exclusive=true`, so planning uses this gateway alone and fails loudly
   if it is down — it never falls back to the pool or other LLM profiles.
-- **Stateless per call**: each ARTEX turn re-flattens the whole transcript
-  into a fresh Arena chat, so very long planner contexts get slower and may
-  hit Arena's input limits. The profile sets a conservative 64K context
-  window so ARTEX compacts planner context earlier.
+- **Continuation, not statelessness**: when an ARTEX turn continues the
+  previous transcript, ArenPi sends only the delta into the same Arena
+  thread (pool owner-affinity keeps the slot); otherwise a fresh chat
+  is opened. Very long threads still accumulate Arena-side context,
+  and prompts over the per-message cap are chunked (see above) at the
+  cost of extra sequential messages.
 - **Prompt-based tool calling**: very long tool schemas or models that don't
   follow the single-JSON rule can mis-format; the parser tolerates fences
   and surrounding prose and falls back to raw text.
@@ -134,6 +158,9 @@ list is `GET /v1/models`.
 | `ARENA_CHROME_BIN` | auto-detect | Chromium binary (system, then Playwright cache) |
 | `ARENA_BRIDGE_BIND` | `127.0.0.1` | HTTP bind (compose sets `0.0.0.0` on the private network) |
 | `ARENA_BRIDGE_PORT` | `8799` | HTTP port when `--port` absent |
+| `ARENA_API_SUBMIT` | `1` | submit via Arena's streaming API from page context (see intro); `0` = classic editor submit only |
+| `ARENA_API_MSG_CAP` | `100000` | max chars per API message before chunking into sequential same-thread messages (server rejects ~120k+; values below 10000 are clamped up) |
+| `ARENA_API_STREAM_WAIT_S` | `180` | per-chunk wait cap for a streaming API response before the post is treated as failed |
 | `ARENA_CHAT_TIMEOUT` | `600` | seconds to wait for one Arena answer |
 | `ARENA_NO_PROGRESS_TIMEOUT` | `60` | abort a send with no generating/answer progress for this long (0 = off); actively generating answers still get `ARENA_CHAT_TIMEOUT` |
 | `ARENA_CAPTCHA_WAIT` | `180` | park a chat that hits Arena's Security Verification check for in-tab solving (>0 seconds, then `503 security_check_required`; `0` = hold until solved — manual mode; `<0` = fail fast); the screenshot/click surface above is proxied by ARTEX at `/api/arena-captcha/*` (bridges 1–3) so the operator can solve it from the panel (Function → Browser → Arena captcha); generation resumes when the check clears |

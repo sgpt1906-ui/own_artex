@@ -1340,6 +1340,9 @@ class ApiSubmitTest(unittest.TestCase):
     """Page-context API submission: uuid7/cx, chunking, model-id
     resolution, submit sequencing and error mapping (frames 207-213)."""
 
+    def setUp(self):
+        srv.ArenaBrowser._shared_api_model_ids = None
+
     def _bare(self, cache=None):
         b = srv.ArenaBrowser.__new__(srv.ArenaBrowser)
         b.slot_index = 0
@@ -1445,13 +1448,15 @@ class ApiSubmitTest(unittest.TestCase):
         b.eval = lambda expr, await_promise=True: True
         calls = []
 
-        def fake_post(url, payload, sitekey):
+        def fake_post(url, payload, sitekey, on_delta=None):
             calls.append((url, payload))
-            return {"status": 200, "done": True}
+            return {"status": 200, "done": True, "finished": True,
+                    "answer": "ANS%d" % len(calls)}
 
         b._api_post = fake_post
-        conv, model_id = b._api_submit("a" * 250000, "deepseek-v4.1-flash-high",
+        conv, model_id, answer = b._api_submit("a" * 250000, "deepseek-v4.1-flash-high",
                                        False, "", None)
+        self.assertEqual(answer, "ANS%d" % len(calls))  # final chunk's answer
         self.assertEqual(model_id, "id-fh")
         self.assertGreaterEqual(len(calls), 3)
         url0, p0 = calls[0]
@@ -1475,10 +1480,11 @@ class ApiSubmitTest(unittest.TestCase):
         b = self._bare({"deepseek-v4.1-flash-high": "id-fh"})
         b.eval = lambda expr, await_promise=True: True
         calls = []
-        b._api_post = lambda url, payload, sitekey: calls.append((url, payload)) or {"status": 200}
+        b._api_post = lambda url, payload, sitekey, on_delta=None: calls.append((url, payload)) or {"status": 200, "finished": True, "answer": "ok"}
         cont = {"model_id": "id-fh", "url": "https://arena.ai/c/" + conv}
-        got, mid = b._api_submit("delta text", "deepseek-v4.1-flash-high",
+        got, mid, ans = b._api_submit("delta text", "deepseek-v4.1-flash-high",
                                  True, cont["url"], cont)
+        self.assertEqual(ans, "ok")
         self.assertEqual((got, mid), (conv, "id-fh"))
         self.assertEqual(len(calls), 1)
         self.assertEqual(calls[0][0],
@@ -1496,14 +1502,14 @@ class ApiSubmitTest(unittest.TestCase):
     def test_api_post_error_mapping(self):
         b = self._bare()
         b._captcha_lock_text = lambda: None
-        b._api_post_once = lambda url, payload, sitekey: {
+        b._api_post_once = lambda url, payload, sitekey, on_delta=None: {
             "status": 400, "done": True, "finished": False, "err": None,
             "head": '{"error":"Invalid user message content"}'}
         with self.assertRaises(srv.BrowserError) as cm:
             b._api_post("https://arena.ai/x", {}, "k")
         self.assertIn("send did not land", str(cm.exception))
 
-        b._api_post_once = lambda url, payload, sitekey: {
+        b._api_post_once = lambda url, payload, sitekey, on_delta=None: {
             "status": 429, "done": True, "finished": False, "err": None,
             "head": '{"error":"prompt failed"}'}
         with self.assertRaises(srv.BrowserError) as cm:
@@ -1514,7 +1520,7 @@ class ApiSubmitTest(unittest.TestCase):
         b = self._bare()
         states = [{"status": 403, "done": True, "err": "mint blocked", "head": ""},
                   {"status": 200, "done": True, "finished": True, "err": None, "head": "ok"}]
-        b._api_post_once = lambda url, payload, sitekey: states.pop(0)
+        b._api_post_once = lambda url, payload, sitekey, on_delta=None: states.pop(0)
         locks = ["security verification shown"]
 
         def fake_lock():
@@ -1526,6 +1532,56 @@ class ApiSubmitTest(unittest.TestCase):
         st = b._api_post("https://arena.ai/x", {}, "k")
         self.assertEqual(st["status"], 200)
         self.assertEqual(len(waits), 1)
+
+    def test_api_answer_from_stream(self):
+        # ag reasoning (may contain escaped a0-looking text) is ignored;
+        # a0 answer tokens concatenate, JSON escapes resolved.
+        raw = ('ag:"thinking about a0:\\"fake\\" here"'
+               'a0:"PO"'
+               'ag:"more"'
+               'a0:"NG\\n!"'
+               'a0:" tail\\t"')
+        self.assertEqual(srv._api_answer_from_stream(raw), "PONG\n! tail\t")
+        # split token (incomplete) yields nothing yet
+        self.assertEqual(srv._api_answer_from_stream('a0:"PONG'), "")
+        self.assertEqual(srv._api_answer_from_stream(""), "")
+        self.assertEqual(srv._api_answer_from_stream('{"ad":{"finishReason":"stop"}}'), "")
+
+    def test_chat_api_fast_path_returns_stream_answer(self):
+        conv = "01a2d10f-0b6c-79e4-998c-887922282d89"
+        browser = srv.ArenaBrowser.__new__(srv.ArenaBrowser)
+        browser.ensure = lambda: None
+        browser.slot_index = 0
+        gotos = []
+        browser.goto = lambda url, *a, **k: gotos.append(url)
+        browser._dismiss_overlays = lambda: None
+        browser._api_submit = lambda *a, **k: (conv, "mid-xyz", "PONG")
+
+        def boom(*a, **k):
+            raise AssertionError("DOM/editor path must be skipped on api fast path")
+
+        browser._transcript_state = boom
+        browser.select_model = boom
+        browser._clear_editor = boom
+
+        def fake_eval(expr, await_promise=True):
+            if "location.pathname" in expr:
+                return "/direct"  # already on the fresh-chat page: no nav
+            if "document.body.innerText.slice(0, 2000)" in expr:
+                return "logged in home"
+            return True
+
+        browser.eval = fake_eval
+        browser._on_page = srv.ArenaBrowser._on_page.__get__(browser, srv.ArenaBrowser)
+        browser._goto_fast = srv.ArenaBrowser._goto_fast.__get__(browser, srv.ArenaBrowser)
+        msgs = [{"role": "user", "content": "hi"}]
+        answer, url = browser.chat("hi", model="Max", messages=msgs)
+        self.assertEqual(answer, "PONG")
+        self.assertEqual(url, "https://arena.ai/c/" + conv)
+        self.assertEqual(gotos, [])  # no navigation at all
+        self.assertEqual(browser._cont["url"], url)
+        self.assertEqual(browser._cont["model_id"], "mid-xyz")
+        self.assertEqual(browser._cont["assistant"], "PONG")
 
     def test_chat_api_path_skips_editor(self):
         conv = "01a2d10f-0b6c-79e4-998c-887922282d89"
